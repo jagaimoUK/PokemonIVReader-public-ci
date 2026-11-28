@@ -114,6 +114,9 @@ class ScreenCaptureService : Service() {
     private var autoScan: ReaderAutoScan? = null
     private var boxReverseScan: BoxReverseAutoScan? = null
     @Volatile private var boxPageRequest: Pair<DoubleArray, (BoxReverseAutoScan.BoxPageResult) -> Unit>? = null
+    private val boxBitmapLock = Any()
+    private var lastBoxScreenBitmap: Bitmap? = null
+    private var lastBoxScreenCapturedAt = 0L
     private val suggestedSpeciesInSession = mutableSetOf<String>()
     private var boxSuggestionDialog: AlertDialog? = null
     private val readerDiagnostics by lazy { ReaderDiagnostics(this) }
@@ -327,26 +330,24 @@ class ScreenCaptureService : Service() {
                             OverlayIvProcessor.hasAppraisalBars(this, image, panelCoordinates))
                     }
                 }
+                if (boxReverseScan != null && now - lastBoxScreenCapturedAt >= 300L) {
+                    val copy = runCatching {
+                        OverlayIvProcessor.copyRegion(image, 0, 0, image.width, image.height)
+                    }.getOrNull()
+                    if (copy != null) {
+                        synchronized(boxBitmapLock) {
+                            lastBoxScreenBitmap?.let { if (!it.isRecycled) it.recycle() }
+                            lastBoxScreenBitmap = copy
+                            lastBoxScreenCapturedAt = now
+                        }
+                    }
+                }
                 val pendingBoxPage = boxPageRequest
                 if (pendingBoxPage != null) {
                     boxPageRequest = null
                     val (gridCoords, callback) = pendingBoxPage
-                    val l = (min(gridCoords[0], gridCoords[2]) * image.width).roundToInt().coerceIn(0, image.width - 1)
-                    val r = (max(gridCoords[0], gridCoords[2]) * image.width).roundToInt().coerceIn(l + 1, image.width)
-                    val t = (min(gridCoords[1], gridCoords[3]) * image.height).roundToInt().coerceIn(0, image.height - 1)
-                    val b = (max(gridCoords[1], gridCoords[3]) * image.height).roundToInt().coerceIn(t + 1, image.height)
-                    val topPad = (image.height * 0.02f).roundToInt()
-                    val bottomPad = (image.height * 0.04f).roundToInt()
-                    val ocrTop = (t - topPad).coerceIn(0, image.height - 1)
-                    val ocrBottom = (b + bottomPad).coerceIn(ocrTop + 1, image.height)
-                    val ocrBounds = android.graphics.Rect(l, ocrTop, r, ocrBottom)
-                    val crop = OverlayIvProcessor.copyRegion(image, l, ocrTop, r - l, ocrBottom - ocrTop)
-                    BoxGridCpReader.readRows(crop) { rows ->
-                        if (!crop.isRecycled) crop.recycle()
-                        val tap = BoxGridCpReader.lastCardTapPoint(rows, ocrBounds)?.let { (tx, ty) ->
-                            tx to ty.coerceIn(t + 10f, (b + topPad).coerceAtMost(image.height - 10).toFloat())
-                        }
-                        main.post { callback(BoxReverseAutoScan.BoxPageResult(rows, tap)) }
+                    readBoxPageFromDimensions(image.width, image.height, gridCoords, callback) { l, top, w, h ->
+                        OverlayIvProcessor.copyRegion(image, l, top, w, h)
                     }
                 }
                 if(capturePending.compareAndSet(true,false)) {
@@ -1171,8 +1172,10 @@ class ScreenCaptureService : Service() {
         val session = ReaderAutomationStore(this)
         if (automation && resumeState == null && !appendToSession) session.beginReading()
         val boxCheckpoint = BoxReverseCheckpoint(this)
+        val initialScene = previousScene
         readerControl = control
-        autoReading = true; automaticFrame = null
+        autoReading = true
+        automaticFrame = initialScene?.let { ReaderAutoScan.Frame(it, SystemClock.elapsedRealtime(), false) }
         captureGate.clear(); previousScene = null; cpFrames.clear()
         shadowOverlayRoot?.visibility = android.view.View.INVISIBLE
         showRunningStopOverlay("ボックスCP収集中…") { boxReverseScan?.cancel() }
@@ -1184,7 +1187,21 @@ class ScreenCaptureService : Service() {
                     result(BoxReverseAutoScan.BoxPageResult(emptyList(), null))
                     return
                 }
-                boxPageRequest = grid to result
+                val request = grid to result
+                boxPageRequest = request
+                main.postDelayed({
+                    if (boxPageRequest !== request) return@postDelayed
+                    val fallback = synchronized(boxBitmapLock) {
+                        lastBoxScreenBitmap?.takeIf { !it.isRecycled }?.let { bmp ->
+                            Bitmap.createBitmap(bmp)
+                        }
+                    } ?: return@postDelayed
+                    boxPageRequest = null
+                    readBoxPageFromDimensions(fallback.width, fallback.height, grid, result) { l, top, w, h ->
+                        Bitmap.createBitmap(fallback, l, top, w, h)
+                    }
+                    if (!fallback.isRecycled) fallback.recycle()
+                }, 250L)
             }
             override fun scrollBoxDown(result: (Boolean) -> Unit) = control.scrollBoxDown(result)
             override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) = control.tapPoint(x, y, result)
@@ -1237,6 +1254,10 @@ class ScreenCaptureService : Service() {
         boxReverseScan = BoxReverseAutoScan(main, port) { message, completed ->
                 autoReading = false; boxReverseScan = null; automaticFrame = null
                 boxPageRequest = null
+                synchronized(boxBitmapLock) {
+                    lastBoxScreenBitmap?.let { if (!it.isRecycled) it.recycle() }
+                    lastBoxScreenBitmap = null
+                }
                 captureGate.clear(); previousScene = null; cpFrames.clear()
                 automaticCaptures.clear()
                 readerControl?.close(); readerControl = null
@@ -1300,6 +1321,32 @@ class ScreenCaptureService : Service() {
                     }
                 }
         }.also { it.start(resumeState) }
+    }
+
+    private fun readBoxPageFromDimensions(
+        width: Int,
+        height: Int,
+        gridCoords: DoubleArray,
+        callback: (BoxReverseAutoScan.BoxPageResult) -> Unit,
+        cropFactory: (Int, Int, Int, Int) -> Bitmap,
+    ) {
+        val l = (min(gridCoords[0], gridCoords[2]) * width).roundToInt().coerceIn(0, width - 1)
+        val r = (max(gridCoords[0], gridCoords[2]) * width).roundToInt().coerceIn(l + 1, width)
+        val t = (min(gridCoords[1], gridCoords[3]) * height).roundToInt().coerceIn(0, height - 1)
+        val b = (max(gridCoords[1], gridCoords[3]) * height).roundToInt().coerceIn(t + 1, height)
+        val topPad = (height * 0.02f).roundToInt()
+        val bottomPad = (height * 0.04f).roundToInt()
+        val ocrTop = (t - topPad).coerceIn(0, height - 1)
+        val ocrBottom = (b + bottomPad).coerceIn(ocrTop + 1, height)
+        val ocrBounds = android.graphics.Rect(l, ocrTop, r, ocrBottom)
+        val crop = cropFactory(l, ocrTop, r - l, ocrBottom - ocrTop)
+        BoxGridCpReader.readRows(crop) { rows ->
+            if (!crop.isRecycled) crop.recycle()
+            val tap = BoxGridCpReader.lastCardTapPoint(rows, ocrBounds)?.let { (tx, ty) ->
+                tx to ty.coerceIn(t + 10f, (b + topPad).coerceAtMost(height - 10).toFloat())
+            }
+            main.post { callback(BoxReverseAutoScan.BoxPageResult(rows, tap)) }
+        }
     }
 
     private fun overlayOverlapsCrop(): Boolean {

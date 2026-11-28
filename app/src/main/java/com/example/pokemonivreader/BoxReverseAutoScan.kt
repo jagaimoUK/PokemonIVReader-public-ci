@@ -260,11 +260,13 @@ internal class BoxReverseAutoScan(
             schedule()
             return
         }
-        val frame = port.frame()?.takeIf { now() - it.at in 0..900 }
+        val rawFrame = port.frame()
+        val frame = rawFrame?.takeIf { now() - it.at in 0..900 }
 
         when (stage) {
             Stage.SCAN_BOX -> {
-                if (frame == null) {
+                val boxFrame = rawFrame
+                if (boxFrame == null) {
                     if (scanWaitSince < 0L) scanWaitSince = now()
                     if (now() - scanWaitSince >= SCROLL_TIMEOUT_MS) {
                         stop("ボックス画面を取得できませんでした", StopReason.FRAME_UNAVAILABLE)
@@ -314,7 +316,7 @@ internal class BoxReverseAutoScan(
                             return@readBoxPage
                         }
                     }
-                    scrollBaseline = frame
+                    scrollBaseline = boxFrame
                     port.hint("ボックスCP収集中（${collector.flattenedCps().size}件）")
                     performBoxScrollDown()
                 }
