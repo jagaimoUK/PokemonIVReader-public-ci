@@ -475,4 +475,34 @@ class BoxReverseAutoScanTest {
         assertEquals(listOf(300, 400, 500), capturedCps)
         assertTrue(doneResult?.second == true)
     }
+
+    @Test fun stopsWithFrameUnavailableInsteadOfHangingWhenInitialBoxFrameIsNull() {
+        val main = Handler(Looper.getMainLooper())
+        var stoppedReason: BoxReverseAutoScan.StopReason? = null
+        var doneResult: Pair<String, Boolean>? = null
+
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame(): ReaderAutoScan.Frame? = null
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {}
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) = result(true)
+            override fun openAppraisal(result: (Boolean) -> Unit) = result(true)
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {}
+            override fun swipeRight(result: (Boolean) -> Unit) = result(true)
+            override fun hint(message: String) {}
+            override fun stopped(stage: BoxReverseAutoScan.Stage, reason: BoxReverseAutoScan.StopReason, saved: Int, collectedCps: Int) {
+                stoppedReason = reason
+            }
+        }
+
+        val scan = BoxReverseAutoScan(main, port) { msg, completed ->
+            doneResult = msg to completed
+        }
+        scan.start()
+        advance(12_000)
+
+        assertEquals(BoxReverseAutoScan.StopReason.FRAME_UNAVAILABLE, stoppedReason)
+        assertEquals(false, doneResult?.second)
+    }
 }

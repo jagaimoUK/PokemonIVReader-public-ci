@@ -140,6 +140,7 @@ class ScreenCaptureService : Service() {
     // the saved appraisal-panel rectangle; this avoids contaminated values.
     private var overlay: TextView? = null
     private var shadowOverlayRoot: android.widget.LinearLayout? = null
+    private var runningStopOverlay: TextView? = null
     private var readerQuickMenu: ReaderQuickMenuPopup? = null
     private var resumePopup: ReaderResumePopup? = null
     private var learningPopup: PopupMenu? = null
@@ -963,6 +964,7 @@ class ScreenCaptureService : Service() {
         captureGate.clear();previousScene=null;cpFrames.clear()
         // Keep MediaProjection sampling active while our own reader is invisible.
         shadowOverlayRoot?.visibility = android.view.View.INVISIBLE
+        showRunningStopOverlay("自動読取中…") { autoScan?.cancel() }
         var lastStopReason: ReaderAutoScan.StopReason? = null
         var lastStopSaved = 0
         autoScan = ReaderAutoScan(main, object : ReaderAutoScan.Port {
@@ -998,7 +1000,10 @@ class ScreenCaptureService : Service() {
                 return !automation || session.markHold(recordId, verified = state == ReaderAutoScan.HoldState.TAGGED)
             }
             override fun swipeLeft(result: (Boolean) -> Unit) = control.swipeLeft(result)
-            override fun hint(message: String) { updateNotification(message) }
+            override fun hint(message: String) {
+                updateNotification(message)
+                updateRunningStopOverlay(message)
+            }
             override fun stopped(stage:ReaderAutoScan.Stage,reason:ReaderAutoScan.StopReason,saved:Int,retries:Int) {
                 lastStopReason = reason
                 lastStopSaved = saved
@@ -1009,6 +1014,7 @@ class ScreenCaptureService : Service() {
             captureGate.clear();previousScene=null;cpFrames.clear()
             automaticCaptures.clear()
             readerControl?.close(); readerControl = null
+            dismissRunningStopOverlay()
             shadowOverlayRoot?.visibility = android.view.View.VISIBLE
             showScanResult(message, false)
             if(automation){
@@ -1169,6 +1175,7 @@ class ScreenCaptureService : Service() {
         autoReading = true; automaticFrame = null
         captureGate.clear(); previousScene = null; cpFrames.clear()
         shadowOverlayRoot?.visibility = android.view.View.INVISIBLE
+        showRunningStopOverlay("ボックスCP収集中…") { boxReverseScan?.cancel() }
         val port = object : BoxReverseAutoScan.Port {
             override fun foreground() = projection != null && control.foreground()
             override fun frame() = automaticFrame
@@ -1200,7 +1207,10 @@ class ScreenCaptureService : Service() {
             override fun clearCheckpoint() {
                 boxCheckpoint.clear()
             }
-            override fun hint(message: String) { updateNotification(message) }
+            override fun hint(message: String) {
+                updateNotification(message)
+                updateRunningStopOverlay(message)
+            }
             var lastStage: BoxReverseAutoScan.Stage? = null
             var lastReason: BoxReverseAutoScan.StopReason? = null
             var lastSaved = 0
@@ -1230,6 +1240,7 @@ class ScreenCaptureService : Service() {
                 captureGate.clear(); previousScene = null; cpFrames.clear()
                 automaticCaptures.clear()
                 readerControl?.close(); readerControl = null
+                dismissRunningStopOverlay()
                 shadowOverlayRoot?.visibility = android.view.View.VISIBLE
                 showScanResult(message, false)
                 if (automation) {
@@ -1409,6 +1420,57 @@ class ScreenCaptureService : Service() {
             SystemClock.elapsedRealtime() - scanStartedAt)
     }
 
+    private fun showRunningStopOverlay(initialText: String, onStop: () -> Unit) {
+        dismissRunningStopOverlay()
+        if (!Settings.canDrawOverlays(this)) return
+        val density = resources.displayMetrics.density
+        val pill = TextView(this).apply {
+            text = "⏹ 停止 | $initialText"
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding((12 * density).toInt(), (7 * density).toInt(), (12 * density).toInt(), (7 * density).toInt())
+            background = GradientDrawable().apply {
+                setColor(Color.argb(232, 168, 42, 42))
+                cornerRadius = 18f * density
+            }
+            contentDescription = "自動読み取りを停止"
+            setOnClickListener { onStop() }
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (12 * density).toInt()
+            y = (36 * density).toInt()
+        }
+        runCatching {
+            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).addView(pill, params)
+            runningStopOverlay = pill
+        }
+    }
+
+    private fun updateRunningStopOverlay(text: String) {
+        val pill = runningStopOverlay ?: return
+        main.post {
+            if (runningStopOverlay === pill) {
+                pill.text = "⏹ 停止 | $text"
+            }
+        }
+    }
+
+    private fun dismissRunningStopOverlay() {
+        val pill = runningStopOverlay ?: return
+        runningStopOverlay = null
+        runCatching {
+            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeViewImmediate(pill)
+        }
+    }
+
     private fun removeOverlay() {
         ReaderOverlayVisibility.register(null)
         learningRequestGeneration++
@@ -1419,6 +1481,8 @@ class ScreenCaptureService : Service() {
         clearRecordedThrow()
         GoTextInputAccessibilityService.stopCatchTrial()
         autoScan?.cancel()
+        boxReverseScan?.cancel()
+        dismissRunningStopOverlay()
         overlayLayout?.let { readerPosition = it.x to it.y }
         readerQuickMenu?.destroy()
         readerQuickMenu = null

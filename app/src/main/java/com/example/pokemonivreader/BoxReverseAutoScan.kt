@@ -90,6 +90,7 @@ internal class BoxReverseAutoScan(
     private var actionAt = 0L
     private var unchangedAt = 0L
     private var detailWaitSince = -1L
+    private var scanWaitSince = -1L
 
     private val tick = Runnable { poll() }
     private val captureTimeout = Runnable {
@@ -263,7 +264,14 @@ internal class BoxReverseAutoScan(
 
         when (stage) {
             Stage.SCAN_BOX -> {
-                if (frame == null) { schedule(); return }
+                if (frame == null) {
+                    if (scanWaitSince < 0L) scanWaitSince = now()
+                    if (now() - scanWaitSince >= SCROLL_TIMEOUT_MS) {
+                        stop("ボックス画面を取得できませんでした", StopReason.FRAME_UNAVAILABLE)
+                    } else schedule()
+                    return
+                }
+                scanWaitSince = -1L
                 stage = Stage.READING_BOX_PAGE
                 busy = true
                 handler.postDelayed(captureTimeout, 20_000L)
