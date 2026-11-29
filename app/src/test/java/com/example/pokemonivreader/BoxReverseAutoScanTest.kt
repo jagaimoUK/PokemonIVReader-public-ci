@@ -531,7 +531,7 @@ class BoxReverseAutoScanTest {
             override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
                 cpIndexCaptureCount++
                 if (cpIndexCaptureCount <= 3) {
-                    result(OverlayIvProcessor.Outcome("fail", false, null, null, OverlayIvProcessor.Phase.RETRY, recordId))
+                    result(OverlayIvProcessor.Outcome("fail", false, null, null, OverlayIvProcessor.Phase.FAILED, recordId))
                 } else {
                     capturedCps += cpOverride
                     result(OverlayIvProcessor.Outcome("ok", true, "0,15,15", cpOverride, OverlayIvProcessor.Phase.SAVED, recordId))
@@ -590,7 +590,7 @@ class BoxReverseAutoScanTest {
             }
             override fun openAppraisal(result: (Boolean) -> Unit) = result(true)
             override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
-                result(OverlayIvProcessor.Outcome("fail", false, null, null, OverlayIvProcessor.Phase.RETRY, recordId))
+                result(OverlayIvProcessor.Outcome("fail", false, null, null, OverlayIvProcessor.Phase.FAILED, recordId))
             }
             override fun swipeRight(result: (Boolean) -> Unit) = result(true)
             override fun hint(message: String) {}
