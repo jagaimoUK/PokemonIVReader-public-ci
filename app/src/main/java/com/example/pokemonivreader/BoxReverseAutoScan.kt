@@ -115,6 +115,7 @@ internal class BoxReverseAutoScan(
     private enum class BoxPass { FIRST, UP, DOWN }
     private var boxPass = BoxPass.FIRST
     private var checkingBottom = false
+    private var proceedAfterBottomCheck = false
     private var carefulScroll = false
     private val captureHistory = mutableListOf<String>()
 
@@ -604,7 +605,7 @@ internal class BoxReverseAutoScan(
             return
         }
         val missing = collectedCps.indices.filter { collectedCps[it] == null }
-        if (missing.isEmpty()) {
+        if (missing.isEmpty() || proceedAfterBottomCheck) {
             openLastCard(tap)
             return
         }
@@ -620,7 +621,13 @@ internal class BoxReverseAutoScan(
             }
             when (decision) {
                 BoxCpDecision.STOP -> stop("評価の読み取りを開始せず停止しました", StopReason.USER_STOP)
-                BoxCpDecision.CONTINUE -> openLastCard(tap)
+                BoxCpDecision.CONTINUE -> {
+                    // The list may have shifted while the dialog was visible.
+                    proceedAfterBottomCheck = true
+                    checkingBottom = true
+                    stage = Stage.SCAN_BOX
+                    schedule(350L)
+                }
                 BoxCpDecision.RETRY_LIST -> startBoxRescan()
             }
         }
