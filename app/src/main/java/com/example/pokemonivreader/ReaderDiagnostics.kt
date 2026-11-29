@@ -32,7 +32,7 @@ internal class ReaderDiagnostics(context: Context) {
     }
     private fun append(type:String, stage:String, reason:String, automatic:Boolean, saved:Int=0, retries:Int=0,
                        cpSeen:Boolean=false, ivSeen:Boolean=false, cpAmbiguous:Boolean=false, formAmbiguous:Boolean=false,
-                       holdSuccess: Boolean = false, holdRole: GoLearningTarget = GoLearningTarget.HOLD) {
+                       holdSuccess: Boolean = false, holdRole: GoLearningTarget = GoLearningTarget.PENDING) {
         if(type !in types || stage !in stages || reason !in reasons)return
         val entry=JSONObject().put("time",System.currentTimeMillis()).put("type",type)
             .put("stage",stage).put("reason",reason).put("automatic",automatic)
@@ -72,14 +72,14 @@ internal class ReaderDiagnostics(context: Context) {
         append("STOP",stage.name,reason.name,true,saved,retries)
     }
     @Synchronized fun holdEvent(stage: GoHoldWorkflow.Stage, event: GoHoldWorkflow.Event, success: Boolean,
-                               target: GoLearningTarget = GoLearningTarget.HOLD) {
+                               target: GoLearningTarget = GoLearningTarget.PENDING) {
         // Successful repeated observations would displace the preceding tap and failure events.
         if (event != GoHoldWorkflow.Event.OBSERVE || !success)
             append("HOLD", "HOLD_" + stage.name, event.name, true, holdSuccess = success, holdRole = target)
     }
 
     @Synchronized fun holdResult(state: ReaderAutoScan.HoldState, result: GoHoldWorkflow.Result?,
-                                target: GoLearningTarget = GoLearningTarget.HOLD) {
+                                target: GoLearningTarget = GoLearningTarget.PENDING) {
         append("HOLD", result?.let { "HOLD_" + it.stage.name } ?: "HOLD_DETAIL", state.name, true,
             holdSuccess = result?.tagged == true, holdRole = target)
         if (result != null) append("HOLD", "HOLD_" + result.stage.name, result.reason.name, true,

@@ -174,14 +174,14 @@ internal class GoHoldWorkflow(handler: Handler, private val port: Port,
     }
 }
 
-/** Both current and legacy held individuals stay out of generated queries. */
+/** Held individuals stay out of generated queries using #pending. */
 internal object GoHoldSearch {
-    const val TAG = "保留"
+    const val TAG = "pending"
     const val LEGACY_TAG = "pending"
 
     fun exclude(query: String): String {
         val parts = query.split('&').map { it.trim() }
-        val missing = listOf("!#$LEGACY_TAG", "!#$TAG").filterNot { filter -> parts.any { it.equals(filter, ignoreCase = true) } }
+        val missing = listOf("!#$TAG").filterNot { filter -> parts.any { it.equals(filter, ignoreCase = true) } }
         return (listOf(query) + missing).joinToString("&")
     }
 }

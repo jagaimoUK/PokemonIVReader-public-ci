@@ -3320,7 +3320,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     GoLearningTarget.BULK_TAG -> if (needsBulkTag) match(target, 0f, .72f, 1f, .99f) else null
                     GoLearningTarget.TAG_DONE -> if (needsPrev || needsSend || needsPending)
                         match(target, .20f, .76f, .80f, .98f) else null
-                    GoLearningTarget.PREV, GoLearningTarget.SEND, GoLearningTarget.HOLD, GoLearningTarget.PENDING -> {
+                    GoLearningTarget.PREV, GoLearningTarget.SEND, GoLearningTarget.PENDING -> {
                         val needed = when (target) {
                             GoLearningTarget.PREV -> needsPrev
                             GoLearningTarget.SEND -> needsSend
