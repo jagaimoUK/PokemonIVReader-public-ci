@@ -167,25 +167,41 @@ class GoIndividualWorkflowTest {
  }
 
  @Test fun strictAutomaticMutationStopsOnAmbiguityAndRejectsWrongScope() {
+  val noIvItem = item.copy(ivs = null)
   val multiple=strictPort(scopedList(count=2))
   val multipleResult=mutableListOf<Boolean>()
-  run(multiple,search,multipleResult);tick(3)
+  val wf = GoIndividualWorkflow(Handler(Looper.getMainLooper()), noIvItem, search, multiple) { ok, _ ->
+   multipleResult += ok
+  }.also { it.start() }
+  tick(3)
   assertEquals(listOf(false),multipleResult)
-  assertEquals(listOf(search to item.search),multiple.entered)
+  assertEquals(listOf(search to noIvItem.search),multiple.entered)
   assertTrue(multiple.taps.isEmpty())
   assertNull(multiple.select)
+  wf.cancel()
 
-  val stale=strictPort(scopedList(query="Other&cp131"))
-  val staleRun=run(stale,search);tick(4)
-  assertTrue(stale.taps.isEmpty())
-  staleRun.cancel()
+  val wrongCpList = strictPort(scopedList(query=item.search, count=1).copy(
+   cards = listOf(GoWorkflowPolicy.Card(999, card, "Wooper"))
+  ))
+  val wrongCpResult = mutableListOf<Boolean>()
+  run(wrongCpList, search, wrongCpResult); tick(3)
+  wrongCpList.scene = wrongCpList.scene
+  tick(4)
+  assertTrue(wrongCpList.taps.isEmpty())
 
-  val mismatched=strictPort(scopedList())
-  val detailRun=run(mismatched,search);tick(3)
-  mismatched.scene=detail(nick="Another");tick(4)
-  assertEquals(listOf(search to item.search),mismatched.entered)
-  assertEquals(listOf(card),mismatched.taps)
-  detailRun.cancel()
+  val multiWithIvs = strictPort(scopedList(count=2).copy(
+   cards = listOf(GoWorkflowPolicy.Card(131, card, "Wooper"), GoWorkflowPolicy.Card(131, GoWorkflowPolicy.Box(200, 100, 300, 200), "Wooper"))
+  ))
+  val ivRun = run(multiWithIvs, search); tick(3)
+  assertEquals(listOf(card), multiWithIvs.taps)
+  multiWithIvs.scene = detail().copy(observedIvs = "1/1/1")
+  tick(2)
+  multiWithIvs.scene = scopedList(count=2).copy(
+   cards = listOf(GoWorkflowPolicy.Card(131, card, "Wooper"), GoWorkflowPolicy.Card(131, GoWorkflowPolicy.Box(200, 100, 300, 200), "Wooper"))
+  )
+  tick(3)
+  assertEquals(2, multiWithIvs.taps.size)
+  ivRun.cancel()
  }
 
  @Test fun strictMutationStopsBeforeEditingMultipleSelectedInTagPicker() {

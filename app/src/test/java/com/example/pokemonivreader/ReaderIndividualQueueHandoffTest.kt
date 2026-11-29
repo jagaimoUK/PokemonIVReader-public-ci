@@ -515,20 +515,21 @@ class ReaderIndividualQueueHandoffTest {
         assertEquals("0/11/12", item.ivs)
         assertTrue(queueStore.hasTagPlanV2(sessionId))
 
-        // Step D: Ambiguous GO search result (2 cards) must stop without mutating or reserving keep tag.
+        // Step D: Ambiguous GO search result (2 cards) inspects leftmost candidate via Appraisal without mutating or reserving keep tag.
         val ambiguousPort = StrictWorkflowPort(
             scopedList(item.search, 1498, "Quagsire", count = 2),
             item.search,
         ) { queueStore.reserveKeepTag(item.id, sessionId) }
         val ambiguousOutcome = mutableListOf<Boolean>()
-        GoIndividualWorkflow(Handler(Looper.getMainLooper()), item, searchTarget, ambiguousPort) { ok, _ ->
+        val ambiguousRun = GoIndividualWorkflow(Handler(Looper.getMainLooper()), item, searchTarget, ambiguousPort) { ok, _ ->
             ambiguousOutcome += ok
-        }.start()
+        }.also { it.start() }
         tick(3)
-        assertEquals(listOf(false), ambiguousOutcome)
-        assertTrue(ambiguousPort.taps.isEmpty())
+        assertTrue(ambiguousOutcome.isEmpty())
+        assertEquals(1, ambiguousPort.taps.size)
         assertEquals(0, ambiguousPort.keepTagReservations)
         assertFalse(queueStore.keepTagReserved(item.id, sessionId))
+        ambiguousRun.cancel()
 
         // Step E: Run 1 applies synced nickname (OK tapped once), then interrupts BEFORE tag or completion record.
         val run1Port = StrictWorkflowPort(
