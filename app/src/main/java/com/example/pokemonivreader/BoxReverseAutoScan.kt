@@ -2,6 +2,7 @@ package com.example.pokemonivreader
 
 import android.os.Handler
 import android.os.SystemClock
+import com.example.pokemonivreader.overlayqueue.GoHoldWorkflow
 
 /**
  * Box CP reverse scanner:
@@ -40,11 +41,11 @@ internal class BoxReverseAutoScan(
 
     enum class StopReason {
         COMPLETED, USER_STOP, FOREGROUND_LOST, BOX_EMPTY, SCROLL_FAILED,
-        TAP_FAILED, FRAME_UNAVAILABLE, READ_FAILED, SWIPE_FAILED, CAPTURE_TIMEOUT
+        TAP_FAILED, FRAME_UNAVAILABLE, READ_FAILED, SWIPE_FAILED, CAPTURE_TIMEOUT, INDIVIDUAL_CHANGED
     }
 
     enum class Stage {
-        SCAN_BOX, READING_BOX_PAGE, WAIT_SCROLL, TAP_LAST, WAIT_DETAIL,
+        SCAN_BOX, READING_BOX_PAGE, WAIT_SCROLL, REVIEW_BOX_CPS, TAP_LAST, WAIT_DETAIL,
         CAPTURE_DETAIL, HOLDING, SWIPE_PREV, WAIT_PREV, STOPPED
     }
 
@@ -56,23 +57,27 @@ internal class BoxReverseAutoScan(
         fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit)
         fun openAppraisal(result: (Boolean) -> Unit)
         fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit)
+        fun captureDetail(frame: ReaderAutoScan.Frame, recordId: String, cpOverride: Int?,
+                          result: (OverlayIvProcessor.Outcome) -> Unit) = capture(recordId, cpOverride, result)
+        fun reviewMissingBoxCps(positions: List<String>, result: (Boolean) -> Unit) = result(true)
+        fun readOpenIndividualCp(result: (Int?) -> Unit) = result(null)
         fun holdCurrent(
             expected: ReaderAutoScan.Frame,
             expectedCp: Int?,
-            result: (com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result) -> Unit,
+            result: (GoHoldWorkflow.Result) -> Unit,
         ) {
             result(
-                com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result(
+                GoHoldWorkflow.Result(
                     false,
-                    com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Stage.DETAIL,
-                    com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Reason.CHANGED,
+                    GoHoldWorkflow.Stage.DETAIL,
+                    GoHoldWorkflow.Reason.CHANGED,
                 )
             )
         }
         fun holdStatus(
             recordId: String,
             state: ReaderAutoScan.HoldState,
-            result: com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result?,
+            result: GoHoldWorkflow.Result?,
         ): Boolean = true
         fun swipeRight(result: (Boolean) -> Unit)
         fun saved(recordId: String) {}
@@ -89,6 +94,7 @@ internal class BoxReverseAutoScan(
     private var collectedCps: List<Int?> = emptyList()
     private var cpIndex = -1
     private var unboundedReverse = false
+    private var checkingResumeTarget = false
     private var lastSavedLabel: String? = null
 
     private var recordId = java.util.UUID.randomUUID().toString()
@@ -106,6 +112,8 @@ internal class BoxReverseAutoScan(
 
     private var scrollBaseline: ReaderAutoScan.Frame? = null
     private var detailBaseline: ReaderAutoScan.Frame? = null
+    private var appraisalBeforeHold: ReaderAutoScan.Frame? = null
+    private var holdFinishedAt = 0L
     private var candidate: ReaderAutoScan.Frame? = null
     private var actionAt = 0L
     private var unchangedAt = 0L
@@ -114,7 +122,9 @@ internal class BoxReverseAutoScan(
 
     private val tick = Runnable { poll() }
     private val captureTimeout = Runnable {
-        stop("解析の応答待ちで停止しました", StopReason.CAPTURE_TIMEOUT)
+        val message = if (stage == Stage.HOLDING) "pendingタグの操作結果を確認できませんでした"
+            else "解析の応答待ちで停止しました"
+        stop(message, StopReason.CAPTURE_TIMEOUT)
     }
 
     private fun now() = SystemClock.elapsedRealtime()
@@ -161,6 +171,7 @@ internal class BoxReverseAutoScan(
             lastTapPoint = resumeState.lastTapPoint
             lastSavedLabel = resumeState.lastSavedLabel
             unboundedReverse = false
+            checkingResumeTarget = true
             detailWaitSince = now()
             appraisalOpens = 0
             detailRetries = 0
@@ -237,7 +248,7 @@ internal class BoxReverseAutoScan(
         if (reason == StopReason.COMPLETED) {
             runCatching { port.clearCheckpoint() }
         } else if (!unboundedReverse && collectedCps.isNotEmpty() && cpIndex in collectedCps.indices) {
-            runCatching { port.saveCheckpoint(ResumeState(collectedCps, cpIndex, saved, lastTapPoint)) }
+            runCatching { port.saveCheckpoint(ResumeState(collectedCps, cpIndex, saved, lastTapPoint, lastSavedLabel = lastSavedLabel)) }
         }
         if (collectedCps.isEmpty() && collector.rowCount() > 0) {
             collectedCps = collector.flattenedCps()
@@ -265,8 +276,8 @@ internal class BoxReverseAutoScan(
         handler.removeCallbacks(captureTimeout)
         val resumeHint = if (reason != StopReason.COMPLETED && collectedCps.isNotEmpty() && cpIndex in collectedCps.indices) {
             val ordinal = collectedCps.size - cpIndex
-            val nextCp = collectedCps.getOrNull(cpIndex)?.let { "CP$it" } ?: "CP不明"
-            "・次:${ordinal}/${collectedCps.size}($nextCp)"
+            val nextCp = collectedCps[cpIndex]?.let { "CP$it" } ?: "一覧でCP未認識"
+            "・次は${ordinal}/${collectedCps.size}体目（$nextCp）"
         } else ""
         done("$message（保存 $saved 体$resumeHint）", reason == StopReason.COMPLETED)
     }
@@ -275,6 +286,10 @@ internal class BoxReverseAutoScan(
         if (stage == Stage.STOPPED) return
         if (!port.foreground()) {
             stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
+            return
+        }
+        if (stage == Stage.WAIT_DETAIL && now() - detailWaitSince >= DETAIL_TIMEOUT_MS) {
+            stop("評価画面を確認できませんでした。GOで対象個体の評価画面を開いてください", StopReason.FRAME_UNAVAILABLE)
             return
         }
         if (busy) {
@@ -382,16 +397,38 @@ internal class BoxReverseAutoScan(
                     }
                 }
             }
+            Stage.REVIEW_BOX_CPS -> Unit
             Stage.TAP_LAST -> schedule()
             Stage.WAIT_DETAIL -> {
                 if (frame == null) {
-                    if (detailWaitSince >= 0L && now() - detailWaitSince >= DETAIL_TIMEOUT_MS) {
-                        stop("個体の評価画面を開けませんでした", StopReason.FRAME_UNAVAILABLE)
-                    } else schedule()
+                    schedule()
                     return
                 }
-                if (detailWaitSince < 0L) detailWaitSince = now()
+                if (checkingResumeTarget) {
+                    val expectedCp = collectedCps[cpIndex]
+                    if (expectedCp != null) {
+                        busy = true
+                        port.readOpenIndividualCp { observedCp ->
+                            if (stage != Stage.WAIT_DETAIL) return@readOpenIndividualCp
+                            busy = false
+                            if (observedCp != null && observedCp != expectedCp) {
+                                stop("再開する個体はCP${expectedCp}です。GOで開いている個体はCP${observedCp}です",
+                                    StopReason.INDIVIDUAL_CHANGED)
+                            } else {
+                                checkingResumeTarget = false
+                                schedule(0L)
+                            }
+                        }
+                        if (busy) schedule()
+                        return
+                    }
+                    checkingResumeTarget = false
+                }
                 if (frame.appraisal) {
+                    if (frame.at <= holdFinishedAt) {
+                        schedule()
+                        return
+                    }
                     val prev = candidate
                     if (prev == null || !prev.signature.same(frame.signature)) {
                         candidate = frame
@@ -400,13 +437,23 @@ internal class BoxReverseAutoScan(
                     }
                     if (frame.at - prev.at < 350L) { schedule(); return }
                     candidate = null
+                    val beforeHold = appraisalBeforeHold
+                    if (beforeHold != null) {
+                        if (!ReaderSceneFingerprint.sameAfterHold(beforeHold.signature, frame.signature)) {
+                            stop("pending付与後に表示が変わりました。GOで次の個体を開いてください", StopReason.INDIVIDUAL_CHANGED)
+                            return
+                        }
+                        appraisalBeforeHold = null
+                        swipeToPrevious(frame)
+                        return
+                    }
+                    if (detailRetries > 0 && detailBaseline?.signature?.same(frame.signature) != true) {
+                        stop("再読取の前に表示が変わりました。GOで対象個体を開いてください", StopReason.INDIVIDUAL_CHANGED)
+                        return
+                    }
                     detailBaseline = frame
                     appraisalOpens = 0
                     captureCurrentDetail(frame)
-                    return
-                }
-                if (now() - detailWaitSince >= DETAIL_TIMEOUT_MS) {
-                    stop("評価画面を確認できませんでした", StopReason.FRAME_UNAVAILABLE)
                     return
                 }
                 if (appraisalOpens >= MAX_APPRAISAL_OPENS) {
@@ -522,8 +569,26 @@ internal class BoxReverseAutoScan(
             stop("ボックスのCPまたは最終カード位置を特定できませんでした", StopReason.BOX_EMPTY)
             return
         }
+        val missing = collectedCps.indices.filter { collectedCps[it] == null }
+        if (missing.isEmpty()) {
+            openLastCard(tap)
+            return
+        }
+        stage = Stage.REVIEW_BOX_CPS
+        val positions = missing.map { index ->
+            "${collectedCps.size - index}体目（${BoxReverseCheckpoint.boxPosition(index)}）"
+        }
+        port.reviewMissingBoxCps(positions) { proceed ->
+            if (stage != Stage.REVIEW_BOX_CPS) return@reviewMissingBoxCps
+            if (!proceed) stop("評価の読み取りを開始せず停止しました", StopReason.USER_STOP)
+            else if (!port.foreground()) stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
+            else openLastCard(tap)
+        }
+    }
+
+    private fun openLastCard(tap: Pair<Float, Float>) {
         cpIndex = collectedCps.lastIndex
-        runCatching { port.saveCheckpoint(ResumeState(collectedCps, cpIndex, saved, lastTapPoint)) }
+        runCatching { port.saveCheckpoint(ResumeState(collectedCps, cpIndex, saved, lastTapPoint, lastSavedLabel = lastSavedLabel)) }
         stage = Stage.TAP_LAST
         port.hint("最下部到達（計${collectedCps.size}体）・最後の個体を開きます")
         busy = true
@@ -553,28 +618,35 @@ internal class BoxReverseAutoScan(
         )
         busy = true
         handler.postDelayed(captureTimeout, 30_000L)
-        port.capture(recordId, expectedCp) { outcome ->
-            if (stage != Stage.CAPTURE_DETAIL) return@capture
+        port.captureDetail(current, recordId, expectedCp) { outcome ->
+            if (stage != Stage.CAPTURE_DETAIL) return@captureDetail
             handler.removeCallbacks(captureTimeout)
             busy = false
             if (!port.foreground()) {
                 stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
-                return@capture
+                return@captureDetail
+            }
+            val resolvedCp = expectedCp ?: outcome.displayCp?.takeIf { outcome.cpCandidates.size <= 1 }
+            if (!unboundedReverse && expectedCp == null && resolvedCp != null) {
+                collectedCps = collectedCps.toMutableList().apply { this[cpIndex] = resolvedCp }
             }
             if (outcome.phase != OverlayIvProcessor.Phase.SAVED) {
                 detailRetries++
                 if (detailRetries < MAX_RETRIES) {
+                    port.hint("評価を再読取中（${outcome.text}）")
                     stage = Stage.WAIT_DETAIL
                     detailWaitSince = now()
                     candidate = null
                     schedule(700L)
-                    return@capture
+                    return@captureDetail
                 }
                 stage = Stage.HOLDING
                 port.hint("評価解析に失敗したため #pending タグを付けてスキップします…")
                 busy = true
-                port.holdCurrent(current, expectedCp) { holdOutcome ->
+                handler.postDelayed(captureTimeout, GoHoldWorkflow.SCANNER_TIMEOUT_MS)
+                port.holdCurrent(current, resolvedCp) { holdOutcome ->
                     if (stage != Stage.HOLDING) return@holdCurrent
+                    handler.removeCallbacks(captureTimeout)
                     busy = false
                     if (!port.foreground()) {
                         stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
@@ -586,7 +658,7 @@ internal class BoxReverseAutoScan(
                             "#${captureHistory.size + 1} (idx=${if (unboundedReverse) "OCR" else cpIndex.toString()}): " +
                                 "割当=${expectedCp?.let { "CP$it" } ?: "OCR"} -> FAILED(${outcome.phase.name}) / #pending付与スキップ"
                         )
-                        advanceAfterDetail(current)
+                        advanceAfterDetail(current, reopenAfterHold = true)
                     } else {
                         port.holdStatus(recordId, ReaderAutoScan.HoldState.TAG_FAILED, holdOutcome)
                         captureHistory.add(
@@ -594,28 +666,28 @@ internal class BoxReverseAutoScan(
                                 "割当=${expectedCp?.let { "CP$it" } ?: "OCR"} -> FAILED(${outcome.phase.name}) / HOLD_FAILED(${holdOutcome.stage.name}/${holdOutcome.reason.name})"
                         )
                         stop(
-                            "評価の解析に失敗し、#pendingタグも付けられませんでした（${holdOutcome.stage.name}/${holdOutcome.reason.name}）",
+                            "評価の解析に失敗し、#pendingタグも付けられませんでした（${holdOutcome.stage.name}/${holdOutcome.reason.name}）\n${outcome.text}",
                             StopReason.READ_FAILED,
                         )
                     }
                 }
                 if (busy) schedule()
-                return@capture
+                return@captureDetail
             }
             captureHistory.add(
                 "#${captureHistory.size + 1} (idx=${if (unboundedReverse) "OCR" else cpIndex.toString()}): " +
                     "割当=${expectedCp?.let { "CP$it" } ?: "OCR"} -> SAVED(結果=${outcome.displayCp?.let { "CP$it" } ?: "未認識"})"
             )
             saved++
-            val resolvedCp = outcome.displayCp ?: expectedCp
-            lastSavedLabel = "${ordinal}体目" + (resolvedCp?.let { " (CP$it)" } ?: "")
+            val name = outcome.speciesName?.takeIf { it.isNotBlank() && it != "要確認" }
+            lastSavedLabel = listOfNotNull("${ordinal}体目", name, resolvedCp?.let { "CP$it" }).joinToString("・")
             port.saved(recordId)
             advanceAfterDetail(current)
         }
         if (busy) schedule()
     }
 
-    private fun advanceAfterDetail(current: ReaderAutoScan.Frame) {
+    private fun advanceAfterDetail(current: ReaderAutoScan.Frame, reopenAfterHold: Boolean = false) {
         if (!unboundedReverse) {
             cpIndex--
             if (cpIndex < 0) {
@@ -624,6 +696,19 @@ internal class BoxReverseAutoScan(
             }
             runCatching { port.saveCheckpoint(ResumeState(collectedCps, cpIndex, saved, lastTapPoint, lastSavedLabel = lastSavedLabel)) }
         }
+        if (reopenAfterHold) {
+            appraisalBeforeHold = current
+            holdFinishedAt = now()
+            detailWaitSince = holdFinishedAt
+            appraisalOpens = 0
+            candidate = null
+            stage = Stage.WAIT_DETAIL
+            port.hint("pending付与済み・次の個体へ移動する準備中")
+            schedule()
+        } else swipeToPrevious(current)
+    }
+
+    private fun swipeToPrevious(current: ReaderAutoScan.Frame) {
         detailBaseline = current
         swipeRetries = 0
         stage = Stage.SWIPE_PREV

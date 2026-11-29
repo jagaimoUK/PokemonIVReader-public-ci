@@ -512,6 +512,7 @@ class BoxReverseAutoScanTest {
         var appraisal = false
         var cpIndexCaptureCount = 0
         var holdCalls = 0
+        var reopenCalls = 0
         val capturedCps = mutableListOf<Int?>()
         var doneResult: Pair<String, Boolean>? = null
 
@@ -527,7 +528,11 @@ class BoxReverseAutoScanTest {
                 sig = signature(0x55555555)
                 result(true)
             }
-            override fun openAppraisal(result: (Boolean) -> Unit) = result(true)
+            override fun openAppraisal(result: (Boolean) -> Unit) {
+                reopenCalls++
+                appraisal = true
+                result(true)
+            }
             override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
                 cpIndexCaptureCount++
                 if (cpIndexCaptureCount <= 3) {
@@ -543,6 +548,7 @@ class BoxReverseAutoScanTest {
                 result: (com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result) -> Unit,
             ) {
                 holdCalls++
+                appraisal = false
                 result(
                     com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result(
                         true,
@@ -552,6 +558,7 @@ class BoxReverseAutoScanTest {
                 )
             }
             override fun swipeRight(result: (Boolean) -> Unit) {
+                assertTrue("Reopen appraisal before swiping to the next individual", appraisal)
                 sig = signature(0x66666666)
                 result(true)
             }
@@ -565,6 +572,7 @@ class BoxReverseAutoScanTest {
         advance(12_000)
 
         assertEquals(1, holdCalls)
+        assertEquals(1, reopenCalls)
         assertEquals(listOf(100), capturedCps)
         assertEquals(true, doneResult?.second)
     }
@@ -609,4 +617,75 @@ class BoxReverseAutoScanTest {
         assertEquals(false, doneResult?.second)
         assertTrue(doneResult?.first?.contains("#pendingタグも付けられませんでした") == true)
     }
+    @Test fun pausesBeforeOpeningLastCardWhenTheBoxListHasAnUnreadCp() {
+        val main = Handler(Looper.getMainLooper())
+        var tapped = false
+        var review: ((Boolean) -> Unit)? = null
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(signature(0x44444444), SystemClock.elapsedRealtime(), false)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                result(BoxReverseAutoScan.BoxPageResult(
+                    listOf(BoxGridCpReader.BoxRow(listOf(500, null, 300), 100)), 400f to 300f))
+            }
+            override fun reviewMissingBoxCps(positions: List<String>, result: (Boolean) -> Unit) {
+                assertEquals(listOf("2体目（一覧の開始位置から1行目・中央）"), positions)
+                review = result
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                tapped = true
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = result(false)
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) = error("unexpected capture")
+            override fun swipeRight(result: (Boolean) -> Unit) = error("unexpected swipe")
+            override fun hint(message: String) {}
+        }
+        val scan = BoxReverseAutoScan(main, port) { _, _ -> }
+        scan.start()
+        advance(5_000)
+        assertNotNull(review)
+        assertFalse(tapped)
+        review?.invoke(true)
+        assertTrue(tapped)
+        scan.cancel()
+    }
+
+    @Test fun resumeRejectsAnObservedDifferentCpAndPreservesTheLastSavedLabel() {
+        val main = Handler(Looper.getMainLooper())
+        var visibleCp = 401
+        val captures = mutableListOf<Int?>()
+        var checkpoint: BoxReverseAutoScan.ResumeState? = null
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(signature(0x44444444), SystemClock.elapsedRealtime(), true)
+            override fun readOpenIndividualCp(result: (Int?) -> Unit) = result(visibleCp)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) = error("unexpected grid read")
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = error("unexpected scroll")
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) = error("unexpected tap")
+            override fun openAppraisal(result: (Boolean) -> Unit) = error("appraisal already open")
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
+                captures += cpOverride
+                result(OverlayIvProcessor.Outcome("ok", true))
+            }
+            override fun swipeRight(result: (Boolean) -> Unit) = error("unexpected swipe")
+            override fun saveCheckpoint(state: BoxReverseAutoScan.ResumeState) { checkpoint = state }
+            override fun hint(message: String) {}
+        }
+        val resume = BoxReverseAutoScan.ResumeState(listOf(500, 400), 0, 1, lastSavedLabel = "1体目・CP400")
+        var completed: Boolean? = null
+        BoxReverseAutoScan(main, port) { _, ok -> completed = ok }.start(resume)
+        advance(1_000)
+        assertEquals(false, completed)
+        assertTrue(captures.isEmpty())
+        assertEquals("1体目・CP400", checkpoint?.lastSavedLabel)
+
+        visibleCp = 500
+        BoxReverseAutoScan(main, port) { _, ok -> completed = ok }.start(checkpoint)
+        advance(2_000)
+        assertEquals(listOf(500), captures)
+        assertEquals(true, completed)
+    }
+
 }

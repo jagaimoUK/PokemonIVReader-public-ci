@@ -335,7 +335,7 @@ internal class ReaderAutoScan(private val handler: Handler, private val port: Po
             if (!checkpoint(current)) return
             port.hint(if (cpMissing) "CPを読めない個体に pending タグを付けています"
                 else "確認が必要な個体に pending タグを付けています")
-            handler.postDelayed(captureTimeout, 50_000L)
+            handler.postDelayed(captureTimeout, GoHoldWorkflow.SCANNER_TIMEOUT_MS)
             val expectedCp = outcome.displayCp.takeIf { !cpMissing && outcome.cpCandidates.size <= 1 }
             port.holdCurrent(current, expectedCp) { result ->
                 if (stage != Stage.HOLDING) return@holdCurrent

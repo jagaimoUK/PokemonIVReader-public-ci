@@ -291,6 +291,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         fun foreground(): Boolean
         fun openAppraisal(result: (Boolean) -> Unit)
         fun holdCurrent(expectedCp: Int?, appraisalVisible: (Long) -> Boolean?, result: (GoHoldWorkflow.Result) -> Unit)
+        fun readOpenIndividualCp(result: (Int?) -> Unit)
         fun swipeLeft(result: (Boolean) -> Unit)
         fun swipeRight(result: (Boolean) -> Unit)
         fun scrollBoxDown(result: (Boolean) -> Unit)
@@ -323,8 +324,19 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 return accepted
             } catch (_: Exception) { finish(false);return false }
         }
+        fun readerGameBounds(): Rect? {
+            val window = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                (it.isFocused || it.isActive) && it.root?.packageName?.toString() == GO_PACKAGE } ?: return null
+            return Rect().apply { window.getBoundsInScreen(this) }.takeIf { !it.isEmpty && it.width() < it.height() }
+        }
         return object : ReaderControl {
             override fun foreground() = current() && gameInForeground()
+            override fun readOpenIndividualCp(result: (Int?) -> Unit) {
+                if (!foreground()) { result(null); return }
+                observeScene { scene ->
+                    result(scene?.takeIf { foreground() && it.detail && !it.tagList && !it.keyboard }?.cp)
+                }
+            }
             override fun openAppraisal(result: (Boolean) -> Unit) {
                 if (!foreground()) { result(false); return }
                 observeScene { scene ->
@@ -359,8 +371,31 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 val run=GoHoldWorkflow(main,object:GoHoldWorkflow.Port {
                     override fun foreground()=control.foreground()
                     override fun appraisalVisible(after: Long) = appraisalVisible.invoke(after)
-                    override fun closeAppraisal() = foreground() && !keyboardVisible() &&
-                        appraisalVisible.invoke(0L) == true && performGlobalAction(GLOBAL_ACTION_BACK)
+                    override fun closeAppraisal(result: (Boolean) -> Unit) {
+                        val bounds = readerGameBounds()
+                        if (bounds == null || !foreground() || keyboardVisible() ||
+                            appraisalVisible.invoke(0L) != true) {
+                            result(false)
+                            return
+                        }
+                        // The leader's speech bubble closes the appraisal on a tap.
+                        control.tapPoint(bounds.exactCenterX(), bounds.top + bounds.height() * .925f, result)
+                    }
+                    override fun scrollPicker(towardTop: Boolean, result: (Boolean) -> Unit) {
+                        val bounds = readerGameBounds()
+                        if (bounds == null || !foreground() || keyboardVisible()) {
+                            result(false)
+                            return
+                        }
+                        val x = bounds.exactCenterX()
+                        val top = bounds.top + bounds.height() * .29f
+                        val bottom = bounds.top + bounds.height() * .72f
+                        val path = Path().apply {
+                            moveTo(x, if (towardTop) top else bottom)
+                            lineTo(x, if (towardTop) bottom else top)
+                        }
+                        gesture(path, 420L, result)
+                    }
                     override fun observe(result:(GoHoldWorkflow.Observation?)->Unit) {
                         holdObservation=null
                         observeScene { result(if(it==null)null else holdObservation) }

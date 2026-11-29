@@ -29,10 +29,18 @@ class GoHoldWorkflowTest {
         var autoClose = true
         var observations = 0
         override fun appraisalVisible(after: Long) = appraisal
-        override fun closeAppraisal(): Boolean {
+        override fun closeAppraisal(result: (Boolean) -> Unit) {
             closes++
             if (autoClose && closeAccepted) appraisal = false
-            return closeAccepted
+            result(closeAccepted)
+        }
+        val scrolls = mutableListOf<Boolean>()
+        var onScroll: ((Boolean) -> Unit)? = null
+        override fun scrollPicker(towardTop: Boolean, result: (Boolean) -> Unit) {
+            scrolls += towardTop
+            val action = onScroll
+            action?.invoke(towardTop)
+            result(action != null)
         }
         val taps=mutableListOf<GoWorkflowPolicy.Box>()
         val events=mutableListOf<GoHoldWorkflow.Event>()
@@ -153,7 +161,7 @@ class GoHoldWorkflowTest {
         assertTrue(changed.taps.isEmpty()); assertEquals(1,changed.closes)
     }
 
-    @Test fun staleAppraisalNeverDispatchesBackOrTapsTheDetailMenu() {
+    @Test fun staleAppraisalNeverTapsToCloseOrTapsTheDetailMenu() {
         val p=Port(detail()).apply { appraisal = null }
         val result=mutableListOf<Boolean>()
         run(p,result)
@@ -164,7 +172,7 @@ class GoHoldWorkflowTest {
         assertTrue(p.taps.isEmpty())
     }
 
-    @Test fun acceptedBackWaitsForAppraisalToCloseBeforeRecognizingTheMenu() {
+    @Test fun acceptedTapWaitsForAppraisalToCloseBeforeRecognizingTheMenu() {
         val p=Port(detail()).apply { autoClose = false }
         val result=mutableListOf<Boolean>()
         val workflow=run(p,result)
@@ -179,7 +187,7 @@ class GoHoldWorkflowTest {
         workflow.cancel()
     }
 
-    @Test fun rejectedBackStopsBeforeAnyMenuAction() {
+    @Test fun rejectedCloseTapStopsBeforeAnyMenuAction() {
         val p=Port(detail()).apply { closeAccepted = false }
         val result=mutableListOf<GoHoldWorkflow.Result>()
         GoHoldWorkflow(Handler(Looper.getMainLooper()),p) { result+=it }.start()
@@ -188,4 +196,30 @@ class GoHoldWorkflowTest {
         assertEquals(1,p.closes)
         assertTrue(p.taps.isEmpty())
     }
+    @Test fun searchesTowardTopThenDownUntilTheExactPendingRowAppears() {
+        val p = Port(detail())
+        val results = mutableListOf<Boolean>()
+        val workflow = run(p, results)
+        tick(3)
+        p.o = GoHoldWorkflow.Observation(GoWorkflowPolicy.Scene(tag = tag))
+        tick()
+        val picker = GoWorkflowPolicy.Scene(tagList = true, tagDone = done, tagPickerCount = 1,
+            width = 320, height = 711, lines = listOf(GoWorkflowPolicy.Line("other", hold)))
+        p.o = GoHoldWorkflow.Observation(picker)
+        p.onScroll = { towardTop ->
+            if (!towardTop) p.o = GoHoldWorkflow.Observation(
+                picker.copy(lines = listOf(GoWorkflowPolicy.Line("pending", hold))), hold, false)
+        }
+        tick(12)
+        assertEquals(listOf(true, false), p.scrolls)
+        assertEquals(listOf(menu, tag, hold), p.taps)
+        p.o = p.o.copy(selected = true)
+        tick(2)
+        assertEquals(done, p.taps.last())
+        p.o = detail(held = true)
+        tick()
+        assertEquals(listOf(true), results)
+        assertEquals(GoHoldWorkflow.Stage.DONE, workflow.stage)
+    }
+
 }
