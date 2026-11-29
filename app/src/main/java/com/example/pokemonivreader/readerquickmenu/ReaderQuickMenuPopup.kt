@@ -262,6 +262,11 @@ internal class ReaderQuickMenuPopup(
             dismiss(); manageDifficultSpecies.invoke()
         }, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(7) })
 
+        root.addView(textButton("ポケモンの見本を登録") {
+            dismiss()
+            com.example.pokemonivreader.VisualSampleOverlayDialog.show(context)
+        }, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(7) })
+
         if (learnButtons != null) root.addView(textButton("ボタンを学習") {
             dismiss()
             learnButtons.invoke(anchor)
