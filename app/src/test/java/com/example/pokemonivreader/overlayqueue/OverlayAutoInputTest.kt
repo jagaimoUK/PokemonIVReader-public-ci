@@ -529,9 +529,9 @@ class OverlayAutoInputTest {
 
         // Presentation indexes are derived from the same persisted rows and the
         // order deliberately exercises both the blocked and unrelated group.
-        c.startPrevGroup(0)
+        c.startPrevGroup(0, directlyStarted = false)
         drainNext()
-        assertTrue("The reserved Quagsire scope must remain protected", resets.isEmpty())
+        assertTrue("The reserved Quagsire scope must remain protected on auto advance", resets.isEmpty())
         c.startPrevGroup(2)
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
             .idleFor(java.time.Duration.ofMillis(800))
@@ -1152,9 +1152,9 @@ class OverlayAutoInputTest {
         c.onImported()
         c.openPanel()
         buttons(panel()!!).single { it.text.toString() == "手動" }.performClick()
-        c.startPrevGroup(0)
+        c.startPrevGroup(0, directlyStarted = false)
         drainNext()
-        assertTrue("An overlapping import must remain blocked by the unresolved old reservation", resets.isEmpty())
+        assertTrue("An overlapping import must remain blocked on auto advance by the unresolved old reservation", resets.isEmpty())
         c.startPrevGroup(2)
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
             .idleFor(java.time.Duration.ofMillis(800))
