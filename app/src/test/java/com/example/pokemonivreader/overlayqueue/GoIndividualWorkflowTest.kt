@@ -188,14 +188,16 @@ class GoIndividualWorkflowTest {
   assertTrue(wrongCpList.taps.isEmpty())
   wrongCpRun.cancel()
 
-  val targetCp = requireNotNull(GoWorkflowPolicy.expectedCp(item.search))
+  val ivItem = item.copy(ivs = "12/12/2")
+  val targetCp = requireNotNull(GoWorkflowPolicy.expectedCp(ivItem.search))
   val secondCard = GoWorkflowPolicy.Box(200, 100, 300, 200)
   val twoCards = listOf(
    GoWorkflowPolicy.Card(targetCp, card, "Stunky"),
    GoWorkflowPolicy.Card(targetCp, secondCard, "Stunky"),
   )
   val multiWithIvs = strictPort(scopedList(count=2).copy(cards = twoCards))
-  val ivRun = run(multiWithIvs, search); tick(3)
+  val ivRun = GoIndividualWorkflow(Handler(Looper.getMainLooper()), ivItem, search, multiWithIvs) { _, _ -> }.also { it.start() }
+  tick(3)
   assertEquals(listOf(card), multiWithIvs.taps)
   multiWithIvs.scene = detail().copy(observedIvs = "1/1/1")
   tick(2)
