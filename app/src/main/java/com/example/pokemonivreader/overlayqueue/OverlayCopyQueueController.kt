@@ -778,13 +778,13 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             val root=org.json.JSONObject(it)
             if (root.getJSONArray("items").length()==0) emptyList() else OverlayPairParser.parse(it)
         }.orEmpty()
-        val existingKeys = keeps.map { "${it.search.substringBefore('&')}:${it.ivs.orEmpty()}" }.toSet()
+        val existingKeys = keeps.map { "${it.searchText.substringBefore('&')}:${it.ivs.orEmpty()}" }.toSet()
         val tallestKeeps = com.example.pokemonivreader.AutoIvRecords.load(app).mapNotNull { row ->
             if (!row.tallest || row.cp <= 0 || row.source.isBlank() || row.source == "要確認") return@mapNotNull null
             val ivs = "${row.a}/${row.d}/${row.h}"
             if ("${row.source}:$ivs" in existingKeys) return@mapNotNull null
             OverlayPair(
-                search = "${row.source}&cp${row.cp}&!#${SelectionTagPolicy.TALLEST}",
+                searchText = "${row.source}&cp${row.cp}&!#${SelectionTagPolicy.TALLEST}",
                 nickname = SelectionTagPolicy.TALLEST,
                 ivs = ivs,
                 targetName = SelectionTagPolicy.TALLEST,
