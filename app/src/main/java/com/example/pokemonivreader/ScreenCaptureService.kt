@@ -1350,7 +1350,7 @@ class ScreenCaptureService : Service() {
                     if (savedBox != null) {
                         popup.showBoxResume(
                             state = savedBox,
-                            stopReasonText = message,
+                            stopReasonText = summary?.reasonDetail ?: message,
                             stopLog = stopLog,
                             cpReport = cpReport,
                             onResume = { resumeTarget -> startBoxReverseReading(resumeTarget.toResumeState()) },

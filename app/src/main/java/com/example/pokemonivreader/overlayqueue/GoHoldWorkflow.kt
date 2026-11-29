@@ -13,7 +13,8 @@ internal class GoHoldWorkflow(handler: Handler, private val port: Port,
     interface Port {
         fun foreground(): Boolean
         fun appraisalVisible(after: Long): Boolean?
-        fun closeAppraisal(): Boolean
+        fun closeAppraisal(result: (Boolean) -> Unit)
+        fun scrollPicker(towardTop: Boolean, result: (Boolean) -> Unit) = result(false)
         fun observe(result: (Observation?) -> Unit)
         fun tap(box: GoWorkflowPolicy.Box, result: (Boolean) -> Unit): Boolean
         fun exitPicker(): Boolean
@@ -23,7 +24,8 @@ internal class GoHoldWorkflow(handler: Handler, private val port: Port,
     enum class Stage { CLOSE_APPRAISAL, DETAIL, MENU, PICK, VERIFY, SAVE, RETURN, DONE }
     enum class Reason { VERIFIED, TIMEOUT, CHANGED, TAP_REJECTED, CANCELLED, CLOSE_REJECTED }
     enum class Event { CLOSE_APPRAISAL, OBSERVE, TAP, PICKER_BACK, DETAIL_NOT_READY,
-        APPRAISAL_STILL_OPEN, IDENTITY_WAIT, MENU_NOT_FOUND, TAG_NOT_FOUND, CHECK_UNKNOWN, SAVE_WAIT, RETURN_WAIT }
+        APPRAISAL_STILL_OPEN, IDENTITY_WAIT, MENU_NOT_FOUND, TAG_NOT_FOUND, CHECK_UNKNOWN, SAVE_WAIT, RETURN_WAIT,
+        PICKER_SCROLL }
     var stage = Stage.CLOSE_APPRAISAL
         private set
     private val pump = GoInputPump(handler, ::poll)
@@ -35,6 +37,12 @@ internal class GoHoldWorkflow(handler: Handler, private val port: Port,
     private var observation: Observation? = null
     private var observationAt = 0L
     private var lastWait: Pair<Stage, Event>? = null
+    private var pickerMisses = 0
+    private var scrollsUp = 0
+    private var scrollsDown = 0
+    private var nextPickerObservationAt = 0L
+    private var scrollBudgetStarted = false
+    private var beforeScroll: List<Pair<String, Int>>? = null
 
     fun start() {
         if (!port.foreground()) { finish(Reason.CHANGED); return }
@@ -64,22 +72,26 @@ internal class GoHoldWorkflow(handler: Handler, private val port: Port,
         if (!port.foreground()) { finish(Reason.CHANGED); return }
         if (SystemClock.elapsedRealtime() >= deadline) { finish(Reason.TIMEOUT); return }
         pump.schedule(350)
+        if (busy || SystemClock.elapsedRealtime() < nextPickerObservationAt) return
         if (stage == Stage.CLOSE_APPRAISAL) {
             if (port.appraisalVisible(0L) != true) {
                 waitFor(Event.DETAIL_NOT_READY)
                 return
             }
             closeRequestedAt = SystemClock.elapsedRealtime()
-            val requested = port.closeAppraisal()
-            port.event(stage, Event.CLOSE_APPRAISAL, requested)
-            if (requested) next(Stage.DETAIL, 25_000L) else finish(Reason.CLOSE_REJECTED)
+            busy = true
+            port.closeAppraisal { completed ->
+                busy = false
+                if (closed) return@closeAppraisal
+                port.event(stage, Event.CLOSE_APPRAISAL, completed)
+                if (completed) next(Stage.DETAIL, 25_000L) else finish(Reason.CLOSE_REJECTED)
+            }
             return
         }
         if (stage == Stage.DETAIL && port.appraisalVisible(closeRequestedAt) != false) {
             waitFor(Event.APPRAISAL_STILL_OPEN)
             return
         }
-        if (busy) return
         busy = true
         port.observe { next ->
             busy = false
@@ -151,11 +163,13 @@ internal class GoHoldWorkflow(handler: Handler, private val port: Port,
             Stage.MENU -> if (!s.tagList) {
                 if (s.tag != null) tap(s.tag, Stage.PICK) else waitFor(Event.TAG_NOT_FOUND)
             }
-            Stage.PICK -> if (s.tagPickerCount == 1 && o.row != null) when (o.selected) {
-                true -> next(Stage.SAVE)
-                false -> tap(o.row, Stage.VERIFY)
-                null -> waitFor(Event.CHECK_UNKNOWN)
-            } else waitFor(Event.TAG_NOT_FOUND)
+            Stage.PICK -> when {
+                !s.tagList || s.tagPickerCount != 1 -> waitFor(Event.TAG_NOT_FOUND)
+                o.row == null -> searchPicker(s)
+                o.selected == true -> next(Stage.SAVE)
+                o.selected == false -> tap(o.row, Stage.VERIFY)
+                else -> waitFor(Event.CHECK_UNKNOWN)
+            }
             Stage.VERIFY -> if (s.tagPickerCount == 1 && o.selected == true) next(Stage.SAVE)
             Stage.SAVE -> if (s.tagPickerCount == 1 && o.selected == true && s.tagDone != null)
                 tap(s.tagDone, Stage.RETURN) else waitFor(Event.SAVE_WAIT)
@@ -171,6 +185,49 @@ internal class GoHoldWorkflow(handler: Handler, private val port: Port,
             } else waitFor(Event.RETURN_WAIT)
             Stage.CLOSE_APPRAISAL, Stage.DONE -> Unit
         }
+    }
+
+    private fun searchPicker(scene: GoWorkflowPolicy.Scene) {
+        waitFor(Event.TAG_NOT_FOUND)
+        if (++pickerMisses < 2 || scrollsDown >= MAX_DOWN_SCROLLS) return
+        pickerMisses = 0
+        val rows = scene.lines
+            .filter { it.box.cy in (scene.height * .24f).toInt()..(scene.height * .72f).toInt() }
+            .map { GoWorkflowPolicy.normalized(it.text) to it.box.cy / 12 }
+            .distinct()
+            .sortedWith(compareBy({ it.second }, { it.first }))
+        if (rows.isNotEmpty() && rows == beforeScroll) {
+            if (scrollsDown > 0) {
+                scrollsDown = MAX_DOWN_SCROLLS
+                return
+            }
+            scrollsUp = MAX_UP_SCROLLS
+        }
+        val towardTop = scrollsUp < MAX_UP_SCROLLS
+        if (towardTop) scrollsUp++ else scrollsDown++
+        beforeScroll = rows
+        busy = true
+        port.scrollPicker(towardTop) { completed ->
+            busy = false
+            if (closed) return@scrollPicker
+            port.event(stage, Event.PICKER_SCROLL, completed)
+            if (completed) {
+                if (!scrollBudgetStarted) {
+                    scrollBudgetStarted = true
+                    deadline = SystemClock.elapsedRealtime() + 45_000L
+                }
+                nextPickerObservationAt = SystemClock.elapsedRealtime() + 450L
+            } else {
+                scrollsUp = MAX_UP_SCROLLS
+                scrollsDown = MAX_DOWN_SCROLLS
+            }
+        }
+    }
+
+    companion object {
+        const val SCANNER_TIMEOUT_MS = 140_000L
+        private const val MAX_UP_SCROLLS = 4
+        private const val MAX_DOWN_SCROLLS = 10
     }
 }
 

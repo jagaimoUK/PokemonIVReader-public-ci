@@ -512,6 +512,7 @@ class BoxReverseAutoScanTest {
         var appraisal = false
         var cpIndexCaptureCount = 0
         var holdCalls = 0
+        var reopenCalls = 0
         val capturedCps = mutableListOf<Int?>()
         var doneResult: Pair<String, Boolean>? = null
 
@@ -527,7 +528,11 @@ class BoxReverseAutoScanTest {
                 sig = signature(0x55555555)
                 result(true)
             }
-            override fun openAppraisal(result: (Boolean) -> Unit) = result(true)
+            override fun openAppraisal(result: (Boolean) -> Unit) {
+                reopenCalls++
+                appraisal = true
+                result(true)
+            }
             override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
                 cpIndexCaptureCount++
                 if (cpIndexCaptureCount <= 3) {
@@ -543,6 +548,7 @@ class BoxReverseAutoScanTest {
                 result: (com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result) -> Unit,
             ) {
                 holdCalls++
+                appraisal = false
                 result(
                     com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result(
                         true,
@@ -552,6 +558,7 @@ class BoxReverseAutoScanTest {
                 )
             }
             override fun swipeRight(result: (Boolean) -> Unit) {
+                assertTrue("Reopen appraisal before swiping to the next individual", appraisal)
                 sig = signature(0x66666666)
                 result(true)
             }
@@ -565,6 +572,7 @@ class BoxReverseAutoScanTest {
         advance(12_000)
 
         assertEquals(1, holdCalls)
+        assertEquals(1, reopenCalls)
         assertEquals(listOf(100), capturedCps)
         assertEquals(true, doneResult?.second)
     }
