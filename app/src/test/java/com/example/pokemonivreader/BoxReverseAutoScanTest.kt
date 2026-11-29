@@ -509,7 +509,7 @@ class BoxReverseAutoScanTest {
     @Test fun skipsAndContinuesWhenReadFailsAndPendingTagSucceeds() {
         val main = Handler(Looper.getMainLooper())
         var sig = signature(0x44444444)
-        var inBox = true
+        var appraisal = false
         var cpIndexCaptureCount = 0
         var holdCalls = 0
         val capturedCps = mutableListOf<Int?>()
@@ -517,17 +517,13 @@ class BoxReverseAutoScanTest {
 
         val port = object : BoxReverseAutoScan.Port {
             override fun foreground() = true
-            override fun frame() = ReaderAutoScan.Frame(
-                SceneSignature(sig, !inBox, !inBox, false, false),
-                SystemClock.elapsedRealtime(),
-                !inBox,
-            )
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), appraisal)
             override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
-                result(BoxReverseAutoScan.BoxPageResult(listOf(row(100f, 100, 200)), 400f to 300f))
+                result(BoxReverseAutoScan.BoxPageResult(listOf(BoxGridCpReader.BoxRow(listOf(100, 200), 100)), 400f to 300f))
             }
             override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
             override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
-                inBox = false
+                appraisal = true
                 sig = signature(0x55555555)
                 result(true)
             }
@@ -535,10 +531,10 @@ class BoxReverseAutoScanTest {
             override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
                 cpIndexCaptureCount++
                 if (cpIndexCaptureCount <= 3) {
-                    result(OverlayIvProcessor.Outcome(OverlayIvProcessor.Phase.UNREADABLE, null))
+                    result(OverlayIvProcessor.Outcome("fail", false, null, null, OverlayIvProcessor.Phase.RETRY, recordId))
                 } else {
                     capturedCps += cpOverride
-                    result(OverlayIvProcessor.Outcome(OverlayIvProcessor.Phase.SAVED, cpOverride))
+                    result(OverlayIvProcessor.Outcome("ok", true, "0,15,15", cpOverride, OverlayIvProcessor.Phase.SAVED, recordId))
                 }
             }
             override fun holdCurrent(
@@ -576,29 +572,25 @@ class BoxReverseAutoScanTest {
     @Test fun stopsWhenReadFailsAndPendingTagFails() {
         val main = Handler(Looper.getMainLooper())
         var sig = signature(0x44444444)
-        var inBox = true
+        var appraisal = false
         var stoppedReason: BoxReverseAutoScan.StopReason? = null
         var doneResult: Pair<String, Boolean>? = null
 
         val port = object : BoxReverseAutoScan.Port {
             override fun foreground() = true
-            override fun frame() = ReaderAutoScan.Frame(
-                SceneSignature(sig, !inBox, !inBox, false, false),
-                SystemClock.elapsedRealtime(),
-                !inBox,
-            )
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), appraisal)
             override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
-                result(BoxReverseAutoScan.BoxPageResult(listOf(row(100f, 100, 200)), 400f to 300f))
+                result(BoxReverseAutoScan.BoxPageResult(listOf(BoxGridCpReader.BoxRow(listOf(100, 200), 100)), 400f to 300f))
             }
             override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
             override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
-                inBox = false
+                appraisal = true
                 sig = signature(0x55555555)
                 result(true)
             }
             override fun openAppraisal(result: (Boolean) -> Unit) = result(true)
             override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
-                result(OverlayIvProcessor.Outcome(OverlayIvProcessor.Phase.UNREADABLE, null))
+                result(OverlayIvProcessor.Outcome("fail", false, null, null, OverlayIvProcessor.Phase.RETRY, recordId))
             }
             override fun swipeRight(result: (Boolean) -> Unit) = result(true)
             override fun hint(message: String) {}
