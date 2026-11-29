@@ -32,7 +32,7 @@ internal object AutoIvRecords {
         val sourceId: String = "", val heightOcr: String = "", val heightBadge: String = "",
         val sizeDecision: String = "", val legacyWeightBadge: String = "",
         val nameCandidate: String = "", val visualNote: String = "", val manualFormId: String = "",
-        val eligibilityLabel: String = "", val readerHoldState: String = ""
+        val eligibilityLabel: String = "", val readerHoldState: String = "", val tallest: Boolean = false
     ) {
         val iv: String get() = "$a,$d,$h"
     }
@@ -250,7 +250,7 @@ internal object AutoIvRecords {
                     strings("genderPending"), item.optBoolean("genderRelevant",false),
                     item.optString("sourceId"), item.optString("heightOcr"), item.optString("heightBadge"),
                     item.optString("sizeDecision"), item.optString("weightBadge"),
-                    item.optString("nameCandidate"), item.optString("visualNote"), item.optString("manualFormId"), item.optString("eligibilityLabel"), item.optString("readerHoldState"))
+                    item.optString("nameCandidate"), item.optString("visualNote"), item.optString("manualFormId"), item.optString("eligibilityLabel"), item.optString("readerHoldState"), item.optBoolean("tallest", false))
                     .also { projected[key] = ProjectedRow(fingerprint, it) }
             }
             projection = Projection(preferences, catalog, ranking, mode, raw, rows, projected)
