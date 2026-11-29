@@ -412,7 +412,7 @@ internal class BoxReverseAutoScan(
                             if (stage != Stage.WAIT_DETAIL) return@readOpenIndividualCp
                             busy = false
                             if (observedCp != null && observedCp != expectedCp) {
-                                stop("再開する個体はCP$expectedCpです。GOで開いている個体はCP$observedCpです",
+                                stop("再開する個体はCP${expectedCp}です。GOで開いている個体はCP${observedCp}です",
                                     StopReason.INDIVIDUAL_CHANGED)
                             } else {
                                 checkingResumeTarget = false
