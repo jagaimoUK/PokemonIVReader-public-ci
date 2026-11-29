@@ -389,7 +389,7 @@ class GoSendWorkflowTest {
             GoSendWorkflow.Mode.OVERLAY_CLEANUP))
         assertEquals(cleanup, overlay("Mew&!prev&!shadow&!curr"))
         assertEquals("Grimer&alola&shadow&!#prev&!#curr&!#subprev", overlay("Grimer&alola&shadow&!prev&!curr"))
-        assertEquals("Mew&!#prev&!#curr&!shadow&!#tallest&!#subprev", overlay("Mew&!prev&!shadow&!curr&!#tallest"))
+        assertEquals("Mew&!#prev&!shadow&!#curr&!#tallest&!#subprev", overlay("Mew&!prev&!shadow&!curr&!#tallest"))
         for (query in listOf("Mew&!prev&!shadow", "Mew&!prev&#curr&!shadow", "Mew&!prev&!curr",
             "Mew&!prev&!curr&shadow&!shadow", "Mew&!prev&!curr&shadow&!#send", "+Mew&!prev&!curr&!shadow",
             "Mew,Meowth&!prev&!curr&!shadow", "Mew&!prev&!curr&!shadow&favorite")) assertNull(query, overlay(query))
