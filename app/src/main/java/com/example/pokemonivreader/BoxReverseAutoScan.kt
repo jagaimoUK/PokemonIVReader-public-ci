@@ -23,6 +23,7 @@ internal class BoxReverseAutoScan(
         val saved: Int,
         val lastTapPoint: Pair<Float, Float>? = null,
         val unboundedReverse: Boolean = false,
+        val lastSavedLabel: String? = null,
     )
 
     data class ScanSummary(
@@ -44,7 +45,7 @@ internal class BoxReverseAutoScan(
 
     enum class Stage {
         SCAN_BOX, READING_BOX_PAGE, WAIT_SCROLL, TAP_LAST, WAIT_DETAIL,
-        CAPTURE_DETAIL, SWIPE_PREV, WAIT_PREV, STOPPED
+        CAPTURE_DETAIL, HOLDING, SWIPE_PREV, WAIT_PREV, STOPPED
     }
 
     interface Port {
@@ -55,6 +56,24 @@ internal class BoxReverseAutoScan(
         fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit)
         fun openAppraisal(result: (Boolean) -> Unit)
         fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit)
+        fun holdCurrent(
+            expected: ReaderAutoScan.Frame,
+            expectedCp: Int?,
+            result: (com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result) -> Unit,
+        ) {
+            result(
+                com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result(
+                    false,
+                    com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Stage.DETAIL,
+                    com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Reason.CHANGED,
+                )
+            )
+        }
+        fun holdStatus(
+            recordId: String,
+            state: ReaderAutoScan.HoldState,
+            result: com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result?,
+        ): Boolean = true
         fun swipeRight(result: (Boolean) -> Unit)
         fun saved(recordId: String) {}
         fun saveCheckpoint(state: ResumeState) {}
@@ -70,6 +89,7 @@ internal class BoxReverseAutoScan(
     private var collectedCps: List<Int?> = emptyList()
     private var cpIndex = -1
     private var unboundedReverse = false
+    private var lastSavedLabel: String? = null
 
     private var recordId = java.util.UUID.randomUUID().toString()
     private var saved = 0
@@ -139,6 +159,7 @@ internal class BoxReverseAutoScan(
             cpIndex = resumeState.cpIndex
             saved = resumeState.saved
             lastTapPoint = resumeState.lastTapPoint
+            lastSavedLabel = resumeState.lastSavedLabel
             unboundedReverse = false
             detailWaitSince = now()
             appraisalOpens = 0
@@ -401,7 +422,7 @@ internal class BoxReverseAutoScan(
                 }
                 if (busy) schedule()
             }
-            Stage.CAPTURE_DETAIL -> schedule()
+            Stage.CAPTURE_DETAIL, Stage.HOLDING -> schedule()
             Stage.SWIPE_PREV -> schedule()
             Stage.WAIT_PREV -> {
                 if (frame == null || frame.at <= actionAt) {
@@ -549,11 +570,36 @@ internal class BoxReverseAutoScan(
                     schedule(700L)
                     return@capture
                 }
-                captureHistory.add(
-                    "#${captureHistory.size + 1} (idx=${if (unboundedReverse) "OCR" else cpIndex.toString()}): " +
-                        "割当=${expectedCp?.let { "CP$it" } ?: "OCR"} -> FAILED(${outcome.phase.name})"
-                )
-                stop("評価の解析に失敗したため逆順読み取りを停止しました", StopReason.READ_FAILED)
+                stage = Stage.HOLDING
+                port.hint("評価解析に失敗したため #pending タグを付けてスキップします…")
+                busy = true
+                port.holdCurrent(current, expectedCp) { holdOutcome ->
+                    if (stage != Stage.HOLDING) return@holdCurrent
+                    busy = false
+                    if (!port.foreground()) {
+                        stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
+                        return@holdCurrent
+                    }
+                    if (holdOutcome.tagged) {
+                        port.holdStatus(recordId, ReaderAutoScan.HoldState.TAGGED, holdOutcome)
+                        captureHistory.add(
+                            "#${captureHistory.size + 1} (idx=${if (unboundedReverse) "OCR" else cpIndex.toString()}): " +
+                                "割当=${expectedCp?.let { "CP$it" } ?: "OCR"} -> FAILED(${outcome.phase.name}) / #pending付与スキップ"
+                        )
+                        advanceAfterDetail(current)
+                    } else {
+                        port.holdStatus(recordId, ReaderAutoScan.HoldState.TAG_FAILED, holdOutcome)
+                        captureHistory.add(
+                            "#${captureHistory.size + 1} (idx=${if (unboundedReverse) "OCR" else cpIndex.toString()}): " +
+                                "割当=${expectedCp?.let { "CP$it" } ?: "OCR"} -> FAILED(${outcome.phase.name}) / HOLD_FAILED(${holdOutcome.stage.name}/${holdOutcome.reason.name})"
+                        )
+                        stop(
+                            "評価の解析に失敗し、#pendingタグも付けられませんでした（${holdOutcome.stage.name}/${holdOutcome.reason.name}）",
+                            StopReason.READ_FAILED,
+                        )
+                    }
+                }
+                if (busy) schedule()
                 return@capture
             }
             captureHistory.add(
@@ -561,33 +607,39 @@ internal class BoxReverseAutoScan(
                     "割当=${expectedCp?.let { "CP$it" } ?: "OCR"} -> SAVED(結果=${outcome.displayCp?.let { "CP$it" } ?: "未認識"})"
             )
             saved++
+            val resolvedCp = outcome.displayCp ?: expectedCp
+            lastSavedLabel = "${ordinal}体目" + (resolvedCp?.let { " (CP$it)" } ?: "")
             port.saved(recordId)
-            if (!unboundedReverse) {
-                cpIndex--
-                if (cpIndex < 0) {
-                    stop("ボックスCP逆順読み取りを完了しました", StopReason.COMPLETED)
-                    return@capture
-                }
-                runCatching { port.saveCheckpoint(ResumeState(collectedCps, cpIndex, saved, lastTapPoint)) }
+            advanceAfterDetail(current)
+        }
+        if (busy) schedule()
+    }
+
+    private fun advanceAfterDetail(current: ReaderAutoScan.Frame) {
+        if (!unboundedReverse) {
+            cpIndex--
+            if (cpIndex < 0) {
+                stop("ボックスCP逆順読み取りを完了しました", StopReason.COMPLETED)
+                return
             }
-            detailBaseline = current
-            swipeRetries = 0
-            stage = Stage.SWIPE_PREV
-            busy = true
-            port.swipeRight { ok ->
-                if (stage != Stage.SWIPE_PREV) return@swipeRight
-                busy = false
-                if (!ok) {
-                    stop("右スワイプを実行できませんでした", StopReason.SWIPE_FAILED)
-                    return@swipeRight
-                }
-                actionAt = now()
-                unchangedAt = 0L
-                candidate = null
-                stage = Stage.WAIT_PREV
-                schedule(400L)
+            runCatching { port.saveCheckpoint(ResumeState(collectedCps, cpIndex, saved, lastTapPoint, lastSavedLabel = lastSavedLabel)) }
+        }
+        detailBaseline = current
+        swipeRetries = 0
+        stage = Stage.SWIPE_PREV
+        busy = true
+        port.swipeRight { ok ->
+            if (stage != Stage.SWIPE_PREV) return@swipeRight
+            busy = false
+            if (!ok) {
+                stop("右スワイプを実行できませんでした", StopReason.SWIPE_FAILED)
+                return@swipeRight
             }
-            if (busy) schedule()
+            actionAt = now()
+            unchangedAt = 0L
+            candidate = null
+            stage = Stage.WAIT_PREV
+            schedule(400L)
         }
         if (busy) schedule()
     }

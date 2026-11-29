@@ -505,4 +505,116 @@ class BoxReverseAutoScanTest {
         assertEquals(BoxReverseAutoScan.StopReason.FRAME_UNAVAILABLE, stoppedReason)
         assertEquals(false, doneResult?.second)
     }
+
+    @Test fun skipsAndContinuesWhenReadFailsAndPendingTagSucceeds() {
+        val main = Handler(Looper.getMainLooper())
+        var sig = signature(0x44444444)
+        var inBox = true
+        var cpIndexCaptureCount = 0
+        var holdCalls = 0
+        val capturedCps = mutableListOf<Int?>()
+        var doneResult: Pair<String, Boolean>? = null
+
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(
+                SceneSignature(sig, !inBox, !inBox, false, false),
+                SystemClock.elapsedRealtime(),
+                !inBox,
+            )
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                result(BoxReverseAutoScan.BoxPageResult(listOf(row(100f, 100, 200)), 400f to 300f))
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                inBox = false
+                sig = signature(0x55555555)
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = result(true)
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
+                cpIndexCaptureCount++
+                if (cpIndexCaptureCount <= 3) {
+                    result(OverlayIvProcessor.Outcome(OverlayIvProcessor.Phase.UNREADABLE, null))
+                } else {
+                    capturedCps += cpOverride
+                    result(OverlayIvProcessor.Outcome(OverlayIvProcessor.Phase.SAVED, cpOverride))
+                }
+            }
+            override fun holdCurrent(
+                expected: ReaderAutoScan.Frame,
+                expectedCp: Int?,
+                result: (com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result) -> Unit,
+            ) {
+                holdCalls++
+                result(
+                    com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result(
+                        true,
+                        com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Stage.DONE,
+                        com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Reason.VERIFIED,
+                    )
+                )
+            }
+            override fun swipeRight(result: (Boolean) -> Unit) {
+                sig = signature(0x66666666)
+                result(true)
+            }
+            override fun hint(message: String) {}
+        }
+
+        val scan = BoxReverseAutoScan(main, port) { msg, completed ->
+            doneResult = msg to completed
+        }
+        scan.start()
+        advance(12_000)
+
+        assertEquals(1, holdCalls)
+        assertEquals(listOf(100), capturedCps)
+        assertEquals(true, doneResult?.second)
+    }
+
+    @Test fun stopsWhenReadFailsAndPendingTagFails() {
+        val main = Handler(Looper.getMainLooper())
+        var sig = signature(0x44444444)
+        var inBox = true
+        var stoppedReason: BoxReverseAutoScan.StopReason? = null
+        var doneResult: Pair<String, Boolean>? = null
+
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(
+                SceneSignature(sig, !inBox, !inBox, false, false),
+                SystemClock.elapsedRealtime(),
+                !inBox,
+            )
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                result(BoxReverseAutoScan.BoxPageResult(listOf(row(100f, 100, 200)), 400f to 300f))
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                inBox = false
+                sig = signature(0x55555555)
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = result(true)
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
+                result(OverlayIvProcessor.Outcome(OverlayIvProcessor.Phase.UNREADABLE, null))
+            }
+            override fun swipeRight(result: (Boolean) -> Unit) = result(true)
+            override fun hint(message: String) {}
+            override fun stopped(stage: BoxReverseAutoScan.Stage, reason: BoxReverseAutoScan.StopReason, saved: Int, collectedCps: Int) {
+                stoppedReason = reason
+            }
+        }
+
+        val scan = BoxReverseAutoScan(main, port) { msg, completed ->
+            doneResult = msg to completed
+        }
+        scan.start()
+        advance(12_000)
+
+        assertEquals(BoxReverseAutoScan.StopReason.READ_FAILED, stoppedReason)
+        assertEquals(false, doneResult?.second)
+        assertTrue(doneResult?.first?.contains("#pendingタグも付けられませんでした") == true)
+    }
 }
