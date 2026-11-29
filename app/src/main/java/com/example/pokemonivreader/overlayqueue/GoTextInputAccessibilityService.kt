@@ -2106,6 +2106,13 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             override fun enter(target: Target, text: String, result: (Boolean, String) -> Unit) =
                 beginRequest(target,text,result)
             override fun submitSearch() = submitVerifiedSearch()
+            override fun openAppraisal(scene: GoWorkflowPolicy.Scene): Boolean {
+                val box = scene.appraisal ?: scene.menu ?: return false
+                return gameInForeground() && !keyboardVisible() &&
+                    tap(GoWorkflowPolicy.Box(box.left, box.top, box.right, box.bottom))
+            }
+            override fun closeAppraisal(scene: GoWorkflowPolicy.Scene): Boolean =
+                gameInForeground() && !keyboardVisible() && performGlobalAction(GLOBAL_ACTION_BACK)
             override fun dismissNameKeyboard() = dismissNicknameKeyboard()
             override fun verifiedNameEditor() = hasVerifiedNameEditor()
             override fun tapNameOk(box: GoWorkflowPolicy.Box, allowNode: Boolean,
@@ -3423,7 +3430,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             val holdRow = if (needsPending && holdTarget != null) GoTagRecognition.row(tagged, holdTarget, learned) else null
             val holdSelected = checked(holdRow)
             val detailGray = if ((needsClose || needsMenu) && base.detail && !keyboard) gray else null
-            val appraisalCandidates = if (readerActive && detailGray != null)
+            val appraisalCandidates = if ((readerActive || needsMenu) && detailGray != null)
                 buttonTemplates.load(GoLearningTarget.APPRAISAL) + appraisalTemplates else emptyList()
             val appraisal = if (appraisalCandidates.isNotEmpty() && detailGray != null) {
                 val region = GoButtonMatcher.Box((detailGray.width * .7f).toInt(),
@@ -3434,6 +3441,25 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     val r = bitmap.width.toFloat() / detailGray.width
                     GoWorkflowPolicy.Box((b.left*r).roundToInt(),(b.top*r).roundToInt(),(b.right*r).roundToInt(),(b.bottom*r).roundToInt())
                 }
+            } else null
+            val observedIvs = if (base.detail && !keyboard && !tagged.tagList && workflow != null) {
+                val panel = buttonTemplates.loadAppraisalPanel() ?: doubleArrayOf(0.04, 0.48, 0.72, 0.90)
+                val l = (bitmap.width * panel[0]).roundToInt().coerceIn(0, bitmap.width - 1)
+                val t = (bitmap.height * panel[1]).roundToInt().coerceIn(0, bitmap.height - 1)
+                val r = (bitmap.width * panel[2]).roundToInt().coerceIn(l + 1, bitmap.width)
+                val b = (bitmap.height * panel[3]).roundToInt().coerceIn(t + 1, bitmap.height)
+                val w = r - l
+                val h = b - t
+                val pixels = IntArray(w * h)
+                bitmap.getPixels(pixels, 0, w, l, t, w, h)
+                val storedSens = getSharedPreferences("pokemon_iv_reader_prefs", Context.MODE_PRIVATE)
+                    .getString("bar_color_sensitivity_v1", null)
+                val sensitivity = com.example.pokemonivreader.IvBarRecognizer.Sensitivity.entries
+                    .firstOrNull { it.name == storedSens }
+                    ?: com.example.pokemonivreader.IvBarRecognizer.Sensitivity.NORMAL
+                com.example.pokemonivreader.IvBarRecognizer.read(pixels, w, h, sensitivity)
+                    ?.takeIf { it.reliable }
+                    ?.let { "${it.attack}/${it.defense}/${it.hp}" }
             } else null
             val needReaderMenu = holdStage == GoHoldWorkflow.Stage.DETAIL || (readerActive && appraisal == null)
             val menuCandidates = if (needsMenu && detailGray != null && (!readerActive || needReaderMenu))
@@ -3477,6 +3503,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         ok=nameOkNode?.let { GoWorkflowPolicy.Box(it.left, it.top, it.right, it.bottom) }
                             ?: (base.ok ?: nameOkImage)?.let(::map),
                         width=resources.displayMetrics.widthPixels,height=resources.displayMetrics.heightPixels,
+                        observedIvs=observedIvs,
                         diagnostic="画像:${bitmap.width}x${bitmap.height} / OCR:${lines.size} / 再読:$passes")
                     holdObservation=GoHoldWorkflow.Observation(mapped,holdRow?.let(::map),holdSelected)
                     val nativeAllSelected = cleanup && selectionVisible && !sendEvidence.allSelected &&

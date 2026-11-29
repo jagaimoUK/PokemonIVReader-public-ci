@@ -96,6 +96,8 @@ internal class GoButtonTemplateStore(
 
     fun hasAppraisalPanel(): Boolean = loadNormalizedRect("crop_template_v1") != null
 
+    fun loadAppraisalPanel(): DoubleArray? = loadNormalizedRect("crop_template_v1")
+
     fun saveAppraisalPanel(bounds: Rect, imageWidth: Int, imageHeight: Int): Boolean =
         saveNormalizedRect("crop_template_v1", bounds, imageWidth, imageHeight)
 
