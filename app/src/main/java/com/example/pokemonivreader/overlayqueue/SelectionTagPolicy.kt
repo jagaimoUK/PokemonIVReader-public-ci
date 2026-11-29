@@ -4,8 +4,9 @@ package com.example.pokemonivreader.overlayqueue
 internal object SelectionTagPolicy {
     const val PREV = "prev"
     const val SUBPREV = "subprev"
+    const val TALLEST = "tallest"
     val protectedTags = listOf(PREV, SUBPREV)
-    val discardGuards = (protectedTags + "curr").map { "!#$it" }
+    val discardGuards = (protectedTags + listOf("curr", TALLEST)).map { "!#$it" }
     private val second = setOf("コノヨザル", "annihilape")
     private val first = setOf("オコリザル", "primeape")
     private val mankeyNames = setOf("mankey", "マンキー", "56",
@@ -21,8 +22,11 @@ internal object SelectionTagPolicy {
         return normalized.substringBefore('(').substringBefore('（').trim()
     }
 
-    fun tagForTarget(name: String?): String =
-        if (targetKey(name) in second) SUBPREV else PREV
+    fun tagForTarget(name: String?): String = when (targetKey(name)) {
+        TALLEST -> TALLEST
+        in second -> SUBPREV
+        else -> PREV
+    }
 
     fun isIndependentTarget(name: String?): Boolean = targetKey(name) in first || targetKey(name) in second
 

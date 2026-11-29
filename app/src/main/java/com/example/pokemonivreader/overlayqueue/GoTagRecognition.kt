@@ -106,8 +106,11 @@ internal object GoTagRecognition {
         return withPicker.copy(
             selectAll = selectAll, bulkTag = bulk?.first, selectedCount = bulk?.second,
             tag = if (menu) label(scene, GoLearningTarget.TAG_MENU, learned) else null,
-            prev = if (tagName == SelectionTagPolicy.PREV) row(withPicker, GoLearningTarget.PREV, learned)
-                else namedTagRow(withPicker, tagName),
+            prev = when (tagName) {
+                SelectionTagPolicy.PREV -> row(withPicker, GoLearningTarget.PREV, learned)
+                SelectionTagPolicy.TALLEST -> row(withPicker, GoLearningTarget.TALLEST, learned)
+                else -> namedTagRow(withPicker, tagName)
+            },
             prevSelected = if (tagList) selected else null,
             tagDone = row(withPicker, GoLearningTarget.TAG_DONE, learned),
         )
