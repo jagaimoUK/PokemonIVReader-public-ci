@@ -167,25 +167,44 @@ class GoIndividualWorkflowTest {
  }
 
  @Test fun strictAutomaticMutationStopsOnAmbiguityAndRejectsWrongScope() {
+  val noIvItem = item.copy(ivs = null)
   val multiple=strictPort(scopedList(count=2))
   val multipleResult=mutableListOf<Boolean>()
-  run(multiple,search,multipleResult);tick(3)
+  val wf = GoIndividualWorkflow(Handler(Looper.getMainLooper()), noIvItem, search, multiple) { ok, _ ->
+   multipleResult += ok
+  }.also { it.start() }
+  tick(3)
   assertEquals(listOf(false),multipleResult)
-  assertEquals(listOf(search to item.search),multiple.entered)
+  assertEquals(listOf(search to noIvItem.search),multiple.entered)
   assertTrue(multiple.taps.isEmpty())
   assertNull(multiple.select)
+  wf.cancel()
 
-  val stale=strictPort(scopedList(query="Other&cp131"))
-  val staleRun=run(stale,search);tick(4)
-  assertTrue(stale.taps.isEmpty())
-  staleRun.cancel()
+  val wrongCpList = strictPort(scopedList(query=item.search, count=1).copy(
+   cards = listOf(GoWorkflowPolicy.Card(999, card, "Stunky"))
+  ))
+  val wrongCpResult = mutableListOf<Boolean>()
+  val wrongCpRun = run(wrongCpList, search, wrongCpResult); tick(3)
+  assertTrue(wrongCpList.taps.isEmpty())
+  wrongCpRun.cancel()
 
-  val mismatched=strictPort(scopedList())
-  val detailRun=run(mismatched,search);tick(3)
-  mismatched.scene=detail(nick="Another");tick(4)
-  assertEquals(listOf(search to item.search),mismatched.entered)
-  assertEquals(listOf(card),mismatched.taps)
-  detailRun.cancel()
+  val ivItem = item.copy(ivs = "12/12/2")
+  val targetCp = requireNotNull(GoWorkflowPolicy.expectedCp(ivItem.search))
+  val secondCard = GoWorkflowPolicy.Box(200, 100, 300, 200)
+  val twoCards = listOf(
+   GoWorkflowPolicy.Card(targetCp, card, "Stunky"),
+   GoWorkflowPolicy.Card(targetCp, secondCard, "Stunky"),
+  )
+  val multiWithIvs = strictPort(scopedList(count=2).copy(cards = twoCards))
+  val ivRun = GoIndividualWorkflow(Handler(Looper.getMainLooper()), ivItem, search, multiWithIvs) { _, _ -> }.also { it.start() }
+  tick(3)
+  assertEquals(listOf(card), multiWithIvs.taps)
+  multiWithIvs.scene = detail().copy(observedIvs = "1/1/1")
+  tick(2)
+  multiWithIvs.scene = scopedList(count=2).copy(cards = twoCards)
+  tick(3)
+  assertEquals(listOf(card, secondCard), multiWithIvs.taps)
+  ivRun.cancel()
  }
 
  @Test fun strictMutationStopsBeforeEditingMultipleSelectedInTagPicker() {

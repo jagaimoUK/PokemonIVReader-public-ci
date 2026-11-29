@@ -623,7 +623,7 @@ class GoButtonLearningTest {
                     if (v is android.view.ViewGroup) (0 until v.childCount).flatMap { findButtons(v.getChildAt(it)) } else emptyList()
 
             findButtons(root).single { it.text.toString() == "役割を選ぶ" }.performClick()
-            assertTrue(findButtons(root).any { it.text.toString() == "キーボードの検索・確定" })
+            assertTrue(findButtons(root).any { it.text.toString() == "キーボード右下の検索・確定（↵ / 🔍）" })
             val panelChoice = findButtons(root).single { it.text.toString() == "評価パネル" }
             panelChoice.performClick()
 

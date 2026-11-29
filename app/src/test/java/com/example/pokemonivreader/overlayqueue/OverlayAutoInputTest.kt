@@ -191,8 +191,7 @@ class OverlayAutoInputTest {
         val c = OverlayCopyQueueController.get(context).also { controller = it }
         c.openPanel()
         fun visibleButtons() = buttons(panel()!!).filter { it.visibility == View.VISIBLE }.map { it.text.toString() }
-        assertTrue(visibleButtons().containsAll(listOf("自動", "学習", "その他", "×")))
-        assertFalse(visibleButtons().any { it == "戻る" || it == "次へ" })
+        assertTrue(visibleButtons().containsAll(listOf("自動", "学習", "その他", "×", "戻る", "次へ")))
         assertFalse(visibleButtons().any { it in setOf("停止", "再試行", "連続 ON", "読取履歴を削除・復元", "非厳選") })
         val menu = otherMenu()
         assertEquals(listOf("表示", "自動入力", "整理", "診断・履歴", "パネルを閉じる"),
@@ -200,13 +199,13 @@ class OverlayAutoInputTest {
         val display = menu.getItem(0).subMenu!!
         assertEquals("非厳選へ切替", display.getItem(1).title.toString())
         assertTrue(display.performIdentifierAction(display.getItem(0).itemId, 0))
-        assertTrue(visibleButtons().containsAll(listOf("戻る", "次へ")))
+        assertFalse(visibleButtons().any { it == "戻る" || it == "次へ" })
         buttons(panel()!!).single { it.text.toString() == "×" }.performClick()
         assertNull(panel())
         val bubble = c.javaClass.getDeclaredField("bubble").apply { isAccessible = true }.get(c) as View
         assertEquals(View.VISIBLE, bubble.visibility)
         bubble.performClick()
-        assertFalse(visibleButtons().any { it == "戻る" || it == "次へ" })
+        assertTrue(visibleButtons().containsAll(listOf("戻る", "次へ")))
         buttons(panel()!!).single { it.text.toString() == "自動" }.performClick()
         assertTrue(visibleButtons().contains("手動"))
         c.destroy()

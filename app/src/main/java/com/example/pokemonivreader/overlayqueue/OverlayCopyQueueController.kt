@@ -126,7 +126,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     // Preference is independent from pending work: ON never resumes a job by itself.
     private var manualHandoffs = placement.getBoolean("manual_handoffs_v1", false)
     private var skipUnreadableCp = placement.getBoolean("skip_unreadable_search_cp", false)
-    private var showNavigation = false
+    private var showNavigation = true
     private var continuous = placement.getBoolean("continuous_enabled_v1", true)
     private var sequenceRunning = false
     private var prevSequenceAuthorized = false // Only an explicit prev button may authorize reset continuation.
@@ -1087,13 +1087,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         }.apply { visibility = View.GONE }.also { root.addView(it, LinearLayout.LayoutParams(-1, dp(44))) }
         val navigation = LinearLayout(app).apply { orientation = LinearLayout.HORIZONTAL }
         stopButton = button("停止") { stopInput() }.also {
-            navigation.addView(it, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(4) })
-        }
-        previousButton = button("戻る") { previousIndividual() }.also {
-            navigation.addView(it, LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(4) })
-        }
-        nextButton = button("次へ") { nextIndividual() }.also {
-            navigation.addView(it, LinearLayout.LayoutParams(0, dp(34), 1f))
+            navigation.addView(it, LinearLayout.LayoutParams(0, dp(36), 1f))
         }
         root.addView(navigation)
         // Per-evolution-group Prev buttons now live immediately above their IV rows.
@@ -1101,13 +1095,24 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         val l = ListView(app).apply { dividerHeight = dp(1); cacheColorHint = Color.TRANSPARENT }
         list = l; adapter = QueueAdapter(); l.adapter = adapter
         root.addView(l, LinearLayout.LayoutParams(-1, 0, 1f))
+        val bottomBar = LinearLayout(app).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         val resizeHandle = label("↙", 16f).apply {
             tag = "overlay_resize_handle"
             gravity = Gravity.CENTER
             contentDescription = "ドラッグしてサイズ変更。左へ広げる、下へ伸ばす"
             setOnClickListener { toast("左下のつまみをドラッグしてサイズ変更できます") }
         }
-        root.addView(resizeHandle, LinearLayout.LayoutParams(dp(36), dp(28)))
+        bottomBar.addView(resizeHandle, LinearLayout.LayoutParams(dp(36), dp(30)))
+        previousButton = button("戻る") { previousIndividual() }.also {
+            bottomBar.addView(it, LinearLayout.LayoutParams(0, dp(30), 1f).apply { marginEnd = dp(4) })
+        }
+        nextButton = button("次へ") { nextIndividual() }.also {
+            bottomBar.addView(it, LinearLayout.LayoutParams(0, dp(30), 1f))
+        }
+        root.addView(bottomBar)
         attachPanelGesture(moveHandle, root, p, resize = false)
         attachPanelGesture(resizeHandle, root, p, resize = true)
         try {
@@ -1416,7 +1421,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         confirmAction = null; confirmButton = null; stopButton = null; handoffModeButton = null
         prevPreparationButton = null
         retryAction = null
-        previousButton = null; nextButton = null; showNavigation = false; steps = emptyList(); visibleSteps = emptyList(); itemsById.clear(); itemPositions.clear()
+        previousButton = null; nextButton = null; showNavigation = true; steps = emptyList(); visibleSteps = emptyList(); itemsById.clear(); itemPositions.clear()
         bubble?.visibility = View.VISIBLE
         SearchOverlayVisibility.setActive(false)
     }

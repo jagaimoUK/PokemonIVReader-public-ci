@@ -22,7 +22,7 @@ internal object GoWorkflowPolicy {
         val appraisal: Box? = null, val menu: Box? = null, val tag: Box? = null, val tagList: Boolean = false,
         val selectAll: Box? = null, val bulkTag: Box? = null, val selectedCount: Int? = null,
         val prev: Box? = null, val prevSelected: Boolean? = null, val tagDone: Box? = null,
-        val tagPickerCount: Int? = null
+        val tagPickerCount: Int? = null, val observedIvs: String? = null
     )
     data class Card(val cp: Int?, val box: Box, val label: String = "", val anchor: Box = box)
     data class Choice(val index: Int, val x: Float = .5f, val y: Float = .5f)
@@ -36,6 +36,12 @@ internal object GoWorkflowPolicy {
     private val hpLabel = Regex("""\d+\s*/\s*\d+\s*(?:HP|ＨＰ)""", RegexOption.IGNORE_CASE)
     fun normalized(s: String) = Normalizer.normalize(s, Normalizer.Form.NFKC)
         .lowercase(Locale.ROOT).replace(Regex("\\s+"), " ").trim()
+
+    fun sameIvs(observed: String?, expected: String?): Boolean {
+        val o = observed?.let { Regex("""\d+""").findAll(it).map { m -> m.value.toInt() }.toList() } ?: return false
+        val e = expected?.let { Regex("""\d+""").findAll(it).map { m -> m.value.toInt() }.toList() } ?: return false
+        return o.size == 3 && e.size == 3 && o == e
+    }
 
     /** Ranges, alternatives, duplicate CP terms and cleanup expressions cannot identify an individual. */
     fun expectedCp(search: String): Int? {
@@ -385,6 +391,8 @@ internal class GoIndividualWorkflow(
         fun tap(box: GoWorkflowPolicy.Box): Boolean
         fun tapResult(box: GoWorkflowPolicy.Box): Boolean = tap(box)
         fun backFromDetail(): Boolean = false
+        fun openAppraisal(scene: GoWorkflowPolicy.Scene): Boolean = false
+        fun closeAppraisal(scene: GoWorkflowPolicy.Scene): Boolean = false
         fun choose(scene: GoWorkflowPolicy.Scene, result: (GoWorkflowPolicy.Choice?) -> Unit)
         fun dismissChoice() {}
         fun trustedDetail(scene: GoWorkflowPolicy.Scene): Boolean
@@ -441,6 +449,12 @@ internal class GoIndividualWorkflow(
     private var choice: GoWorkflowPolicy.Choice? = null
     private var opened = false
     private var resultVerified = false
+    private var candidateIndex = 0
+    private var multiCandidate = false
+    private var ivMatched = false
+    private var appraisalOpenAttempts = 0
+    private var lastAppraisalTapAt = 0L
+    private var mismatchReturning = false
     private var lastBlocker = "画面の確認待ち"
     private var lastScene: GoWorkflowPolicy.Scene? = null
     private var lastHint = ""
@@ -627,25 +641,6 @@ internal class GoIndividualWorkflow(
                     if (!retrySearch(s)) finish(false, "検索結果が0件です。検索式を確認してください")
                     return
                 }
-                if (verifyMutation && !port.searchStillActive(s)) {
-                    previousResults = null
-                    blocked("名前・タグ操作の前に検索式を確認中")
-                    return
-                }
-                if (verifyMutation && s.count?.let { it > 1 } == true) {
-                    val previous = previousResults
-                    previousResults = s
-                    if (previous != null && GoWorkflowPolicy.sameResults(previous, s))
-                        finish(false, "検索で複数の候補が見つかりました。個体を絞り込むまで名前とタグの操作を停止します")
-                    else blocked("検索結果が複数件のため個体を再照合中")
-                    return
-                }
-                if (verifyMutation && (s.count != 1 ||
-                        s.cards.singleOrNull()?.let { it.cp == cp && it.label.isNotBlank() } != true)) {
-                    previousResults = null
-                    blocked("名前・タグ操作の前に1件のカード名とCPを確認中")
-                    return
-                }
                 if (s.count == null || s.cards.isEmpty()) {
                     previousResults = null
                     blocked(GoWorkflowPolicy.progress(s)); return
@@ -659,7 +654,7 @@ internal class GoIndividualWorkflow(
                 val previous = previousResults; previousResults = s
                 val learned = !verifyMutation && s.count==1 && s.cards.singleOrNull()?.cp==cp && (port.fastResult(s) ||
                     s.cards.singleOrNull()?.label?.let { GoWorkflowPolicy.normalized(it) in setOf(GoWorkflowPolicy.normalized(species.orEmpty()),GoWorkflowPolicy.normalized(item.nickname)) } == true)
-                if (!learned && (previous == null || !GoWorkflowPolicy.sameResults(previous, s, compareLabels = verifyMutation))) {
+                if (!learned && (previous == null || !GoWorkflowPolicy.sameResults(previous, s, compareLabels = false))) {
                     blocked("カード位置を再照合中 / " + GoWorkflowPolicy.progress(s)); return
                 }
                 if (choice != null && chosenScene?.let { GoWorkflowPolicy.sameResults(it, s) } != true) {
@@ -671,6 +666,8 @@ internal class GoIndividualWorkflow(
                         if (!retrySearch(s)) finish(false, "検索結果のCPが対象CP${cp}と一致しません")
                         return
                     }
+                    multiCandidate = false
+                    ivMatched = false
                     tapCard(card, s, 0)
                 } else if (s.count > 1 && s.cards.size <= s.count) {
                     val selected = choice; val beforeChoice = chosenScene
@@ -681,6 +678,25 @@ internal class GoIndividualWorkflow(
                         val card = s.cards.getOrNull(selected.index)
                         if (card == null || (card.cp != null && card.cp != cp)) { finish(false, "選択した個体のCPが対象と異なります"); return }
                         tapCard(card, s, selected.index)
+                    } else if (!item.ivs.isNullOrBlank()) {
+                        val card = s.cards.getOrNull(candidateIndex)
+                        if (card == null) {
+                            finish(false, "複数候補の中に一致する個体値(${item.ivs})が見つかりませんでした")
+                            return
+                        }
+                        if (card.cp != null && card.cp != cp) {
+                            candidateIndex++
+                            previousResults = null
+                            blocked("候補${candidateIndex}のCPが一致しないため次を確認します")
+                            return
+                        }
+                        multiCandidate = true
+                        ivMatched = false
+                        appraisalOpenAttempts = 0
+                        mismatchReturning = false
+                        tapCard(card, s, candidateIndex)
+                    } else if (verifyMutation) {
+                        finish(false, "複数候補がありますが個体値(IV)情報がないため停止します")
                     } else {
                         stage = Stage.CHOICE; chosenScene = s; lastBlocker = "複数候補の選択待ち"; deadline = now() + 60_000L
                         port.hint("${s.count}体います。対象の個体を画像から選んでください")
@@ -700,15 +716,27 @@ internal class GoIndividualWorkflow(
                 } else finish(false, "件数とカード位置が一致しません / " + GoWorkflowPolicy.progress(s))
             }
             Stage.DETAIL -> {
+                if (mismatchReturning) {
+                    if (s.list) {
+                        mismatchReturning = false
+                        opened = false
+                        candidateIndex++
+                        stage = Stage.RESULTS
+                        previousResults = null
+                        blocked("個体値が異なったため次の候補(${candidateIndex + 1}体目)を確認中")
+                    } else if (s.observedIvs != null) {
+                        port.closeAppraisal(s)
+                        blocked("評価表示を閉じて一覧へ戻ります")
+                    } else {
+                        s.close?.let(port::tap) ?: port.backFromDetail()
+                        blocked("一覧へ戻っています")
+                    }
+                    return
+                }
                 // An accepted gesture may be cancelled by Android or ignored during animation.
                 // Reacquire the same individual across IME/layout changes; retry only from fresh bounds.
                 if (opened && s.list && lastTapResults != null) {
-                    if (verifyMutation && (!port.searchStillActive(s) || s.count != 1 ||
-                            !GoWorkflowPolicy.sameResults(checkNotNull(lastTapResults), s))) {
-                        finish(false, "検索結果が変わりました。名前とタグの操作を停止しました")
-                        return
-                    }
-                    if (!GoWorkflowPolicy.sameResults(checkNotNull(lastTapResults), s, compareLabels = verifyMutation || choice != null)) {
+                    if (!GoWorkflowPolicy.sameResults(checkNotNull(lastTapResults), s, compareLabels = false)) {
                         val index=reacquireTappedCard(s)
                         if(index==null){
                             repeats=0
@@ -736,10 +764,32 @@ internal class GoIndividualWorkflow(
                 if (!opened || !s.detail || (s.cp != cp && !allowMissingCp)) {
                     repeats = 0; blocked("詳細:${if (s.detail) "検出" else "未検出"} / CP:${if (s.cp == null) "未読取" else "読取済"}"); return
                 }
-                if (verifyMutation && !matchesOpenedIndividual(s, searched)) {
-                    repeats = 0
-                    blocked("開いた個体の名前と検索カードの名前を再照合中")
-                    return
+                if (multiCandidate && !ivMatched) {
+                    val observed = s.observedIvs
+                    if (observed == null) {
+                        val now = now()
+                        if (appraisalOpenAttempts < 4 && now - lastAppraisalTapAt >= 900L) {
+                            lastAppraisalTapAt = now
+                            appraisalOpenAttempts++
+                            port.openAppraisal(s)
+                        } else if (appraisalOpenAttempts >= 4 && now - lastAppraisalTapAt >= 1_500L) {
+                            finish(false, "複数候補の個体値評価(Appraisal)を開けませんでした")
+                            return
+                        }
+                        blocked("複数候補のため個体値評価を開いて照合中")
+                        return
+                    }
+                    if (GoWorkflowPolicy.sameIvs(observed, item.ivs)) {
+                        ivMatched = true
+                        port.closeAppraisal(s)
+                        blocked("個体値(${observed})が一致しました。名前入力へ進みます")
+                        return
+                    } else {
+                        mismatchReturning = true
+                        port.closeAppraisal(s)
+                        blocked("個体値(${observed})が対象(${item.ivs})と異なるため次の候補へ移ります")
+                        return
+                    }
                 }
                 if (++repeats < 2) return
                 resultVerified = true

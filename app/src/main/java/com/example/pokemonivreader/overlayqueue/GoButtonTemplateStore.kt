@@ -10,8 +10,9 @@ import kotlin.math.roundToInt
 internal enum class GoLearningTarget(val instruction: String, val labels: Set<String> = emptySet()) {
     SEARCH("検索の虫眼鏡を中心に、周りの余白を含めて囲めます"),
     SEARCH_CLEAR("検索欄の右端の丸い × を中心に、周りの余白を含めて囲めます"),
-    IME_SEARCH("キーボードの検索・確定キーだけを囲みます"),
-    IME_DISMISS("キーボードを閉じる専用キーだけを囲みます"),
+    IME_SEARCH("キーボード右下の検索・確定キー（↵・🔍・検索）だけを囲みます"),
+    IME_DISMISS("画面一番下のナビバーにある下向き矢印（∨）だけを囲みます"),
+    SEARCH_OK("検索入力時の白い OK／決定ボタンを囲みます", setOf("ok", "決定", "確定", "完了")),
     SELECT_ALL("画面右上の SELECT ALL を、周りの余白を含めて囲めます", setOf("select all", "すべて選択", "全選択")),
     NICKNAME("名前の横にある鉛筆を囲みます"),
     NAME_OK("OK／決定のボタンを、周りの余白を含めて囲めます", setOf("ok", "決定", "はい")),
@@ -26,15 +27,15 @@ internal enum class GoLearningTarget(val instruction: String, val labels: Set<St
     BULK_TAG("複数選択画面の TAG の文字を囲みます。件数や周りの余白を含められます", setOf("tag", "タグ")),
     PREV("タグ選択画面で prev の文字を囲みます", setOf("prev")),
     SEND("タグ選択画面で send の文字を囲みます", setOf("send")),
-    PENDING("タグ選択画面で pending の文字を囲みます", setOf(GoHoldSearch.LEGACY_TAG)),
-    HOLD("タグ選択画面で 保留 の文字を囲みます", setOf(GoHoldSearch.TAG)),
+    PENDING("タグ選択画面で pending の文字を囲みます", setOf(GoHoldSearch.TAG)),
     TAG_DONE("タグ選択画面の DONE／完了 の文字を囲みます", setOf("done", "完了"));
 
     val title: String get() = when (this) {
         SEARCH -> "検索の虫眼鏡"
         SEARCH_CLEAR -> "検索欄の ×"
-        IME_SEARCH -> "キーボードの検索・確定"
-        IME_DISMISS -> "キーボードの非表示"
+        IME_SEARCH -> "キーボード右下の検索・確定（↵ / 🔍）"
+        IME_DISMISS -> "画面最下部バーの閉じる（∨）"
+        SEARCH_OK -> "検索の白い OK"
         SELECT_ALL -> "全選択（SELECT ALL）"
         NICKNAME -> "名前の鉛筆"
         NAME_OK -> "名前変更の OK"
@@ -50,7 +51,6 @@ internal enum class GoLearningTarget(val instruction: String, val labels: Set<St
         PREV -> "タグ一覧の prev"
         SEND -> "タグ一覧の send"
         PENDING -> "タグ一覧の pending"
-        HOLD -> "タグ一覧の 保留"
         TAG_DONE -> "タグ一覧の DONE／完了"
     }
 
@@ -95,6 +95,8 @@ internal class GoButtonTemplateStore(
     }
 
     fun hasAppraisalPanel(): Boolean = loadNormalizedRect("crop_template_v1") != null
+
+    fun loadAppraisalPanel(): DoubleArray? = loadNormalizedRect("crop_template_v1")
 
     fun saveAppraisalPanel(bounds: Rect, imageWidth: Int, imageHeight: Int): Boolean =
         saveNormalizedRect("crop_template_v1", bounds, imageWidth, imageHeight)

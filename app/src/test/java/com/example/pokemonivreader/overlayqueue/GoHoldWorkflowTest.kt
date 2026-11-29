@@ -86,7 +86,7 @@ class GoHoldWorkflowTest {
     @Test fun holdExclusionDoesNotDuplicateAndPreservesFavoriteAndSendBounds() {
         for(q in listOf("Mew&cp500&favorite","Mew&cp500&#send&!favorite","Mew&#prev")) {
             val bounded=GoHoldSearch.exclude(q)
-            assertEquals("$q&!#pending&!#保留",bounded);assertEquals(bounded,GoHoldSearch.exclude(bounded))
+            assertEquals("$q&!#pending",bounded);assertEquals(bounded,GoHoldSearch.exclude(bounded))
         }
     }
     @Test fun existingLegacyHoldAndPendingFiltersAreRetained() {
