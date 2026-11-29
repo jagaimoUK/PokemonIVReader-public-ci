@@ -599,9 +599,20 @@ internal class GoIndividualWorkflow(
         when (stage) {
             Stage.PREPARE -> {
                 if (target == GoTextInputAccessibilityService.Target.SEARCH) {
-                    if ((s.list || s.searchSuggestions) && !s.rename) enterSearch()
-                    else if (port.continuingSequence()) blocked("次の検索を始めるためポケモン一覧の表示を待っています")
-                    else finish(false,"検索入力はポケモン一覧で開始してください。画面を戻す操作は行いません")
+                    if ((s.list || s.searchSuggestions || s.keyboard || s.cards.isNotEmpty()) &&
+                        !s.rename && !s.detail && !s.tagList) {
+                        enterSearch()
+                    } else if (port.continuingSequence() && s.detail && !s.rename) {
+                        s.close?.let(port::tap) ?: port.backFromDetail()
+                        blocked("詳細画面を閉じてポケモン一覧へ戻っています")
+                    } else if (port.continuingSequence() && s.tagList) {
+                        port.dismissTagPicker()
+                        blocked("タグ画面を閉じてポケモン一覧へ戻っています")
+                    } else if (port.continuingSequence()) {
+                        blocked("次の検索を始めるためポケモン一覧の表示を待っています（${GoWorkflowPolicy.progress(s)}）")
+                    } else {
+                        finish(false,"検索入力はポケモン一覧で開始してください。画面を戻す操作は行いません")
+                    }
                 } else enterName()
             }
 

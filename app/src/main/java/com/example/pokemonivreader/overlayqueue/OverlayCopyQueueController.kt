@@ -586,9 +586,9 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         val tagName = SelectionTagPolicy.tagForTarget(step.target)
         val queries = verifiedPrevQueries(step.prevSources, tagName)
             ?: run { setInputStatus("種名を安全に確認できないためprev解除を開始しません"); return }
-        // A successful nickname/tag operation for this evolution target must
-        // never be followed by a reset of the same target's current tags.
-        if (groupAlreadyTagged(step, items, olderPendingKeepTags(session))) {
+        // Auto-continuing a sequence must never reset tags after tagging for this target has started,
+        // while an explicit tap on the prev reset button is always allowed.
+        if (!directlyStarted && groupAlreadyTagged(step, items, olderPendingKeepTags(session))) {
             setInputStatus("この進化先の今回タグ付けが始まっています。prev解除でタグを戻さないよう停止しました")
             return
         }
@@ -1071,13 +1071,26 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         // Learning feedback returns here even if the search panel is being recreated.
         inputStatus = label("", 11f).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-            maxLines = 5
+            maxLines = 12
+            ellipsize = null
             setPadding(dp(6), dp(4), dp(6), dp(4))
             background = GradientDrawable().apply {
                 setColor(Color.rgb(34, 44, 56))
                 cornerRadius = dp(6).toFloat()
             }
             setTextColor(Color.rgb(205, 227, 216))
+            setOnClickListener {
+                val full = (it as? TextView)?.text?.toString()?.takeIf { s -> s.isNotBlank() } ?: return@setOnClickListener
+                showSystemDialog(AlertDialog.Builder(app)
+                    .setTitle("状態・エラー全文")
+                    .setMessage(full)
+                    .setPositiveButton("閉じる", null)
+                    .setNeutralButton("コピー") { _, _ ->
+                        (app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
+                            ?.setPrimaryClip(ClipData.newPlainText("status", full))
+                        toast("メッセージをコピーしました")
+                    }.create())
+            }
         }.also { root.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2); bottomMargin = dp(2) }) }
         renderInputStatus(learningResult)
         confirmButton = button("種・姿・IVを照合して続行") {
