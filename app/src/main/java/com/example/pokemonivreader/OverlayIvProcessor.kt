@@ -128,7 +128,7 @@ internal object OverlayIvProcessor {
             typeCrop = copyNormalized(frame, 0.30, 0.50, 0.70, 0.62).also { crops += it }
             visualCrop = copyNormalized(frame, 0.10, 0.12, 0.90, 0.36).also { crops += it }
             // Right-hand Height field only (m and its adjacent XS/XL/XXL badge). Excludes Weight on the left.
-            heightCrop = copyNormalized(frame, 0.665, 0.505, 0.985, 0.635).also { crops += it }
+            heightCrop = copyNormalized(frame, 0.665, 0.455, 0.985, 0.635).also { crops += it }
             // Fixed action-button band. Nicknames/caught text cannot confirm shadow.
             shadowCrop = copyNormalized(frame, 0.04, 0.72, 0.47, 0.83).also { crops += it }
             aura = shadowFrames.lastOrNull() ?: inspectShadowFrame(frame)
@@ -196,10 +196,14 @@ internal object OverlayIvProcessor {
                     if (PumpkinForms.familyFromText(ocr.nameText) == null) record.put("formMethod", "catalog_types_v3")
                     val catalog = PokemonCatalog.get(context)
                     record.put("catalogCount", catalog.speciesCount)
+                    val tallest = isTallestHeightOcr(ocr.heightText)
+                    if (tallest) record.put("tallest", true)
                     val pumpkin = PumpkinForms.familyFromText(ocr.nameText)
                     val size = pumpkin?.let { PumpkinHeightClassifier.classify(ocr.heightText) }
-                    if (size != null) {
+                    if (size != null || tallest) {
                         record.put("heightOcr", ocr.heightText.take(250))
+                    }
+                    if (size != null) {
                         record.put("heightBadge", size.badge)
                         record.put("sizeDecision", if (size.form == null) "unresolved" else "height")
                     }
@@ -284,7 +288,8 @@ internal object OverlayIvProcessor {
                     val sexNote = if (evaluation.genderPending.isNotEmpty()) " / 性別条件の未確認あり" else ""
                     val shadowLabel = if (shadow == ShadowRecognizer.State.SHADOW) "シャドウ" else
                         if (aura.suggestedShadow) "再読取が必要" else if (shadow == ShadowRecognizer.State.NORMAL) "通常" else "再読取が必要"
-                    finish(Outcome("$ivText | ${species.displayName} CP${effectiveCp} [$shadowLabel] → $eligible$uncertain$sexNote", true,
+                    val tallestLabel = if (tallest) " [TALLEST]" else ""
+                    finish(Outcome("$ivText | ${species.displayName} CP${effectiveCp} [$shadowLabel]$tallestLabel → $eligible$uncertain$sexNote", true,
                             OverlayEligibilityBadge.decorate(
                                 displayIvText,
                                 OverlayEligibilityBadge.classify(
@@ -402,6 +407,13 @@ internal object OverlayIvProcessor {
         return Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888).apply {
             copyPixelsFromBuffer(packed)
         }
+    }
+
+    internal fun isTallestHeightOcr(raw: String): Boolean {
+        val normalized = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC)
+            .lowercase(java.util.Locale.ROOT).replace(Regex("\\s+"), "")
+        return "tallest" in normalized || "一番背が高い" in normalized ||
+            "1番背が高い" in normalized || "背が1番高い" in normalized || "背が一番高い" in normalized
     }
 }
 

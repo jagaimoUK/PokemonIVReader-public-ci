@@ -78,8 +78,8 @@ class GoSendWorkflowTest {
         if(!already){assertEquals(1,p.taps.count{it==send});tick(2);assertFalse(p.taps.contains(done))
             p.o=p.o.copy(sendSelected=true);tick(2)}
         assertEquals(done,p.taps.last());p.o=list();tick(3)
-        assertTrue(p.queries.contains("Mew&0attack&3defense&4hp&cp500&!#prev&!#subprev&!#curr&#send"))
-        assertEquals("Mew&0attack&3defense&4hp&cp500&!#prev&!#subprev&!#curr&#send&favorite",p.queries.last())
+        assertTrue(p.queries.contains("Mew&0attack&3defense&4hp&cp500&!#prev&!#subprev&!#curr&!#tallest&#send"))
+        assertEquals("Mew&0attack&3defense&4hp&cp500&!#prev&!#subprev&!#curr&!#tallest&#send&favorite",p.queries.last())
         return w
     }
     @Test fun exactSendUncheckedIsAddedOnceThenVerifiedBeforeDone(){val p=Port(list());val w=bulk(p);assertEquals(1,p.taps.count{it==send});w.cancel()}
@@ -106,7 +106,7 @@ class GoSendWorkflowTest {
     @Test fun invalidConfirmationQueriesAndObsoleteBatchesNeverAct(){
         for(q in listOf("Mew,Mewtwo&cp500","Mew;cp500","Mew:cp500","Mew|cp500","#send","Mew&#send","favorite","Mew","Mew&cp500","Mew&0attack&3defense&cp500",""))
             assertNull(q,GoSendWorkflow.boundedQuery(GoSendWorkflow.Batch(q,"batch",true)))
-        assertEquals("Mew&0attack&3defense&4hp&cp500&!#prev&!#subprev&!#curr",GoSendWorkflow.boundedQuery(GoSendWorkflow.Batch("Mew&0attack&3defense&4hp&cp500&favorite","batch",true)))
+        assertEquals("Mew&0attack&3defense&4hp&cp500&!#prev&!#subprev&!#curr&!#tallest",GoSendWorkflow.boundedQuery(GoSendWorkflow.Batch("Mew&0attack&3defense&4hp&cp500&favorite","batch",true)))
         val p=Port(list());val r=mutableListOf<Boolean>();run(p,r,false);tick();assertEquals(listOf(false),r);assertTrue(p.queries.isEmpty())
         val other=Port(list());val w=run(other);other.current=false;tick();assertEquals(GoSendWorkflow.Stage.STOPPED,w.stage);assertTrue(other.held.isEmpty())
     }
@@ -130,7 +130,7 @@ class GoSendWorkflowTest {
     @Test fun partiallyTaggedResumeSelectsOnlyUntaggedPartitionAndVerifiesWholeBatch() {
         val p=Port(list());p.onEnter={q->p.o=if(q.endsWith("&!#send"))list(1)else if(q.endsWith("&favorite"))list(0)else list(2)}
         val w=run(p);tick(6)
-        assertTrue(p.queries.contains("Mew&0attack&3defense&4hp&cp500&!#prev&!#subprev&!#curr&!#send"))
+        assertTrue(p.queries.contains("Mew&0attack&3defense&4hp&cp500&!#prev&!#subprev&!#curr&!#tallest&!#send"))
         p.o=GoSendWorkflow.Observation(GoWorkflowPolicy.Scene(selectAll=all));tick()
         p.o=GoSendWorkflow.Observation(GoWorkflowPolicy.Scene(selectedCount=1,bulkTag=tag));tick(2)
         assertTrue(p.taps.contains(tag))

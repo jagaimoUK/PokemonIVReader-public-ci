@@ -28,6 +28,7 @@ internal enum class GoLearningTarget(val instruction: String, val labels: Set<St
     PREV("タグ選択画面で prev の文字を囲みます", setOf("prev")),
     SEND("タグ選択画面で send の文字を囲みます", setOf("send")),
     PENDING("タグ選択画面で pending の文字を囲みます", setOf(GoHoldSearch.TAG)),
+    TALLEST("タグ選択画面で tallest の文字を囲みます", setOf(SelectionTagPolicy.TALLEST)),
     TAG_DONE("タグ選択画面の DONE／完了 の文字を囲みます", setOf("done", "完了"));
 
     val title: String get() = when (this) {
@@ -51,6 +52,7 @@ internal enum class GoLearningTarget(val instruction: String, val labels: Set<St
         PREV -> "タグ一覧の prev"
         SEND -> "タグ一覧の send"
         PENDING -> "タグ一覧の pending"
+        TALLEST -> "タグ一覧の tallest"
         TAG_DONE -> "タグ一覧の DONE／完了"
     }
 
