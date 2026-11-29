@@ -389,8 +389,14 @@ class GoSendWorkflowTest {
             GoSendWorkflow.Mode.OVERLAY_CLEANUP))
         assertEquals(cleanup, overlay("Mew&!prev&!shadow&!curr"))
         assertEquals("Grimer&alola&shadow&!#prev&!#curr&!#subprev", overlay("Grimer&alola&shadow&!prev&!curr"))
+        assertEquals("Mew&!#prev&!shadow&!#curr&!#tallest&!#subprev", overlay("Mew&!prev&!shadow&!curr&!#tallest"))
         for (query in listOf("Mew&!prev&!shadow", "Mew&!prev&#curr&!shadow", "Mew&!prev&!curr",
             "Mew&!prev&!curr&shadow&!shadow", "Mew&!prev&!curr&shadow&!#send", "+Mew&!prev&!curr&!shadow",
             "Mew,Meowth&!prev&!curr&!shadow", "Mew&!prev&!curr&!shadow&favorite")) assertNull(query, overlay(query))
+        val catalog = com.example.pokemonivreader.PokemonCatalog.get(
+            org.robolectric.RuntimeEnvironment.getApplication())
+        assertTrue(GoSendWorkflow.diagnoseRejection("194&!#prev&!#subprev&!#curr&!shadow", catalog).contains("地方フォーム"))
+        assertTrue(GoSendWorkflow.diagnoseRejection("Mew&!prev&!curr&!shadow&favorite", catalog).contains("未対応の条件"))
+        assertTrue(GoSendWorkflow.diagnoseRejection("UnknownMon&!prev&!curr&!shadow", catalog).contains("種名"))
     }
 }
