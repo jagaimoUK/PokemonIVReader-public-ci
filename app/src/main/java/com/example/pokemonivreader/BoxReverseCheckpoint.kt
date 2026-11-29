@@ -31,7 +31,8 @@ internal class BoxReverseCheckpoint(context: Context) {
 
         fun nextTargetLabel(): String {
             val cp = nextCp?.let { "CP$it" } ?: "一覧でCP未認識"
-            return "${currentOrdinal}/${total}体目（$cp・${boxPosition(cpIndex)}）"
+            val position = if (nextCp == null) missingCpPosition(collectedCps, cpIndex) else boxPosition(cpIndex)
+            return "${currentOrdinal}/${total}体目（$cp・$position）"
         }
 
         fun nextResumeHint(): String? {
@@ -104,6 +105,20 @@ internal class BoxReverseCheckpoint(context: Context) {
     companion object {
         fun boxPosition(index: Int): String =
             "一覧の開始位置から${index / 3 + 1}行目・${listOf("左", "中央", "右")[index % 3]}"
+
+        fun missingCpPosition(cps: List<Int?>, index: Int): String {
+            val row = index / 3
+            val fromTop = row + 1
+            val fromBottom = (cps.lastIndex / 3) - row + 1
+            val position = if (fromTop <= fromBottom) "上から${fromTop}行目" else "下から${fromBottom}行目"
+            val column = listOf("左", "中央", "右")[index % 3]
+            val above = if (row == 0) emptyList() else cps.subList((row - 1) * 3, row * 3)
+            val anchor = if (above.any { it != null }) {
+                val labels = above.joinToString("／") { it?.let { cp -> "CP$cp" } ?: "未認識" }
+                "（上の行 $labels の下）"
+            } else ""
+            return "$position・$column$anchor"
+        }
 
         private const val KEY = "box_reverse_checkpoint_v1"
         private const val LAST_REPORT_KEY = "box_reverse_last_report_v1"
