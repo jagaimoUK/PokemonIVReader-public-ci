@@ -291,6 +291,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         fun foreground(): Boolean
         fun openAppraisal(result: (Boolean) -> Unit)
         fun holdCurrent(expectedCp: Int?, appraisalVisible: (Long) -> Boolean?, result: (GoHoldWorkflow.Result) -> Unit)
+        fun readOpenIndividualCp(result: (Int?) -> Unit)
         fun swipeLeft(result: (Boolean) -> Unit)
         fun swipeRight(result: (Boolean) -> Unit)
         fun scrollBoxDown(result: (Boolean) -> Unit)
@@ -325,6 +326,12 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         }
         return object : ReaderControl {
             override fun foreground() = current() && gameInForeground()
+            override fun readOpenIndividualCp(result: (Int?) -> Unit) {
+                if (!foreground()) { result(null); return }
+                observeScene { scene ->
+                    result(scene?.cp?.takeIf { foreground() && scene.detail && !scene.tagList && !scene.keyboard })
+                }
+            }
             override fun openAppraisal(result: (Boolean) -> Unit) {
                 if (!foreground()) { result(false); return }
                 observeScene { scene ->

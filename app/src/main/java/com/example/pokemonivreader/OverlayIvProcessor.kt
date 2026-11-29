@@ -40,7 +40,7 @@ internal object OverlayIvProcessor {
                 recordIdOverride: String? = null,
                 cpOverride: Int? = null,
                 done: (Outcome) -> Unit) {
-        var observedCp: Int? = null
+        var observedCp: Int? = cpOverride
         var cpFramesTransferred = false
         fun finish(outcome: Outcome) {
             if(!cpFramesTransferred) cpFrames.forEach { if(!it.isRecycled) it.recycle() }
@@ -90,7 +90,8 @@ internal object OverlayIvProcessor {
             put("recordId", recordId)
             put("sourceId", "")
             put("source", "要確認")
-            put("cp", 0) // 0 means unknown, NOT a real Pokémon CP.
+            put("cp", cpOverride ?: 0) // 0 represents an unread CP.
+            if (cpOverride != null) put("cpMethod", "box_grid")
             put("attack", result.attack)
             put("defense", result.defense)
             put("hp", result.hp)
@@ -162,7 +163,7 @@ internal object OverlayIvProcessor {
                     PokemonCatalog.get(context).recognize(name, observedGender=genderReading.gender).species==null },
                 cpOverride = cpOverride,
                 cpReady = { cp ->
-                    observedCp=cp
+                    observedCp = cpOverride ?: cp
                     onProgress(Outcome(if(cp==null) "CPを複数フレームで確認中" else "CPを認識しました",false,displayIvText,cp,Phase.CP_READY))
                 }) { ocr ->
                 try {

@@ -53,7 +53,7 @@ internal class ReaderResumePopup(private val context: Context) {
             currentState = s
             titleView.text = "ボックス読取 停止（${s.progressSummary()}）"
             val hint = s.nextResumeHint()?.let { "\n$it" } ?: ""
-            guideView.text = "次: ${s.nextTargetLabel()} の詳細/評価画面で再開$hint\n($stopReasonText)"
+            guideView.text = "次は下から ${s.nextTargetLabel()}$hint\nGOでその個体の詳細か評価画面を開いて再開してください。\n$stopReasonText"
             skipBtn.visibility = if (onSkip != null && s.cpIndex > 0) View.VISIBLE else View.GONE
         }
 
@@ -70,7 +70,7 @@ internal class ReaderResumePopup(private val context: Context) {
             gravity = Gravity.CENTER_VERTICAL
         }
         val resumeBtn = TextView(context).apply {
-            text = "評価を開いて再開"
+            text = "この個体から再開"
             textSize = 13f
             gravity = Gravity.CENTER
             minHeight = dp(40)
@@ -129,6 +129,50 @@ internal class ReaderResumePopup(private val context: Context) {
 
         bind(state)
         attachBottom(container)
+    }
+
+    fun showBoxCpGaps(positions: List<String>, onDecision: (Boolean) -> Unit): Boolean {
+        if (!Settings.canDrawOverlays(context)) return false
+        dismiss()
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = rounded(Color.argb(245, 34, 49, 42), 16)
+        }
+        val title = TextView(context).apply {
+            text = "ボックス一覧でCP未認識 ${positions.size}体"
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+        val explanation = TextView(context).apply {
+            text = "下から数えた評価順です。続けると、各個体の評価画面でCPを再読取します。"
+            textSize = 12f
+            setTextColor(Color.rgb(214, 232, 222))
+        }
+        val list = android.widget.ScrollView(context).apply {
+            addView(TextView(context).apply {
+                text = positions.joinToString("\n")
+                textSize = 12f
+                setTextColor(Color.WHITE)
+            })
+        }
+        val actions = LinearLayout(context).apply { gravity = Gravity.END }
+        listOf(false to "停止", true to "評価読取を続ける").forEach { (proceed, label) ->
+            actions.addView(android.widget.Button(context).apply {
+                text = label
+                setOnClickListener {
+                    dismiss()
+                    onDecision(proceed)
+                }
+            })
+        }
+        container.addView(title)
+        container.addView(explanation)
+        container.addView(list, LinearLayout.LayoutParams(-1, dp((positions.size * 20).coerceIn(24, 120))))
+        container.addView(actions)
+        attachBottom(container)
+        return isShowing
     }
 
     fun showBoxCompleted(

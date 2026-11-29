@@ -212,9 +212,8 @@ internal class ReaderQuickMenuPopup(
 
         val boxState = com.example.pokemonivreader.BoxReverseCheckpoint(context).load()
         if (boxState != null && (autoRead != null || resumeAutoRead != null)) {
-            val cpLabel = boxState.nextCp?.let { "CP$it" } ?: "CP不明"
             val banner = TextView(context).apply {
-                text = "📦 ボックスCP保持中\n保存 ${boxState.saved}/${boxState.total}体・残 ${boxState.remaining}体 (次: $cpLabel)"
+                text = "ボックス読取の続き\n${boxState.progressSummary()}\n次は下から ${boxState.nextTargetLabel()}"
                 textSize = 11.5f
                 gravity = Gravity.CENTER
                 setPadding(dp(8), dp(6), dp(8), dp(6))
@@ -230,8 +229,7 @@ internal class ReaderQuickMenuPopup(
 
         if (resumeAutoRead != null) {
             val resumeLabel = if (boxState != null) {
-                val cpLabel = boxState.nextCp?.let { "CP$it" } ?: "CP不明"
-                "📦 ボックス読取を再開 (残${boxState.remaining}・$cpLabel) ←"
+                "ボックス読取を再開 ←"
             } else {
                 "自動読み取りを再開 ←"
             }

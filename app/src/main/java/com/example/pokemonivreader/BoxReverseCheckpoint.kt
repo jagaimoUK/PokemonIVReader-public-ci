@@ -23,11 +23,16 @@ internal class BoxReverseCheckpoint(context: Context) {
         fun toResumeState(): BoxReverseAutoScan.ResumeState =
             BoxReverseAutoScan.ResumeState(collectedCps, cpIndex, saved, lastTapPoint, lastSavedLabel = lastSavedLabel)
 
-        fun progressSummary(): String =
-            "保存 $saved/${total}体・残 ${remaining}体"
+        fun progressSummary(): String = buildString {
+            append("評価保存 ${saved}体・残り ${remaining}/${total}体")
+            val skipped = (total - remaining - saved).coerceAtLeast(0)
+            if (skipped > 0) append("・保留／スキップ ${skipped}体")
+        }
 
-        fun nextTargetLabel(): String =
-            "${currentOrdinal}/${total}体目" + (nextCp?.let { " (CP$it)" } ?: " (CP不明)")
+        fun nextTargetLabel(): String {
+            val cp = nextCp?.let { "CP$it" } ?: "一覧でCP未認識"
+            return "${currentOrdinal}/${total}体目（$cp・${boxPosition(cpIndex)}）"
+        }
 
         fun nextResumeHint(): String? {
             val parts = mutableListOf<String>()
@@ -37,7 +42,7 @@ internal class BoxReverseCheckpoint(context: Context) {
                     val cp = collectedCps[i]
                     if (cp != null) {
                         val ord = total - i
-                        parts += "その先の読取済: ${ord}体目(CP$cp)"
+                        parts += "その先の目印（一覧CP） ${ord}体目・CP$cp"
                         break
                     }
                 }
@@ -97,6 +102,9 @@ internal class BoxReverseCheckpoint(context: Context) {
         prefs.getString(LAST_REPORT_KEY, null)?.takeIf { it.isNotBlank() }
 
     companion object {
+        fun boxPosition(index: Int): String =
+            "一覧の開始位置から${index / 3 + 1}行目・${listOf("左", "中央", "右")[index % 3]}"
+
         private const val KEY = "box_reverse_checkpoint_v1"
         private const val LAST_REPORT_KEY = "box_reverse_last_report_v1"
     }

@@ -107,7 +107,12 @@ class ScreenCaptureService : Service() {
     } }
     private val captureGate = CaptureGate()
     private val pipeline = ScanPipeline(4)
-    private data class AutoCapture(val recordId: String, val cpOverride: Int? = null, val done: (OverlayIvProcessor.Outcome) -> Unit)
+    private data class AutoCapture(
+        val recordId: String,
+        val cpOverride: Int? = null,
+        val frame: ReaderAutoScan.Frame? = null,
+        val done: (OverlayIvProcessor.Outcome) -> Unit,
+    )
     private val automaticCaptures = java.util.concurrent.ConcurrentHashMap<Long, AutoCapture>()
     @Volatile private var autoReading = false
     @Volatile private var automaticFrame: ReaderAutoScan.Frame? = null
@@ -365,7 +370,9 @@ class ScreenCaptureService : Service() {
                                 val enoughFrames = extraFrames.size >= 2 || now-started >= 600L
                                 extraFrames.forEach { it.recycle() }
                                 if(!enoughFrames) {
-                                    capturePending.set(true)
+                                    synchronized(this@ScreenCaptureService) {
+                                        if (activeCaptureId == id) capturePending.set(true)
+                                    }
                                     return@setOnImageAvailableListener
                                 }
                                 cpFrames.snapshot(now,signature)
@@ -826,8 +833,11 @@ class ScreenCaptureService : Service() {
             showScanResult("ボタンを読取範囲の外へ",false); rejected("読取範囲の重なり"); return
         }
         val now=SystemClock.elapsedRealtime()
-        val scene=captureGate.forTap(now)
-        if(scene==null) {
+        val expected = if (automatic?.frame != null) {
+            val frame = automatic.frame
+            frame.signature.takeIf { frame.appraisal && now - frame.at in 0..900 }
+        } else captureGate.forTap(now)?.signature
+        if(expected==null) {
             showScanResult("切替中・再読取",false); rejected("切替中"); return
         }
         val id=pipeline.begin()
@@ -840,7 +850,7 @@ class ScreenCaptureService : Service() {
         activeShadowMode = ReaderShadowControls.mode(this)
         if (automatic != null) automaticCaptures[id] = automatic
         activeCaptureId=id
-        expectedScene=scene.signature
+        expectedScene=expected
         scanStartedAt=now
         scanInProgress.set(true)
         captureByOverlay=true
@@ -1178,11 +1188,11 @@ class ScreenCaptureService : Service() {
         val session = ReaderAutomationStore(this)
         if (automation && resumeState == null && !appendToSession) session.beginReading()
         val boxCheckpoint = BoxReverseCheckpoint(this)
-        val initialScene = previousScene
+        val initialScene = previousScene.takeIf { resumeState == null || resumeState.unboundedReverse }
         readerControl = control
-        autoReading = true
-        automaticFrame = initialScene?.let { ReaderAutoScan.Frame(it, SystemClock.elapsedRealtime(), false) }
         captureGate.clear(); previousScene = null; cpFrames.clear()
+        automaticFrame = initialScene?.let { ReaderAutoScan.Frame(it, SystemClock.elapsedRealtime(), false) }
+        autoReading = true
         shadowOverlayRoot?.visibility = android.view.View.INVISIBLE
         showRunningStopOverlay("ボックスCP収集中…") { boxReverseScan?.cancel() }
         val port = object : BoxReverseAutoScan.Port {
@@ -1213,7 +1223,21 @@ class ScreenCaptureService : Service() {
             override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) = control.tapPoint(x, y, result)
             override fun openAppraisal(result: (Boolean) -> Unit) = control.openAppraisal(result)
             override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
-                requestOverlayCapture(AutoCapture(recordId, cpOverride, result))
+                requestOverlayCapture(AutoCapture(recordId, cpOverride, done = result))
+            }
+            override fun captureDetail(frame: ReaderAutoScan.Frame, recordId: String, cpOverride: Int?,
+                                       result: (OverlayIvProcessor.Outcome) -> Unit) {
+                requestOverlayCapture(AutoCapture(recordId, cpOverride, frame, result))
+            }
+            override fun readOpenIndividualCp(result: (Int?) -> Unit) = control.readOpenIndividualCp(result)
+            override fun reviewMissingBoxCps(positions: List<String>, result: (Boolean) -> Unit) {
+                val popup = resumePopup ?: ReaderResumePopup(this@ScreenCaptureService).also { resumePopup = it }
+                if (!popup.showBoxCpGaps(positions, result)) {
+                    Toast.makeText(this@ScreenCaptureService,
+                        "ボックス一覧でCP未認識 ${positions.size}体。評価画面で再読取します。",
+                        Toast.LENGTH_LONG).show()
+                    result(true)
+                }
             }
             override fun holdCurrent(
                 expected: ReaderAutoScan.Frame,
@@ -1278,6 +1302,7 @@ class ScreenCaptureService : Service() {
         }
         boxReverseScan = BoxReverseAutoScan(main, port) { message, completed ->
                 autoReading = false; boxReverseScan = null; automaticFrame = null
+                resumePopup?.dismiss()
                 boxPageRequest = null
                 synchronized(boxBitmapLock) {
                     lastBoxScreenBitmap?.let { if (!it.isRecycled) it.recycle() }
