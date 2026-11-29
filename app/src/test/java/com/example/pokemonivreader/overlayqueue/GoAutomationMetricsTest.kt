@@ -110,8 +110,8 @@ class GoAutomationMetricsTest {
   assertTrue(items[0].header.contains("NICKNAME"))
   assertTrue(items[1].header.contains("SEARCH"))
   assertEquals("たった今", GoAutomationMetrics.formatRelativeTime(1000L, 1000L))
-  assertEquals("5分前", GoAutomationMetrics.formatRelativeTime(0L, 5 * 60_000L))
-  assertEquals("2時間前", GoAutomationMetrics.formatRelativeTime(0L, 2 * 3_600_000L))
-  assertEquals("3日前", GoAutomationMetrics.formatRelativeTime(0L, 3 * 86_400_000L))
+  assertEquals("5分前", GoAutomationMetrics.formatRelativeTime(10_000L, 10_000L + 5 * 60_000L))
+  assertEquals("2時間前", GoAutomationMetrics.formatRelativeTime(10_000L, 10_000L + 2 * 3_600_000L))
+  assertEquals("3日前", GoAutomationMetrics.formatRelativeTime(10_000L, 10_000L + 3 * 86_400_000L))
  }
 }
