@@ -859,7 +859,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         val query = GoSendWorkflow.verifiedQuery(batch, catalog)
         val dex = query?.substringBefore('&')?.let(catalog::goSearchDexNumber)
         if (query == null || dex == null) {
-            result(false, "地方フォームまたは種名を確認できないため整理を見送りました")
+            result(false, GoSendWorkflow.diagnoseRejection(batch.query, catalog, batch.mode))
             return
         }
         val exactBatch = batch.copy(query = "$dex&${query.substringAfter('&')}")

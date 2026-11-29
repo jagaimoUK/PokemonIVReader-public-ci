@@ -526,6 +526,25 @@ internal class GoSendWorkflow(
         fun verifiedQuery(batch: Batch, catalog: PokemonCatalog): String? =
             boundedQuery(batch)?.takeIf { hasSafeRegionalScope(it, catalog) }
 
+        fun diagnoseRejection(query: String, catalog: PokemonCatalog, mode: Mode = Mode.OVERLAY_CLEANUP): String {
+            val bounded = boundedQuery(Batch(query, "diagnose", true, mode))
+            if (bounded == null) {
+                return if (GoWorkflowPolicy.expectedSpecies(query) == null) {
+                    "種名（ポケモン名・図鑑番号）を確認できないため見送りました"
+                } else {
+                    "整理式に未対応の条件が含まれているため見送りました"
+                }
+            }
+            val token = bounded.substringBefore('&')
+            if (catalog.goSearchDexNumber(token) == null) {
+                return "種名（ポケモン名・図鑑番号）を確認できないため見送りました"
+            }
+            if (!hasSafeRegionalScope(bounded, catalog)) {
+                return "地方フォーム（アローラ・ガラル等）の区別がつかないため安全のため見送りました"
+            }
+            return "整理式を確認できないため見送りました"
+        }
+
         fun boundedQuery(batch: Batch): String? {
             if (!batch.confirmedDiscard || batch.batchId.isBlank() || batch.query.length !in 1..2000 ||
                 batch.query.any { it.isISOControl() || it in ",;:|" }) return null
@@ -544,7 +563,7 @@ internal class GoSendWorkflow(
                 }
                 if (terms.count { it == "!#prev" } != 1 || terms.count { it == "!#curr" } != 1 ||
                     terms.count { it == "shadow" || it == "!shadow" } != 1 ||
-                    terms.any { it !in FORM_FILTERS && it !in setOf("shadow", "!shadow", "!#prev", "!#subprev", "!#curr") } ||
+                    terms.any { it !in FORM_FILTERS && it !in setOf("shadow", "!shadow", "!#prev", "!#subprev", "!#curr", "!#tallest") } ||
                     terms.distinct().size != terms.size || terms.any { it.startsWith('!') && it.substring(1) in terms }) return null
                 return (listOf(species) + terms + if ("!#subprev" in terms) emptyList() else listOf("!#subprev")).joinToString("&")
             }

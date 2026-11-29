@@ -686,7 +686,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     /** Manual transfer prepares a protected search; the user decides in GO. */
     private fun manualTransferSearch(expression: String) {
         val named = namedCleanupQuery(expression) ?: run {
-            setInputStatus("地方フォームや種名を確認できないため、この手動整理を見送りました")
+            val catalog = PokemonCatalog.get(app)
+            setInputStatus(GoSendWorkflow.diagnoseRejection(OverlayGoSearch.normalize(expression), catalog))
             return
         }
         inputCleanup(excludeCleanupNamePrefixes("$named&!favorite&!#send"), scopedCandidate = true)
@@ -1733,8 +1734,9 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         val session = store.currentSessionId
         val named = namedCleanupQuery(expression)
         if (manualHandoffs) {
-            if (named == null) setInputStatus("地方フォームや種名を確認できないため、この手動整理を見送りました")
-            else inputCleanup(excludeCleanupNamePrefixes(named), scopedCandidate = true)
+            if (named == null) {
+                setInputStatus(GoSendWorkflow.diagnoseRejection(OverlayGoSearch.normalize(expression), PokemonCatalog.get(app)))
+            } else inputCleanup(excludeCleanupNamePrefixes(named), scopedCandidate = true)
             return
         }
         if (!tagPlanSafe()) return
@@ -1752,7 +1754,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 saveFlow()
                 continueWithNextStep(session)
             } else {
-                setInputStatus("地方フォームや種名を確認できないため、この整理を見送りました")
+                setInputStatus(GoSendWorkflow.diagnoseRejection(OverlayGoSearch.normalize(expression), catalog))
             }
             return
         }
