@@ -135,6 +135,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     private fun stopContinuous() {
         sequenceRunning = false
         prevSequenceAuthorized = false
+        inputPending = false
         continuousGeneration++ // Invalidate any already-posted next request.
     }
     /** Process only the first result for this specific request, on the UI thread. */
@@ -613,6 +614,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             setInputStatus(message)
             refreshInputControls()
         }
+        var lastPrevResult: String? = null
         fun finishGroup() {
             if (!current()) return
             inputPending = false
@@ -621,7 +623,11 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             saveFlow()
             refresh(reload = false)
             if (sequenceRunning) continueWithNextStep(session)
-            else setInputStatus("「${step.target}」のprev解除を確認しました")
+            else {
+                val summary = lastPrevResult ?: "「${step.target}」のprev解除を確認しました"
+                setInputStatus(summary)
+                toast(summary)
+            }
         }
         fun next() {
             if (!current()) return
@@ -632,10 +638,15 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             if (at == queries.size) { finishGroup(); return }
             setInputStatus("「${step.target}」prev解除 ${at + 1}/${queries.size}")
             val complete = onceWhileCurrent(::current) { ok, message ->
-                if (!ok) stop(message)
-                else if (!placement.edit().putInt(key, at + 1).commit())
+                if (!ok) {
+                    stop(message)
+                    toast(message)
+                } else if (!placement.edit().putInt(key, at + 1).commit()) {
                     stop("prev解除の進捗を保存できませんでした")
-                else panel?.post { next() }
+                } else {
+                    lastPrevResult = message
+                    panel?.post { next() }
+                }
             }
             if (!prevResetRequester(queries[at], complete))
                 complete(false, "ユーザー補助を有効にしてprev解除を再開してください")
@@ -960,6 +971,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             setInputStatus(message)
             refreshInputControls()
         }
+        var lastPrevResult: String? = null
         fun next() {
             if (!current()) return
             var totalDone = 0
@@ -984,7 +996,10 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                         stop("進化系統の解除進捗を保存できませんでした")
                     else if (!prefs.edit().putInt(checkpointKey, totalDone + 1).commit())
                         stop("解除記録の保存に失敗しました。進捗を確認して再開してください")
-                    else panel?.post { next() }
+                    else {
+                        lastPrevResult = message
+                        panel?.post { next() }
+                    }
                 }
                 if (!prevResetRequester(queries[done], complete))
                     complete(false, "ユーザー補助を有効にして解除を再開してください")
@@ -995,8 +1010,9 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 return
             }
             retryAction = null
-            stop(if (skippedGroups == 0) "前回タグの解除が完了しました"
-                else "前回タグの一括処理が終了しました。対象確認・タグ保護のため${skippedGroups}グループを見送りました")
+            val base = if (skippedGroups == 0) "前回タグの解除が完了しました"
+            else "前回タグの一括処理が終了しました。対象確認・タグ保護のため${skippedGroups}グループを見送りました"
+            stop(lastPrevResult?.let { "$base（$it）" } ?: base)
         }
         retryAction = { startPrevPreparation() }
         inputPending = true

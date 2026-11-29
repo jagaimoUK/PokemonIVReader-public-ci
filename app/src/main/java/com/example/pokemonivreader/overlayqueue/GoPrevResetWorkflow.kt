@@ -20,6 +20,7 @@ internal class GoPrevResetWorkflow(handler:Handler,private val query:String,priv
             GoWorkflowPolicy.showsPrevSearch(scene, query)
         fun exitSelection(scene:GoWorkflowPolicy.Scene):Boolean = false
         fun fallbackFirstCard(scene: GoWorkflowPolicy.Scene): GoWorkflowPolicy.Box? = null
+        fun emptyConfirmed(scene: GoWorkflowPolicy.Scene): Boolean = false
         fun hint(message:String)
         fun stopped(stage: String) {}
         fun stopped(stage: String, reason: String, learningTarget: GoLearningTarget?) { stopped(stage) }
@@ -234,38 +235,65 @@ internal class GoPrevResetWorkflow(handler:Handler,private val query:String,priv
             }
             if(s!=null)when(stage){
                 1->{
-                    if(emptyConfirmed(s)){finish(true,"prev付きの対象は0件です");return@observe}
+                    if(emptyConfirmed(s)){finish(true,"#${tagName}付きの対象は0件です");return@observe}
                     if(s.list && s.count!=null && s.count>0 && (s.cards.isNotEmpty() || port.fallbackFirstCard(s)!=null)){
                         val old=previous;previous=s
                         if(old!=null && GoWorkflowPolicy.sameResults(old,s,compareLabels=false)){
                             total=s.count
+                            port.hint("#${tagName}対象 ${total}体を確認。長押しで選択中")
                             holdFirstResult(s)
+                        } else {
+                            port.hint("#${tagName}対象 ${s.count}体の表示を確定中")
                         }
                     }else previous=null
                 }
                 2 -> {
                     if (s.selectedCount == total && s.bulkTag != null) stage = 3
-                    else if (s.selectAll != null && port.tap(s.selectAll)) stage = 3
-                    else if (s.selectedCount == null && s.bulkTag == null && s.selectAll == null &&
+                    else if (s.selectAll != null && port.tap(s.selectAll)) {
+                        port.hint("全${total}体を選択中")
+                        stage = 3
+                    } else if (s.selectedCount == null && s.bulkTag == null && s.selectAll == null &&
                         clock.now() - lastHoldAt >= 1_200L &&
                         heldFrom?.let { GoWorkflowPolicy.sameResults(it, s) } == true &&
-                        port.searchStillActive(s, query)) holdFirstResult(s)
+                        port.searchStillActive(s, query)) {
+                        port.hint("選択開始を再試行中")
+                        holdFirstResult(s)
+                    } else {
+                        port.hint("SELECT ALL ボタンを確認中")
+                    }
                 }
                 3->{
-                    if(s.selectedCount==total && s.bulkTag!=null && port.tap(s.bulkTag))stage=4
-                    else port.hint("SELECT ALL後の全${total}体の選択を照合中")
+                    if(s.selectedCount==total && s.bulkTag!=null && port.tap(s.bulkTag)) {
+                        port.hint("タグ一覧を開いています")
+                        stage=4
+                    } else port.hint("SELECT ALL後の全${total}体の選択を照合中")
                 }
-                4->{if(s.tagList && s.prev!=null && s.prevSelected!=null){
-                    if(s.prevSelected){if(port.tap(s.prev))stage=5}else confirmDone(s)
-                }}
-                5->{if(s.tagList && s.prevSelected==false)confirmDone(s)}
+                4->{
+                    if(s.tagList && s.prev!=null && s.prevSelected!=null){
+                        if(s.prevSelected){
+                            port.hint("#${tagName} を解除中")
+                            if(port.tap(s.prev))stage=5
+                        } else {
+                            port.hint("#${tagName} は未選択。確定中")
+                            confirmDone(s)
+                        }
+                    } else {
+                        port.hint("タグ一覧の #${tagName} を確認中")
+                    }
+                }
+                5->{
+                    if(s.tagList && s.prevSelected==false) confirmDone(s)
+                    else port.hint("#${tagName} の解除反映を確認中")
+                }
                 6->{
                     if(s.selectAll!=null || s.bulkTag!=null) {
+                        port.hint("選択状態を閉じて再検索を準備中")
                         if (s.keyboard) port.hideKeyboard()
                         else if (!selectionExitSent) selectionExitSent=port.exitSelection(s)
                     } else if (!s.tagList && !s.rename && !s.detail &&
                         s.lines.none { GoWorkflowPolicy.normalized(it.text) == "done" } && (s.list || s.searchSuggestions)) {
                         busy=true
+                        port.hint("#${tagName} 解除後の残りを確認するため再検索中")
                         port.enter(query){ok,message->
                             busy=false
                             if(!closed){
@@ -276,15 +304,15 @@ internal class GoPrevResetWorkflow(handler:Handler,private val query:String,priv
                     }
                 }
                 7->{
-                    if(s.list && s.count!=null){
-                        if(s.count==0) {
-                            if(emptyConfirmed(s))finish(true,"全${total}体の${tagName}解除を再検索で確認しました")
-                        }else {
-                            emptySince=null
-                            val old=previous;previous=s
-                            if(old!=null && GoWorkflowPolicy.sameResults(old,s,compareLabels=false))
-                                finish(false,"${tagName}付きの対象が"+s.count+"件残っています。自動整理を停止しました")
-                        }
+                    if(emptyConfirmed(s)) {
+                        finish(true,"全${total}体の${tagName}解除を再検索で確認しました")
+                    } else if(s.list && s.count!=null && s.count > 0) {
+                        emptySince=null
+                        val old=previous;previous=s
+                        if(old!=null && GoWorkflowPolicy.sameResults(old,s,compareLabels=false))
+                            finish(false,"${tagName}付きの対象が"+s.count+"件残っています。自動整理を停止しました")
+                    } else {
+                        port.hint("#${tagName} 解除後の再検索結果を確認中")
                     }
                 }
             }
@@ -306,9 +334,11 @@ internal class GoPrevResetWorkflow(handler:Handler,private val query:String,priv
         }
     }
     private fun emptyConfirmed(s:GoWorkflowPolicy.Scene):Boolean {
-        if(!s.list || s.count!=0 || s.keyboard || s.cards.isNotEmpty() || s.visualCount>0){emptySince=null;return false}
-        val since=emptySince ?: clock.now().also{emptySince=it}
-        return clock.now()-since>=800L
+        val zero = s.list && !s.keyboard && s.cards.isEmpty() && s.visualCount == 0 &&
+            (s.count == 0 || port.emptyConfirmed(s))
+        if (!zero) { emptySince = null; return false }
+        val since = emptySince ?: clock.now().also { emptySince = it }
+        return clock.now() - since >= 800L
     }
     private fun confirmDone(s:GoWorkflowPolicy.Scene){val button=s.tagDone?:return;if(port.tap(button))stage=6}
 }
