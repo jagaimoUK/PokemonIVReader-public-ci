@@ -1542,7 +1542,19 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     searchConfirmed = true
                     return true
                 }
-                if (signature == null || previous == null) return false
+                if (signature == null) {
+                    if (scene.count != null) {
+                        searchConfirmed = true
+                        return true
+                    }
+                    return false
+                }
+                if (previous == null) {
+                    searchSignature = signature
+                    searchConfirmed = true
+                    traceEvent("PREV_SEARCH_SCOPE", "method=android_readback_and_visual_search_header")
+                    return true
+                }
                 if (signature == previous) {
                     searchConfirmed = true
                     return true
