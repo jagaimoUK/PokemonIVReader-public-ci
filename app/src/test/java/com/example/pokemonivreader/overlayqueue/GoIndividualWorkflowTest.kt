@@ -757,6 +757,24 @@ class GoIndividualWorkflowTest {
   assertEquals(listOf(card),p.taps);assertEquals(2,p.entered.size)
   w.cancel()
  }
+
+ @Test fun unknownHeaderCountWithSingleMatchingCardProceedsAboveIme() {
+  val p=Port(list().copy(count=null,keyboard=true,visualCount=1))
+  val r=mutableListOf<Boolean>();val w=run(p,search,r);tick(3)
+  assertEquals(listOf(card),p.taps)
+  assertEquals(GoIndividualWorkflow.Stage.DETAIL,w.stage)
+  assertTrue(r.isEmpty())
+  w.cancel()
+ }
+
+ @Test fun unknownHeaderCountWithMultipleCardsEntersMultiCandidateChoice() {
+  val p=Port(list(2).copy(count=null,visualCount=2))
+  val r=mutableListOf<Boolean>();val w=run(p,search,r);tick(3)
+  assertEquals(GoIndividualWorkflow.Stage.CHOICE,w.stage)
+  assertTrue(p.taps.isEmpty())
+  assertTrue(r.isEmpty())
+  w.cancel()
+ }
 }
 
 
