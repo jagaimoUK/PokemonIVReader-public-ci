@@ -52,7 +52,8 @@ internal class ReaderResumePopup(private val context: Context) {
         fun bind(s: BoxReverseCheckpoint.State) {
             currentState = s
             titleView.text = "ボックス読取 停止（${s.progressSummary()}）"
-            guideView.text = "次: ${s.nextTargetLabel()} の詳細/評価画面で再開\n($stopReasonText)"
+            val hint = s.nextResumeHint()?.let { "\n$it" } ?: ""
+            guideView.text = "次: ${s.nextTargetLabel()} の詳細/評価画面で再開$hint\n($stopReasonText)"
             skipBtn.visibility = if (onSkip != null && s.cpIndex > 0) View.VISIBLE else View.GONE
         }
 

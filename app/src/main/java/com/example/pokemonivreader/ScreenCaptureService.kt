@@ -1141,18 +1141,21 @@ class ScreenCaptureService : Service() {
         resumeState: BoxReverseAutoScan.ResumeState?,
         appendToSession: Boolean = false,
     ) {
-        resumePopup?.dismiss()
         if (GoTextInputAccessibilityService.isCatchTrialRunning()) {
             Toast.makeText(this, "捕獲をオフにしてから読み取ってください", Toast.LENGTH_SHORT).show()
             return
         }
         if (throwRecording != null || autoReading || projection == null || pipeline.size() != 0 || appraisalReview.isShowing) {
-            updateNotification("読取・確認が完了してからボックスCP読み取りを開始してください")
+            val msg = "読取・確認が完了してからボックスCP読み取りを開始してください"
+            updateNotification(msg)
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             return
         }
         refreshPanel()
         if (panelCoordinates == null) {
-            updateNotification("先に評価パネルの範囲を設定してください")
+            val msg = "先に評価パネルの範囲を設定してください"
+            updateNotification(msg)
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             return
         }
         val boxGrid = com.example.pokemonivreader.overlayqueue.GoButtonTemplateStore(this).loadBoxGrid()
@@ -1165,9 +1168,12 @@ class ScreenCaptureService : Service() {
             boxReverseScan?.cancel()
         }
         if (control == null) {
-            updateNotification("GOを開き、ユーザー補助と停止ボタンの表示を確認してください")
+            val msg = "GOを開き、ユーザー補助と停止ボタンの表示を確認してください"
+            updateNotification(msg)
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             return
         }
+        resumePopup?.dismiss()
         val automation = ReaderQuickMenuPopup.isAutoSelectionEnabled(this)
         val session = ReaderAutomationStore(this)
         if (automation && resumeState == null && !appendToSession) session.beginReading()
@@ -1209,6 +1215,25 @@ class ScreenCaptureService : Service() {
             override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
                 requestOverlayCapture(AutoCapture(recordId, cpOverride, result))
             }
+            override fun holdCurrent(
+                expected: ReaderAutoScan.Frame,
+                expectedCp: Int?,
+                result: (com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result) -> Unit,
+            ) = control.holdCurrent(expectedCp, { after ->
+                automaticFrame?.takeIf {
+                    it.at > after && SystemClock.elapsedRealtime() - it.at in 0..800 &&
+                        (!it.appraisal || expected.signature.same(it.signature))
+                }?.appraisal
+            }, result)
+            override fun holdStatus(
+                recordId: String,
+                state: ReaderAutoScan.HoldState,
+                result: com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result?,
+            ): Boolean {
+                if (!AutoIvRecords.markReaderHold(this@ScreenCaptureService, recordId, state.name,
+                        result?.stage?.name, result?.reason?.name)) return false
+                return !automation || session.markHold(recordId, verified = state == ReaderAutoScan.HoldState.TAGGED)
+            }
             override fun swipeRight(result: (Boolean) -> Unit) = control.swipeRight(result)
             override fun saved(recordId: String) {
                 if (automation) {
@@ -1218,7 +1243,7 @@ class ScreenCaptureService : Service() {
             }
             override fun saveCheckpoint(state: BoxReverseAutoScan.ResumeState) {
                 boxCheckpoint.save(BoxReverseCheckpoint.State(
-                    state.collectedCps, state.cpIndex, state.saved, state.lastTapPoint
+                    state.collectedCps, state.cpIndex, state.saved, state.lastTapPoint, state.lastSavedLabel
                 ))
             }
             override fun clearCheckpoint() {

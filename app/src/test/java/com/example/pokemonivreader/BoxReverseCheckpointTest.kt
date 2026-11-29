@@ -60,4 +60,19 @@ class BoxReverseCheckpointTest {
         assertNull(checkpoint.load())
         assertEquals("=== CP LIST ===\n500, 400", checkpoint.loadLastScanReport())
     }
+
+    @Test fun persistsLastSavedLabelAndBuildsNextResumeHint() {
+        val state = BoxReverseCheckpoint.State(
+            collectedCps = listOf(1500, null, 400),
+            cpIndex = 1,
+            saved = 1,
+            lastSavedLabel = "1体目 (CP400)",
+        )
+        assertTrue(checkpoint.save(state))
+        val loaded = checkpoint.load()!!
+        assertEquals("1体目 (CP400)", loaded.lastSavedLabel)
+        val hint = loaded.nextResumeHint()!!
+        assertTrue(hint.contains("直前保存: 1体目 (CP400)"))
+        assertTrue(hint.contains("その先の読取済: 3体目(CP1500)"))
+    }
 }

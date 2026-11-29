@@ -13,6 +13,7 @@ internal class BoxReverseCheckpoint(context: Context) {
         val cpIndex: Int,
         val saved: Int,
         val lastTapPoint: Pair<Float, Float>? = null,
+        val lastSavedLabel: String? = null,
     ) {
         val total: Int get() = collectedCps.size
         val remaining: Int get() = (cpIndex + 1).coerceIn(0, total)
@@ -20,13 +21,29 @@ internal class BoxReverseCheckpoint(context: Context) {
         val nextCp: Int? get() = collectedCps.getOrNull(cpIndex)
 
         fun toResumeState(): BoxReverseAutoScan.ResumeState =
-            BoxReverseAutoScan.ResumeState(collectedCps, cpIndex, saved, lastTapPoint)
+            BoxReverseAutoScan.ResumeState(collectedCps, cpIndex, saved, lastTapPoint, lastSavedLabel = lastSavedLabel)
 
         fun progressSummary(): String =
             "保存 $saved/${total}体・残 ${remaining}体"
 
         fun nextTargetLabel(): String =
             "${currentOrdinal}/${total}体目" + (nextCp?.let { " (CP$it)" } ?: " (CP不明)")
+
+        fun nextResumeHint(): String? {
+            val parts = mutableListOf<String>()
+            lastSavedLabel?.takeIf { it.isNotBlank() }?.let { parts += "直前保存: $it" }
+            if (nextCp == null) {
+                for (i in (cpIndex - 1) downTo 0) {
+                    val cp = collectedCps[i]
+                    if (cp != null) {
+                        val ord = total - i
+                        parts += "その先の読取済: ${ord}体目(CP$cp)"
+                        break
+                    }
+                }
+            }
+            return parts.takeIf { it.isNotEmpty() }?.joinToString(" / ")
+        }
 
         fun skipped(): State? {
             if (cpIndex <= 0) return null
@@ -48,7 +65,8 @@ internal class BoxReverseCheckpoint(context: Context) {
         val tap = if (obj.has("tapX") && obj.has("tapY")) {
             obj.getDouble("tapX").toFloat() to obj.getDouble("tapY").toFloat()
         } else null
-        State(cps, cpIndex, saved, tap)
+        val lastSavedLabel = obj.optString("lastSavedLabel", "").takeIf { it.isNotBlank() }
+        State(cps, cpIndex, saved, tap, lastSavedLabel)
     }.getOrNull()
 
     fun save(state: State): Boolean {
@@ -63,6 +81,9 @@ internal class BoxReverseCheckpoint(context: Context) {
             .put("saved", state.saved)
         state.lastTapPoint?.let { (x, y) ->
             obj.put("tapX", x.toDouble()).put("tapY", y.toDouble())
+        }
+        state.lastSavedLabel?.takeIf { it.isNotBlank() }?.let {
+            obj.put("lastSavedLabel", it)
         }
         return prefs.edit().putString(KEY, obj.toString()).commit()
     }
