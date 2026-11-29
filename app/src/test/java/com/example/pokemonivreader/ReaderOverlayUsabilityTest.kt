@@ -193,5 +193,25 @@ class ReaderOverlayUsabilityTest {
             popup.dismiss()
         }
     }
+
+    @Test fun quickMenuExposesVisualSampleRegistrationButton() {
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)
+        val anchor = TextView(activity)
+        activity.setContentView(anchor)
+        val popup = com.example.pokemonivreader.readerquickmenu.ReaderQuickMenuPopup(activity)
+        try {
+            popup.toggle(anchor)
+            assertTrue(popup.isShowing)
+            val contentField = popup.javaClass.getDeclaredField("content").apply { isAccessible = true }
+            val menuView = contentField.get(popup) as android.view.ViewGroup
+            fun findTextViews(v: android.view.View): List<TextView> =
+                (if (v is TextView) listOf(v) else emptyList()) +
+                    if (v is android.view.ViewGroup) (0 until v.childCount).flatMap { findTextViews(v.getChildAt(it)) } else emptyList()
+            val sampleBtn = findTextViews(menuView).single { it.text.toString() == "ポケモンの見本を登録" }
+            assertNotNull(sampleBtn)
+        } finally {
+            popup.destroy()
+        }
+    }
 }
 
