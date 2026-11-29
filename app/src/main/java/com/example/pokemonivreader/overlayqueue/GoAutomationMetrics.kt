@@ -88,6 +88,50 @@ internal class GoAutomationMetrics(context: Context) {
             entry.optString("trace", "詳細な操作履歴なし")
     }
 
+    data class StopLogItem(
+        val timeMs: Long,
+        val relativeTime: String,
+        val timestamp: String,
+        val header: String,
+        val summary: String,
+        val detail: String,
+    )
+
+    @Synchronized fun stopLogItems(nowMs: Long = System.currentTimeMillis()): List<StopLogItem> {
+        val entries = stopEntries()
+        val shortFmt = java.text.SimpleDateFormat("MM/dd HH:mm:ss", java.util.Locale.ROOT)
+        val fullFmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.ROOT)
+        val result = ArrayList<StopLogItem>(entries.length())
+        for (i in entries.length() - 1 downTo 0) {
+            val e = entries.optJSONObject(i) ?: continue
+            val timeMs = e.optLong("time")
+            val relative = formatRelativeTime(timeMs, nowMs)
+            val shortTime = shortFmt.format(java.util.Date(timeMs))
+            val timestamp = fullFmt.format(java.util.Date(timeMs))
+            val target = e.optString("target").takeIf { it in targets } ?: "UNKNOWN"
+            val stage = e.optString("stage").takeIf { it in stopStages } ?: "UNKNOWN"
+            val reason = e.optString("reason").takeIf { it in events } ?: "reason_other"
+            val summary = if (!e.optBoolean("observed")) {
+                "$reason / 画面情報なし"
+            } else {
+                "$reason / 一覧=${e.optBoolean("list")} 詳細=${e.optBoolean("detail")} 名前=${e.optBoolean("rename")} キーボード=${e.optBoolean("keyboard")} 件数=${e.optInt("count", -1)} カード=${e.optInt("cards")}"
+            }
+            val detail = buildString {
+                appendLine(stopDetail(e))
+                append(summary)
+            }
+            result += StopLogItem(
+                timeMs = timeMs,
+                relativeTime = relative,
+                timestamp = timestamp,
+                header = "$relative（$shortTime） / $target / $stage",
+                summary = summary,
+                detail = detail,
+            )
+        }
+        return result
+    }
+
     @Synchronized fun latestStopReport(): String? {
         val entries = stopEntries()
         return entries.optJSONObject(entries.length() - 1)?.let(::stopDetail)
@@ -172,6 +216,17 @@ internal class GoAutomationMetrics(context: Context) {
         }
         val events = listOf("capture", "ocr", "precision", "observe", "gesture", "workflow_SEARCH", "workflow_NICKNAME", "workflow_BULK", "reason_cp", "reason_timeout", "reason_tap", "reason_cancel", "reason_input", "reason_other") +
             GoIndividualWorkflow.Stage.entries.flatMap { listOf("phase_${it.name}", "failure_${it.name}") }
+
+        fun formatRelativeTime(timeMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+            if (timeMs <= 0L) return "時刻不明"
+            val diff = (nowMs - timeMs).coerceAtLeast(0L)
+            return when {
+                diff < 60_000L -> "たった今"
+                diff < 3_600_000L -> "${diff / 60_000L}分前"
+                diff < 86_400_000L -> "${diff / 3_600_000L}時間前"
+                else -> "${diff / 86_400_000L}日前"
+            }
+        }
     }
 }
 

@@ -42,7 +42,8 @@ internal object GoButtonMatcher {
 
     /** All coordinates, including exclusions, use a 320px wide portrait image. */
     fun detect(image: Gray, templates: List<Template>, excluded: List<Box> = emptyList(),
-        contrastInvariant: Boolean = false, region: Box? = null, dense: Boolean = false): Match? {
+        contrastInvariant: Boolean = false, region: Box? = null, dense: Boolean = false,
+        minScore: Float = .88f): Match? {
         if (templates.isEmpty()) return null
         if (image.width != WORK_WIDTH || image.height !in 400..900) return null
         val stride = image.width + 1
@@ -90,18 +91,20 @@ internal object GoButtonMatcher {
                 return (dot / sqrt(variance * energy)).toFloat()
             }
             val scanStep = if (dense) 1 else 2
+            val seedFloor = minOf(.72f, minScore - .10f)
+            val candidateFloor = minOf(.80f, minScore - .04f)
             for (y in minY..maxY step scanStep) for (x in minX..maxX step scanStep) {
-                if (score(x, y) < .72f) continue
+                if (score(x, y) < seedFloor) continue
                 var best = Match(Box(x, y, x + w, y + h), -1f)
                 for (dy in -1..1) for (dx in -1..1) {
                     val s = score(x + dx, y + dy)
                     if (s > best.score) best = Match(Box(x + dx, y + dy, x + dx + w, y + dy + h), s)
                 }
-                if (best.score >= .80f) candidates.add(best)
+                if (best.score >= candidateFloor) candidates.add(best)
             }
         }
         val best = candidates.maxByOrNull { it.score } ?: return null
-        if (best.score < .88f) return null
+        if (best.score < minScore) return null
         // Nearby positions/scales are one button. Two distinct plausible buttons mean no tap.
         val competitor = candidates.filter {
             abs(it.box.cx - best.box.cx) > (best.box.right - best.box.left) ||

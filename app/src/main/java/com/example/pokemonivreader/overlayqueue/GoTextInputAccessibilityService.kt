@@ -2796,18 +2796,21 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     (gray.height * .55f).toInt(), gray.width, (gray.height * .94f).toInt())
                 else -> null
             }
-            val dense = role.target == GoLearningTarget.SEARCH_CLEAR || role.target == GoLearningTarget.SELECT_ALL
+            val dense = role.target in setOf(
+                GoLearningTarget.SEARCH_CLEAR, GoLearningTarget.SELECT_ALL,
+                GoLearningTarget.SEARCH, GoLearningTarget.NICKNAME, GoLearningTarget.NAME_OK,
+            )
             val contrastInvariant = role.target in setOf(
-                GoLearningTarget.NICKNAME, GoLearningTarget.DETAIL_CLOSE,
-                GoLearningTarget.DETAIL_MENU, GoLearningTarget.APPRAISAL
+                GoLearningTarget.SEARCH, GoLearningTarget.NICKNAME, GoLearningTarget.NAME_OK,
+                GoLearningTarget.DETAIL_CLOSE, GoLearningTarget.DETAIL_MENU, GoLearningTarget.APPRAISAL
             )
             val control = GoCleanupKeyboard.Control.entries.firstOrNull { it.target == role.target }
             val templates = buttonTemplates.load(role)
             val rawMatch = if (control != null && allowed != null)
                 GoKeyboardVisual.find(control, gray, allowed.map(::scaled), templates)
-            else GoButtonMatcher.detect(gray, templates, blocked, region = toolbar, dense = dense)?.box
+            else GoButtonMatcher.detect(gray, templates, blocked, region = toolbar, dense = dense, minScore = .82f)?.box
                 ?: if (contrastInvariant) GoButtonMatcher.detect(gray, templates, blocked,
-                    contrastInvariant = true, region = toolbar, dense = dense)?.box else null
+                    contrastInvariant = true, region = toolbar, dense = dense, minScore = .82f)?.box else null
             val match = if (role.target == GoLearningTarget.APPRAISAL) rawMatch?.takeIf {
                 it.cx > gray.width * .7f && it.cy > gray.height * .60f && it.cy < gray.height * .92f
             } else rawMatch
@@ -2997,7 +3000,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     val ratio = gray.width.toFloat() / frame.bitmap.width
                     val region = GoButtonMatcher.Box((gray.width * .80f).toInt(), (gray.height * .07f).toInt(),
                         gray.width, (gray.height * .25f).toInt())
-                    GoButtonMatcher.detect(gray, buttonTemplates.load(GoLearningTarget.SEARCH_CLEAR), region = region, dense = true)?.box?.let {
+                    (GoButtonMatcher.detect(gray, buttonTemplates.load(GoLearningTarget.SEARCH_CLEAR), region = region, dense = true, minScore = .82f)
+                        ?: GoButtonMatcher.detect(gray, buttonTemplates.load(GoLearningTarget.SEARCH_CLEAR), contrastInvariant = true, region = region, dense = true, minScore = .82f))?.box?.let {
                         frame.toDisplay(Rect((it.left / ratio).roundToInt(), (it.top / ratio).roundToInt(),
                             (it.right / ratio).roundToInt(), (it.bottom / ratio).roundToInt()))
                     }
@@ -3026,14 +3030,18 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     val templates = buttonTemplates.load(GoLearningTarget.valueOf(target.name))
                     val image = GoButtonTemplateStore.gray(bitmap)
                     val ratio = image.width.toFloat() / bitmap.width
-                    GoButtonMatcher.detect(image, templates, emptyList(), contrastInvariant = target == Target.NICKNAME)?.box?.let { b ->
+                    val detected = GoButtonMatcher.detect(image, templates, emptyList(),
+                        contrastInvariant = target == Target.NICKNAME, dense = true, minScore = .82f)
+                        ?: GoButtonMatcher.detect(image, templates, emptyList(),
+                            contrastInvariant = true, dense = true, minScore = .82f)
+                    detected?.box?.let { b ->
                         Rect((b.left / ratio).toInt(), (b.top / ratio).toInt(),
                             (b.right / ratio).toInt(), (b.bottom / ratio).toInt())
                     }
                 } catch (_: Exception) { null }
                 main.post {
                     val metrics = resources.displayMetrics
-                    if (requestId != generation || !gameInForeground() || !frameCurrent(frame) || keyboardVisible() ||
+                    if (requestId != generation || !gameInForeground() || keyboardVisible() ||
                         SystemClock.elapsedRealtime() - capturedAt > 4_000L ||
                         (metrics.widthPixels > metrics.heightPixels) != (bitmap.width > bitmap.height)) {
                         bitmap.recycle(); result(null)
@@ -3318,10 +3326,19 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 val image = gray
                 val region = GoButtonMatcher.Box((image.width * left).roundToInt(), (image.height * top).roundToInt(),
                     (image.width * right).roundToInt(), (image.height * bottom).roundToInt())
+                val dense = target in setOf(
+                    GoLearningTarget.SELECT_ALL, GoLearningTarget.SEARCH_CLEAR,
+                    GoLearningTarget.NAME_OK, GoLearningTarget.SEARCH_OK,
+                )
                 val ordinary = GoButtonMatcher.detect(image, templates, region = region,
-                    dense = target == GoLearningTarget.SELECT_ALL || target == GoLearningTarget.SEARCH_CLEAR)
-                val found = ordinary ?: if (target == GoLearningTarget.DETAIL_CLOSE)
-                    GoButtonMatcher.detect(image, templates, contrastInvariant = true, region = region) else null
+                    dense = dense, minScore = .82f)
+                val found = ordinary ?: if (target in setOf(
+                        GoLearningTarget.DETAIL_CLOSE, GoLearningTarget.NAME_OK,
+                        GoLearningTarget.SEARCH_CLEAR, GoLearningTarget.SEARCH_OK, GoLearningTarget.TAG_MENU,
+                    )) {
+                    GoButtonMatcher.detect(image, templates, contrastInvariant = true, region = region,
+                        dense = dense, minScore = .82f)
+                } else null
                 val box = found?.box ?: return null
                 val scale = bitmap.width.toFloat() / image.width
                 return GoWorkflowPolicy.Box((box.left * scale).roundToInt(), (box.top * scale).roundToInt(),
@@ -3330,9 +3347,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             val nameOkImage = if (needsNameOk && nameOkNode == null && base.ok == null &&
                 lines.none { GoWorkflowPolicy.isNameOk(it.text) }) {
                 match(GoLearningTarget.NAME_OK, .18f, .24f, .82f,
-                    nameOkRegion.bottom.toFloat() / bitmap.height)?.takeIf { box ->
-                    GoWorkflowPolicy.exposed(box, lines.map { it.box })
-                }
+                    nameOkRegion.bottom.toFloat() / bitmap.height)
             } else null
             val learned: (GoLearningTarget) -> GoWorkflowPolicy.Box? = { target ->
                 when (target) {
