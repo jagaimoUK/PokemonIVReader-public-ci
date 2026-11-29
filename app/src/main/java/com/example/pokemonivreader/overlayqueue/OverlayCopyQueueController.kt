@@ -1081,15 +1081,17 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             setTextColor(Color.rgb(205, 227, 216))
             setOnClickListener {
                 val full = (it as? TextView)?.text?.toString()?.takeIf { s -> s.isNotBlank() } ?: return@setOnClickListener
-                showSystemDialog(AlertDialog.Builder(app)
+                val dialog = AlertDialog.Builder(app)
                     .setTitle("状態・エラー全文")
                     .setMessage(full)
                     .setPositiveButton("閉じる", null)
                     .setNeutralButton("コピー") { _, _ ->
-                        (app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
-                            ?.setPrimaryClip(ClipData.newPlainText("status", full))
+                        (app.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)
+                            ?.setPrimaryClip(android.content.ClipData.newPlainText("status", full))
                         toast("メッセージをコピーしました")
-                    }.create())
+                    }.create()
+                dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                dialog.show()
             }
         }.also { root.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2); bottomMargin = dp(2) }) }
         renderInputStatus(learningResult)
