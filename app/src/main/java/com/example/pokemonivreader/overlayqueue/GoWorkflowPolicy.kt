@@ -187,9 +187,9 @@ internal object GoWorkflowPolicy {
         return unique
     }
 
-    fun searchNeedsSubmit(scene: Scene): Boolean =
+    fun searchNeedsSubmit(scene: Scene, requireCount: Boolean = true): Boolean =
         scene.keyboard && !scene.detail && !scene.rename && !scene.tagList &&
-            (scene.searchSuggestions || !scene.list || scene.count == null || scene.count == 0 || scene.cards.isEmpty())
+            (scene.searchSuggestions || !scene.list || (requireCount && scene.count == null) || scene.count == 0 || scene.cards.isEmpty())
 
     /** A box list alone is insufficient evidence to remove tags from every result. */
     fun showsPrevSearch(scene: Scene, query: String): Boolean {
@@ -247,13 +247,20 @@ internal object GoWorkflowPolicy {
         }
     }
 
-    fun sameResults(a: Scene, b: Scene, compareLabels: Boolean = true): Boolean = a.list && b.list && a.keyboard == b.keyboard &&
-        a.count != null && a.count == b.count && a.width == b.width && a.height == b.height &&
-        a.cards.size == b.cards.size && a.cards.zip(b.cards).all { (x,y) ->
-            x.cp == y.cp && (!compareLabels || normalized(x.label) == normalized(y.label)) &&
-                kotlin.math.abs(x.anchor.cx-y.anchor.cx) <= maxOf(3,a.width/100) &&
-                kotlin.math.abs(x.anchor.cy-y.anchor.cy) <= maxOf(3,a.width/100)
+    fun sameResults(a: Scene, b: Scene, compareLabels: Boolean = true, allowUnknownCount: Boolean = false): Boolean {
+        val sameCount = if (allowUnknownCount && (a.count == null || b.count == null)) {
+            a.cards.isNotEmpty() && b.cards.isNotEmpty()
+        } else {
+            a.count != null && a.count == b.count
         }
+        return a.list && b.list && a.keyboard == b.keyboard &&
+            sameCount && a.width == b.width && a.height == b.height &&
+            a.cards.size == b.cards.size && a.cards.zip(b.cards).all { (x,y) ->
+                x.cp == y.cp && (!compareLabels || normalized(x.label) == normalized(y.label)) &&
+                    kotlin.math.abs(x.anchor.cx-y.anchor.cx) <= maxOf(3,a.width/100) &&
+                    kotlin.math.abs(x.anchor.cy-y.anchor.cy) <= maxOf(3,a.width/100)
+            }
+    }
 
     fun fastLabelEligible(search: String, scene: Scene): Boolean {
         val card=scene.cards.singleOrNull() ?: return false
@@ -631,7 +638,7 @@ internal class GoIndividualWorkflow(
                 }
                 // Do not dispatch an IME gesture and a result-card gesture in the same
                 // observation. Exposed, verified cards can still be opened above the IME.
-                if (GoWorkflowPolicy.searchNeedsSubmit(s)) port.submitSearch()
+                if (GoWorkflowPolicy.searchNeedsSubmit(s, requireCount = false)) port.submitSearch()
                 if (!s.list) {
                     previousResults = null
                     blocked(GoWorkflowPolicy.progress(s))
@@ -652,26 +659,32 @@ internal class GoIndividualWorkflow(
                     if (!retrySearch(s)) finish(false, "検索結果が0件です。検索式を確認してください")
                     return
                 }
-                if (s.count == null || s.cards.isEmpty()) {
+                if (s.cards.isEmpty()) {
                     previousResults = null
                     blocked(GoWorkflowPolicy.progress(s)); return
                 }
-                if (s.keyboard && (s.cards.size > s.count || (s.count == 1 && s.cards.singleOrNull()?.cp?.let { it != cp } == true))) {
+                val effectiveCount = s.count ?: if (s.cards.size == 1 && s.visualCount <= 1) 1 else maxOf(s.cards.size, s.visualCount)
+                if (s.count == null && s.cards.size == 1 && s.cards.single().cp == null) {
+                    previousResults = null
+                    if (s.keyboard) port.submitSearch()
+                    blocked("件数・CPを確認中 / " + GoWorkflowPolicy.progress(s)); return
+                }
+                if (s.keyboard && ((s.count != null && s.cards.size > s.count) || (effectiveCount == 1 && s.cards.singleOrNull()?.cp?.let { it != cp } == true))) {
                     previousResults = null
                     port.submitSearch()
                     blocked("キーボードが開いています。入力した検索式の結果を再確認中")
                     return
                 }
                 val previous = previousResults; previousResults = s
-                val learned = !verifyMutation && s.count==1 && s.cards.singleOrNull()?.cp==cp && (port.fastResult(s) ||
+                val learned = !verifyMutation && effectiveCount == 1 && s.cards.singleOrNull()?.cp == cp && (port.fastResult(s) ||
                     s.cards.singleOrNull()?.label?.let { GoWorkflowPolicy.normalized(it) in setOf(GoWorkflowPolicy.normalized(species.orEmpty()),GoWorkflowPolicy.normalized(item.nickname)) } == true)
-                if (!learned && (previous == null || !GoWorkflowPolicy.sameResults(previous, s, compareLabels = false))) {
+                if (!learned && (previous == null || !GoWorkflowPolicy.sameResults(previous, s, compareLabels = false, allowUnknownCount = true))) {
                     blocked("カード位置を再照合中 / " + GoWorkflowPolicy.progress(s)); return
                 }
-                if (choice != null && chosenScene?.let { GoWorkflowPolicy.sameResults(it, s) } != true) {
+                if (choice != null && chosenScene?.let { GoWorkflowPolicy.sameResults(it, s, allowUnknownCount = true) } != true) {
                     finish(false, "選択中に検索結果が変わりました。再試行してください"); return
                 }
-                if (s.count == 1 && s.cards.size == 1) {
+                if (effectiveCount == 1 && s.cards.size == 1) {
                     val card = s.cards.single()
                     if (card.cp != null && card.cp != cp) {
                         if (!retrySearch(s)) finish(false, "検索結果のCPが対象CP${cp}と一致しません")
@@ -680,10 +693,10 @@ internal class GoIndividualWorkflow(
                     multiCandidate = false
                     ivMatched = false
                     tapCard(card, s, 0)
-                } else if (s.count > 1 && s.cards.size <= s.count) {
+                } else if (effectiveCount > 1 && s.cards.size <= effectiveCount) {
                     val selected = choice; val beforeChoice = chosenScene
                     if (selected != null && beforeChoice != null) {
-                        if (!GoWorkflowPolicy.sameResults(beforeChoice, s)) {
+                        if (!GoWorkflowPolicy.sameResults(beforeChoice, s, allowUnknownCount = true)) {
                             finish(false, "選択中に検索結果が変わりました。再試行してください"); return
                         }
                         val card = s.cards.getOrNull(selected.index)
@@ -710,7 +723,7 @@ internal class GoIndividualWorkflow(
                         finish(false, "複数候補がありますが個体値(IV)情報がないため停止します")
                     } else {
                         stage = Stage.CHOICE; chosenScene = s; lastBlocker = "複数候補の選択待ち"; deadline = now() + 60_000L
-                        port.hint("${s.count}体います。対象の個体を画像から選んでください")
+                        port.hint("${effectiveCount}体います。対象の個体を画像から選んでください")
                         val choiceEpoch = observationEpoch
                         port.choose(s) { selectedChoice ->
                             if (closed || stage != Stage.CHOICE) return@choose
@@ -747,11 +760,11 @@ internal class GoIndividualWorkflow(
                 // An accepted gesture may be cancelled by Android or ignored during animation.
                 // Reacquire the same individual across IME/layout changes; retry only from fresh bounds.
                 if (opened && s.list && lastTapResults != null) {
-                    if (!GoWorkflowPolicy.sameResults(checkNotNull(lastTapResults), s, compareLabels = false)) {
+                    if (!GoWorkflowPolicy.sameResults(checkNotNull(lastTapResults), s, compareLabels = false, allowUnknownCount = true)) {
                         val index=reacquireTappedCard(s)
                         if(index==null){
                             repeats=0
-                            if(s.count!=null && s.count>1 && s.cards.size>1){
+                            if((s.count==null || s.count>1) && s.cards.size>1){
                                 // Identity is ambiguous: retain the job and ask for a fresh selection.
                                 stage=Stage.RESULTS;previousResults=null;chosenScene=null;choice=null
                                 lastTapResults=null
@@ -771,7 +784,8 @@ internal class GoIndividualWorkflow(
                 }
                 val searched = lastTapResults
                 val allowMissingCp = !verifyMutation && s.cp == null && !s.rename && port.skipUnreadableCp() &&
-                    searched?.count == 1 && searched.cards.size == 1
+                    (searched?.count == 1 || (searched?.count == null && (searched?.visualCount ?: 0) <= 1)) &&
+                    searched?.cards?.size == 1
                 if (!opened || !s.detail || (s.cp != cp && !allowMissingCp)) {
                     repeats = 0; blocked("詳細:${if (s.detail) "検出" else "未検出"} / CP:${if (s.cp == null) "未読取" else "読取済"}"); return
                 }
@@ -920,20 +934,22 @@ internal class GoIndividualWorkflow(
     private fun reacquireTappedCard(scene:GoWorkflowPolicy.Scene):Int? {
         val before=lastTapResults ?: return null
         val selected=before.cards.getOrNull(lastTapIndex) ?: return null
-        if(GoWorkflowPolicy.sameResults(before.copy(keyboard=scene.keyboard),scene,compareLabels=true))return lastTapIndex
+        if(GoWorkflowPolicy.sameResults(before.copy(keyboard=scene.keyboard),scene,compareLabels=true,allowUnknownCount=true))return lastTapIndex
         val label=GoWorkflowPolicy.normalized(selected.label)
-        if(scene.count==null || scene.count==0 || scene.cards.isEmpty())return null
-        if(before.count!=1){
-            if(label.isBlank() || before.count!=before.cards.size || before.cards.any{it.cp==null || it.label.isBlank()} ||
+        if(scene.count==0 || scene.cards.isEmpty())return null
+        val beforeCount = before.count ?: if (before.cards.size == 1 && before.visualCount <= 1) 1 else before.cards.size
+        val sceneCount = scene.count ?: if (scene.cards.size == 1 && scene.visualCount <= 1) 1 else scene.cards.size
+        if(beforeCount!=1){
+            if(label.isBlank() || beforeCount!=before.cards.size || before.cards.any{it.cp==null || it.label.isBlank()} ||
                 before.cards.count{it.cp==cp && GoWorkflowPolicy.normalized(it.label)==label}!=1)return null
         }
-        if(scene.count==1 && scene.cards.size==1){
+        if(sceneCount==1 && scene.cards.size==1){
             val current=scene.cards.single()
-            val cpCompatible = current.cp == cp || (port.skipUnreadableCp() && before.count == 1 && current.cp == null)
+            val cpCompatible = current.cp == cp || (port.skipUnreadableCp() && beforeCount == 1 && current.cp == null)
             if(cpCompatible && (label.isBlank() || current.label.isBlank() || GoWorkflowPolicy.normalized(current.label)==label))return 0
             return null
         }
-        if(label.isBlank() || scene.count!=scene.cards.size || scene.cards.any{it.cp==null || it.label.isBlank()})return null
+        if(label.isBlank() || sceneCount!=scene.cards.size || scene.cards.any{it.cp==null || it.label.isBlank()})return null
         return scene.cards.indices.filter { scene.cards[it].cp==cp && GoWorkflowPolicy.normalized(scene.cards[it].label)==label }.singleOrNull()
     }
     private fun reserveKeepTag(): Boolean {
