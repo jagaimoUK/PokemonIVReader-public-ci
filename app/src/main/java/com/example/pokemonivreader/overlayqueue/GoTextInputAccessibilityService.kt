@@ -241,6 +241,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     private data class SearchSubmission(
         val query: String, val generation: Int, val at: Long,
         var submittedAt: Long? = null, var hideRequested: Boolean = false,
+        var visualHideAttempts: Int = 0, var visualHideAt: Long = 0L,
     )
     private var searchSubmission: SearchSubmission? = null
     private var pendingFinish: ((Boolean, String) -> Unit)? = null
@@ -276,6 +277,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     private data class PrevObservation(
         val searchSignature: List<Int>? = null,
         val bottomConfirm: GoWorkflowPolicy.Box? = null,
+        val emptyResults: Boolean = false,
         val capturedAt: Long = 0L,
     )
     private var prevObservation: PrevObservation? = null
@@ -1064,7 +1066,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             override fun backFromDetail(scene: GoWorkflowPolicy.Scene): Boolean =
                 cleanupActionsAllowed() && gameInForeground() && !keyboardVisible() && scene.detail && !scene.rename && !scene.tagList &&
                     performGlobalAction(GLOBAL_ACTION_BACK)
-            override fun hint(message: String) = OverlayCopyQueueController.showWorkflowHint(message, null)
+            override fun hint(message: String) {
+                stopControl.update(message)
+                OverlayCopyQueueController.showWorkflowHint(message, null)
+            }
             override fun stopped(stage: String, reason: String, learningTarget: GoLearningTarget?) {
                 stopStage = "SEND_$stage"
                 recoveryTarget = learningTarget ?: if (stage in setOf("RESULTS", "FAVORITES", "VERIFY_TAG") &&
@@ -1449,8 +1454,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 observeScene { scene ->
                     lastScene = scene
                     val expected = readback?.second
-                    if (scene != null && !scene.keyboard && expected != null &&
-                        (GoWorkflowPolicy.showsPrevSearch(scene, query) || exactNode(expected)) &&
+                    if (scene != null && expected != null &&
+                        (GoWorkflowPolicy.showsPrevSearch(scene, query) || exactNode(expected) ||
+                            (scene.keyboard && verifiedSearchConnection(expected) != null)) &&
                         prevObservation?.searchSignature != null) {
                         searchSignature = prevObservation?.searchSignature
                     }
@@ -1557,7 +1563,11 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 gameInForeground() && !keyboardVisible() && !scene.tagList && !scene.detail &&
                     (scene.selectAll != null || scene.bulkTag != null) && performGlobalAction(GLOBAL_ACTION_BACK)
             override fun fallbackFirstCard(scene: GoWorkflowPolicy.Scene) = learnedFirstCardBox(scene)
-            override fun hint(message: String) = OverlayCopyQueueController.showWorkflowHint(message, null)
+            override fun emptyConfirmed(scene: GoWorkflowPolicy.Scene) = prevObservation?.emptyResults == true
+            override fun hint(message: String) {
+                stopControl.update(message)
+                OverlayCopyQueueController.showWorkflowHint(message, null)
+            }
             override fun stopped(stage: String, reason: String, learningTarget: GoLearningTarget?) {
                 stopStage = stage
                 traceEvent("PREV_STOP",
@@ -1727,11 +1737,20 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     val inKeyboard = imeBounds.any { it.contains(bounds) }
                     val inActionRegion = regions.any { it.contains(bounds.centerX(), bounds.centerY()) }
                     if (!labeled || bounds.isEmpty || (search && !(inKeyboard && inActionRegion)) ||
-                        (!search && !inKeyboard && !inActionRegion)) null else node to bounds
+                        (!search && !inKeyboard && !inActionRegion)) null
+                    else Triple(window.type, node, bounds)
                 }
-            }.distinctBy { it.second }
+            }.distinctBy { it.third }
         }.getOrNull() ?: return Outcome.UNAVAILABLE
-        val (node, bounds) = candidates.singleOrNull() ?: return Outcome.NOT_FOUND
+        val selected = if (search) {
+            candidates.singleOrNull()
+        } else {
+            val sys = candidates.filter { it.first == AccessibilityWindowInfo.TYPE_SYSTEM }
+            val ime = candidates.filter { it.first == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            sys.singleOrNull() ?: ime.singleOrNull()
+                ?: sys.maxByOrNull { it.third.bottom } ?: ime.maxByOrNull { it.third.bottom }
+        } ?: return Outcome.NOT_FOUND
+        val (_, node, bounds) = selected
         if (!gameInForeground()) return Outcome.CHANGED
         when (cleanupImeVisibility()) {
             false -> return Outcome.CLOSED
@@ -1833,13 +1852,13 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     private fun pressKeyboardControl(search: Boolean, hideOnly: Boolean = false, searchOnly: Boolean = false): Boolean {
         if (!gameInForeground() || !keyboardVisible()) return false
         val imeBounds = keyboardBounds()
-        val action = try {
+        val actions = try {
             windows.filter { window -> window.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
                 (hideOnly && window.type == AccessibilityWindowInfo.TYPE_SYSTEM) }.flatMap { window ->
                 val bounds = Rect(); window.getBoundsInScreen(bounds)
-                window.root?.let(::walk).orEmpty().filter { node ->
+                window.root?.let(::walk).orEmpty().mapNotNull { node ->
                     val rect = Rect(); node.getBoundsInScreen(rect)
-                    node.isVisibleToUser && node.isEnabled && !node.isEditable && !rect.isEmpty && bounds.contains(rect) &&
+                    val matched = node.isVisibleToUser && node.isEnabled && !node.isEditable && !rect.isEmpty && bounds.contains(rect) &&
                         if (hideOnly) {
                             imeBounds.any { rect.top >= it.top } && nodeLabels(node).any {
                                 GoWorkflowPolicy.normalized(it) in setOf("hide keyboard", "キーボードを閉じる", "キーボードを非表示")
@@ -1847,11 +1866,20 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         } else rect.centerX() > bounds.centerX() && nodeLabels(node).any {
                             if (searchOnly) GoInputLabels.isSearch(it) else GoInputLabels.isImeSubmit(it, search)
                         }
+                    if (matched) Triple(window.type, node, rect) else null
                 }
-            }.distinctBy { node -> Rect().also { node.getBoundsInScreen(it) }.toString() }.singleOrNull()
-        } catch (_: Exception) { null }
-        if (action == null || !gameInForeground() || !keyboardVisible()) return false
-        val bounds = Rect(); action.getBoundsInScreen(bounds)
+            }.distinctBy { it.third.toString() }
+        } catch (_: Exception) { emptyList() }
+        val selected = if (hideOnly) {
+            val sys = actions.filter { it.first == AccessibilityWindowInfo.TYPE_SYSTEM }
+            val ime = actions.filter { it.first == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            sys.singleOrNull() ?: ime.singleOrNull()
+                ?: sys.maxByOrNull { it.third.bottom } ?: ime.maxByOrNull { it.third.bottom }
+        } else {
+            actions.singleOrNull()
+        } ?: return false
+        val (_, action, bounds) = selected
+        if (!gameInForeground() || !keyboardVisible()) return false
         return clickAncestor(action) || (keyboardBounds().any { it.contains(bounds) } && dispatchDetectedTap(bounds))
     }
 
@@ -1865,6 +1893,25 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         if (submittedAt != null) {
             if (!proof.hideRequested && now - submittedAt >= 480L) {
                 proof.hideRequested = pressKeyboardControl(search = true, hideOnly = true)
+                if (!proof.hideRequested && Build.VERSION.SDK_INT >= 30 &&
+                    proof.visualHideAttempts < 2 && now - proof.visualHideAt >= 900L) {
+                    val method = if (proof.visualHideAttempts == 0 &&
+                        buttonTemplates.load(GoLearningTarget.IME_DISMISS).isNotEmpty())
+                        GoCleanupKeyboard.Method.LEARNED else GoCleanupKeyboard.Method.VISUAL
+                    proof.visualHideAttempts++
+                    proof.visualHideAt = now
+                    val reqGen = generation
+                    requestCleanupKeyboardVisual(
+                        GoCleanupKeyboard.Control.DISMISS,
+                        method,
+                        inScope = { generation == reqGen && gameInForeground() },
+                        current = { verifiedSearchConnection(proof.query) != null },
+                    ) { outcome ->
+                        if (generation == reqGen && outcome == Outcome.REQUESTED) {
+                            proof.hideRequested = true
+                        }
+                    }
+                }
             }
             return
         }
@@ -2086,8 +2133,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             override fun failedResult(scene: GoWorkflowPolicy.Scene) =
                 cardTaps.failed(scene).also { traceEvent("DETAIL_NOT_VERIFIED") }
             override fun learnCard(choice: GoWorkflowPolicy.Choice) = cardTaps.learn(choice)
-            override fun hint(message: String, confirm: (() -> Unit)?) =
+            override fun hint(message: String, confirm: (() -> Unit)?) {
+                stopControl.update(message)
                 OverlayCopyQueueController.showWorkflowHint(message, confirm)
+            }
         }
         val run = GoIndividualWorkflow(main, item, target, port) { ok, message ->
             metrics.record("workflow_${target.name}", SystemClock.elapsedRealtime()-startedAt, ok)
@@ -3337,7 +3386,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             val scopedList = if (cleanup && clear != null && signature != null) tagged.copy(list = true) else tagged
             val card = if (cleanup && signature != null)
                 GoCleanupScreen.firstCard(scopedList, bars, clear?.bottom ?: 0) else null
-            val empty = if (cleanup && !keyboard && signature != null && card == null && bars.isEmpty())
+            val empty = if ((cleanup || needsPrevSearchProof) && !keyboard && signature != null && card == null && bars.isEmpty())
                 GoCleanupScreen.explicitEmpty(scopedList) || GoCleanupScreen.emptyGrid(smallWidth, smallHeight,
                     smallPixels, ((clear?.bottom ?: 0) * smallRatio).roundToInt()) else false
             val bottomConfirmBox = when {
@@ -3434,6 +3483,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     prevObservation = if (needsPrevSearchProof) PrevObservation(
                         searchSignature = signature,
                         bottomConfirm = bottomConfirmBox?.let(::map),
+                        emptyResults = empty,
                         capturedAt = frame.capturedAt,
                     ) else null
                     if (needsNameOk) {
