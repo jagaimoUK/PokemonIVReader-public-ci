@@ -397,6 +397,6 @@ class GoSendWorkflowTest {
             org.robolectric.RuntimeEnvironment.getApplication())
         assertTrue(GoSendWorkflow.diagnoseRejection("194&!#prev&!#subprev&!#curr&!shadow", catalog).contains("地方フォーム"))
         assertTrue(GoSendWorkflow.diagnoseRejection("Mew&!prev&!curr&!shadow&favorite", catalog).contains("未対応の条件"))
-        assertTrue(GoSendWorkflow.diagnoseRejection("+Mew&!prev&!curr&!shadow", catalog).contains("種名"))
+        assertTrue(GoSendWorkflow.diagnoseRejection("UnknownMon&!prev&!curr&!shadow", catalog).contains("種名"))
     }
 }
