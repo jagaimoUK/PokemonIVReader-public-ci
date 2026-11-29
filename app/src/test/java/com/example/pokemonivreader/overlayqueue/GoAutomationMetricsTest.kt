@@ -98,4 +98,20 @@ class GoAutomationMetricsTest {
    assertEquals("detail for $message", expected.second, GoAutomationMetrics.failureDetail(message))
   }
  }
+
+ @Test fun stopLogItemsReturnsNewestFirstWithRelativeTimes() {
+  val c = RuntimeEnvironment.getApplication()
+  val metrics = GoAutomationMetrics(c)
+  metrics.clear()
+  metrics.recordStop("SEARCH", "PREPARE", "reason_timeout", null, detail = "search_verify_failed")
+  metrics.recordStop("NICKNAME", "SAVE", "reason_input", null, detail = "text_readback_failed")
+  val items = metrics.stopLogItems()
+  assertEquals(2, items.size)
+  assertTrue(items[0].header.contains("NICKNAME"))
+  assertTrue(items[1].header.contains("SEARCH"))
+  assertEquals("たった今", GoAutomationMetrics.formatRelativeTime(1000L, 1000L))
+  assertEquals("5分前", GoAutomationMetrics.formatRelativeTime(10_000L, 10_000L + 5 * 60_000L))
+  assertEquals("2時間前", GoAutomationMetrics.formatRelativeTime(10_000L, 10_000L + 2 * 3_600_000L))
+  assertEquals("3日前", GoAutomationMetrics.formatRelativeTime(10_000L, 10_000L + 3 * 86_400_000L))
+ }
 }

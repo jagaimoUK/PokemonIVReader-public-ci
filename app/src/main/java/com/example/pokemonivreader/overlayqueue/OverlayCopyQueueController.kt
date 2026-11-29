@@ -1275,10 +1275,16 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
 
     private fun openAutomationLog() {
         val metrics = GoAutomationMetrics(app)
-        com.example.pokemonivreader.DiagnosticLogDialog.show(app, "自動入力の停止ログ", metrics.exportReport()) {
+        val items = metrics.stopLogItems()
+        val exportAction = {
             stopInput()
             app.startActivity(android.content.Intent(app, GoAutomationLogActivity::class.java)
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        if (items.isEmpty()) {
+            com.example.pokemonivreader.DiagnosticLogDialog.show(app, "自動入力の停止ログ", metrics.exportReport(), exportAction)
+        } else {
+            com.example.pokemonivreader.DiagnosticLogDialog.showEntries(app, "自動入力の停止ログ", items, metrics.exportReport(), exportAction)
         }
     }
 
