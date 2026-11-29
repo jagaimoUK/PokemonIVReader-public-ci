@@ -348,5 +348,38 @@ class GoPrevResetWorkflowTest {
   )
   assertEquals(java.util.Locale.ENGLISH, GoWorkflowPolicy.detectGoLocale(englishDetailWithCustomJapaneseTag))
  }
+
+ @Test fun completesZeroResultPrevResetUsingPortEmptyConfirmedWhenOcrCountIsMissing() {
+  val handler = android.os.Handler(android.os.Looper.getMainLooper())
+  val hints = mutableListOf<String>()
+  var outcome: Pair<Boolean, String>? = null
+  val scene = GoWorkflowPolicy.Scene(
+   list = true,
+   keyboard = false,
+   count = null,
+   width = 1080,
+   height = 2400,
+   lines = listOf(GoWorkflowPolicy.Line("363&#prev&!shadow", GoWorkflowPolicy.Box(80, 340, 820, 410))),
+  )
+  val port = object : GoPrevResetWorkflow.Port {
+   override fun foreground() = true
+   override fun requestForeground() {}
+   override fun enter(query: String, result: (Boolean, String) -> Unit) = result(true, "")
+   override fun observe(result: (GoWorkflowPolicy.Scene?) -> Unit) = result(scene)
+   override fun tap(box: GoWorkflowPolicy.Box) = true
+   override fun hold(box: GoWorkflowPolicy.Box) = true
+   override fun searchStillActive(scene: GoWorkflowPolicy.Scene, query: String) = true
+   override fun emptyConfirmed(scene: GoWorkflowPolicy.Scene) = true
+   override fun hint(message: String) { hints += message }
+  }
+  val workflow = GoPrevResetWorkflow(handler, "363&#prev&!shadow", port) { ok, msg ->
+   outcome = ok to msg
+  }
+  workflow.start()
+  org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+  assertNotNull(outcome)
+  assertTrue(outcome!!.first)
+  assertTrue(outcome!!.second.contains("0件"))
+ }
 }
 
