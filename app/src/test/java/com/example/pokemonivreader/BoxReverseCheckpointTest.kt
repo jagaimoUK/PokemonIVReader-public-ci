@@ -37,7 +37,7 @@ class BoxReverseCheckpointTest {
         assertEquals(2, loaded.remaining)
         assertEquals(2, loaded.currentOrdinal)
         assertNull(loaded.nextCp)
-        assertEquals("2/3体目（一覧でCP未認識・一覧の開始位置から1行目・中央）", loaded.nextTargetLabel())
+        assertEquals("2/3体目（一覧でCP未認識・上から1行目・中央）", loaded.nextTargetLabel())
     }
 
     @Test fun skippedMovesToPreviousIndividualAndClearsAtHead() {
@@ -76,4 +76,10 @@ class BoxReverseCheckpointTest {
         assertTrue(hint.contains("直前保存: 1体目 (CP400)"))
         assertTrue(hint.contains("その先の目印（一覧CP） 3体目・CP1500"))
     }
+    @Test fun missingCpUsesTheNearerEndAndTheRowImmediatelyAbove() {
+        val cps = listOf(300, 301, 302, 400, 401, 402, 500, null, 502)
+        assertEquals("下から1行目・中央（上の行 CP400／CP401／CP402 の下）",
+            BoxReverseCheckpoint.missingCpPosition(cps, 7))
+    }
+
 }

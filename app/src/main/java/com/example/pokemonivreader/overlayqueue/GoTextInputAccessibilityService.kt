@@ -294,7 +294,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         fun readOpenIndividualCp(result: (Int?) -> Unit)
         fun swipeLeft(result: (Boolean) -> Unit)
         fun swipeRight(result: (Boolean) -> Unit)
-        fun scrollBoxDown(result: (Boolean) -> Unit)
+        fun scrollBox(up: Boolean, careful: Boolean, result: (Boolean) -> Unit)
         fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit)
         fun close()
     }
@@ -447,19 +447,17 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 }
                 gesture(path, 400L, result)
             }
-            override fun scrollBoxDown(result: (Boolean) -> Unit) {
-                if (!foreground()) { result(false); return }
-                val bounds = Rect()
-                val window = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
-                    (it.isFocused || it.isActive) && it.root?.packageName?.toString() == GO_PACKAGE }
-                window?.getBoundsInScreen(bounds)
-                if (bounds.isEmpty || bounds.width() >= bounds.height()) { result(false); return }
-                val x = bounds.left + bounds.width() * .50f
+            override fun scrollBox(up: Boolean, careful: Boolean, result: (Boolean) -> Unit) {
+                val bounds = readerGameBounds()
+                if (!foreground() || bounds == null) { result(false); return }
+                val x = bounds.exactCenterX()
+                val upper = bounds.top + bounds.height() * if (careful) .50f else .42f
+                val lower = bounds.top + bounds.height() * .66f
                 val path = Path().apply {
-                    moveTo(x, bounds.top + bounds.height() * .66f)
-                    lineTo(x, bounds.top + bounds.height() * .42f)
+                    moveTo(x, if (up) upper else lower)
+                    lineTo(x, if (up) lower else upper)
                 }
-                gesture(path, 620L, result)
+                gesture(path, if (careful) 900L else 620L, result)
             }
             override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
                 if (!foreground()) { result(false); return }

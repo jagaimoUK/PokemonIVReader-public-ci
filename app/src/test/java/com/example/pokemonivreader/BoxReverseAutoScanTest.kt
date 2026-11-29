@@ -78,7 +78,7 @@ class BoxReverseAutoScanTest {
         assertEquals(1, scrolls)
 
         // Keep signature unchanged -> confirmation scroll + bottom detection + tap
-        advance(3500)
+        advance(5200)
         assertEquals(2, scrolls)
         assertNotNull(tapped)
         assertEquals(750f to 200f, tapped)
@@ -141,7 +141,7 @@ class BoxReverseAutoScanTest {
         }
         scan.start()
         advance(100)
-        advance(3500) // confirmation scroll + bottom detection + tap
+        advance(5200) // confirmation scroll + bottom detection + tap
         advance(10_000) // 4 openAppraisal steps + capture + swipe + capture
         assertTrue("Expected >= 4 openAppraisal calls, got $opens", opens >= 4)
         assertEquals(listOf(400, 500), capturedCps)
@@ -317,7 +317,7 @@ class BoxReverseAutoScanTest {
         scan.start()
         advance(12_000)
 
-        assertEquals(2, pageReads)
+        assertTrue(pageReads >= 3)
         assertEquals(listOf(200, 300, 400, 500), capturedCps)
         assertTrue(doneResult?.second == true)
     }
@@ -423,7 +423,7 @@ class BoxReverseAutoScanTest {
         assertTrue(doneResult?.second == true)
     }
 
-    @Test fun entersReverseImmediatelyWhenRescannedPageAddsNoNewRows() {
+    @Test fun doesNotTreatDuplicateOcrAsProofOfTheBottom() {
         val main = Handler(Looper.getMainLooper())
         var sig = signature(0x11111111)
         var appraisal = false
@@ -444,7 +444,7 @@ class BoxReverseAutoScanTest {
             }
             override fun scrollBoxDown(result: (Boolean) -> Unit) {
                 scrolls++
-                sig = signature(0x11111111 + scrolls * 0x11111111)
+                if (scrolls == 1) sig = signature(0x22222222)
                 result(true)
             }
             override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
@@ -468,10 +468,10 @@ class BoxReverseAutoScanTest {
             doneResult = msg to completed
         }
         scan.start()
-        advance(10_000)
+        advance(15_000)
 
-        assertEquals(2, pageReads)
-        assertEquals(1, scrolls)
+        assertEquals(3, pageReads)
+        assertEquals(3, scrolls)
         assertEquals(listOf(300, 400, 500), capturedCps)
         assertTrue(doneResult?.second == true)
     }
@@ -617,22 +617,34 @@ class BoxReverseAutoScanTest {
         assertEquals(false, doneResult?.second)
         assertTrue(doneResult?.first?.contains("#pendingタグも付けられませんでした") == true)
     }
-    @Test fun pausesBeforeOpeningLastCardWhenTheBoxListHasAnUnreadCp() {
+    @Test fun rereadsAnUnreadCpWhileScrollingBackBeforeOpeningLastCard() {
         val main = Handler(Looper.getMainLooper())
         var tapped = false
-        var review: ((Boolean) -> Unit)? = null
+        var review: ((BoxReverseAutoScan.BoxCpDecision) -> Unit)? = null
+        var view = 1
+        var reopened = false
+        var refreshed = false
         val port = object : BoxReverseAutoScan.Port {
             override fun foreground() = true
-            override fun frame() = ReaderAutoScan.Frame(signature(0x44444444), SystemClock.elapsedRealtime(), false)
+            override fun frame() = ReaderAutoScan.Frame(signature(if (view == 1) 0x44444444 else 0x66666666), SystemClock.elapsedRealtime(), false)
             override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                if (reopened && view == 0) refreshed = true
                 result(BoxReverseAutoScan.BoxPageResult(
-                    listOf(BoxGridCpReader.BoxRow(listOf(500, null, 300), 100)), 400f to 300f))
+                    listOf(BoxGridCpReader.BoxRow(listOf(500, if (refreshed) 400 else null, 300), 100)), 400f to 300f))
             }
-            override fun reviewMissingBoxCps(positions: List<String>, result: (Boolean) -> Unit) {
-                assertEquals(listOf("2体目（一覧の開始位置から1行目・中央）"), positions)
+            override fun reviewMissingBoxCps(positions: List<String>, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
+                assertEquals(listOf("上から1行目・中央"), positions)
                 review = result
             }
             override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+            override fun scrollBox(up: Boolean, careful: Boolean, result: (Boolean) -> Unit) {
+                assertTrue(careful)
+                if (up) {
+                    reopened = true
+                    view = 0
+                } else view = 1
+                result(true)
+            }
             override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
                 tapped = true
                 result(true)
@@ -644,10 +656,12 @@ class BoxReverseAutoScanTest {
         }
         val scan = BoxReverseAutoScan(main, port) { _, _ -> }
         scan.start()
-        advance(5_000)
+        advance(8_000)
         assertNotNull(review)
         assertFalse(tapped)
-        review?.invoke(true)
+        review?.invoke(BoxReverseAutoScan.BoxCpDecision.RETRY_LIST)
+        advance(12_000)
+        assertTrue(refreshed)
         assertTrue(tapped)
         scan.cancel()
     }

@@ -185,10 +185,10 @@ internal object BoxGridCpReader {
         private val snapshots = mutableListOf<PageSnapshot>()
 
         private fun conflicts(a: BoxRow, b: BoxRow): Boolean =
-            (0..2).any { c -> a.cps[c] != null && b.cps[c] != null && a.cps[c] != b.cps[c] }
+            (0..2).any { c -> a.cps.getOrNull(c) != null && b.cps.getOrNull(c) != null && a.cps.getOrNull(c) != b.cps.getOrNull(c) }
 
         private fun matchedCount(a: BoxRow, b: BoxRow): Int =
-            (0..2).count { c -> a.cps[c] != null && a.cps[c] == b.cps[c] }
+            (0..2).count { c -> a.cps.getOrNull(c) != null && a.cps.getOrNull(c) == b.cps.getOrNull(c) }
 
         private fun nonNullCount(row: BoxRow): Int = row.cps.count { it != null }
 
@@ -204,7 +204,7 @@ internal object BoxGridCpReader {
         }
 
         private fun mergeRows(existing: BoxRow, incoming: BoxRow): BoxRow {
-            val merged = (0..2).map { c -> existing.cps[c] ?: incoming.cps[c] }
+            val merged = (0..2).map { c -> existing.cps.getOrNull(c) ?: incoming.cps.getOrNull(c) }
             return existing.copy(cps = merged)
         }
 
@@ -271,6 +271,32 @@ internal object BoxGridCpReader {
             }
             snapshots.add(PageSnapshot(pageIdx, pageRows.map { it.cps }, overlap, skippedHead, toAdd.size, note))
             return toAdd.size
+        }
+
+        /** A repeat pass only fills an unambiguous alignment with independent CP matches. */
+        fun repairPage(page: List<BoxRow>, atBottom: Boolean = false): Boolean {
+            if (page.isEmpty() || allRows.isEmpty()) return false
+            val start = allRows.indices.filter { offset ->
+                val overlap = minOf(page.size, allRows.size - offset)
+                if (!atBottom && overlap != page.size) return@filter false
+                if (atBottom && offset + page.size < allRows.size) return@filter false
+                val pairs = (0 until overlap).map { i -> allRows[offset + i] to page[i] }
+                val minimumMatches = if (allRows.size == 1 && page.size == 1) 1 else 2
+                pairs.none { (old, new) -> conflicts(old, new) } &&
+                    pairs.sumOf { (old, new) -> matchedCount(old, new) } >= minimumMatches
+            }.singleOrNull() ?: return false
+            if (atBottom && start + page.size == allRows.size &&
+                page.last().cps.indexOfLast { it != null } < allRows.last().cps.indexOfLast { it != null }) {
+                return false
+            }
+            val overlap = minOf(page.size, allRows.size - start)
+            for (i in 0 until overlap) {
+                allRows[start + i] = mergeRows(allRows[start + i], page[i])
+            }
+            allRows.addAll(page.drop(overlap))
+            snapshots.add(PageSnapshot(snapshots.size + 1, page.map { it.cps }, overlap, 0,
+                page.size - overlap, "再読取"))
+            return true
         }
 
         fun lastPageRows(): List<BoxRow> = lastPage

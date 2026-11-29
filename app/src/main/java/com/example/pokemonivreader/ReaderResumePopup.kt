@@ -131,7 +131,7 @@ internal class ReaderResumePopup(private val context: Context) {
         attachBottom(container)
     }
 
-    fun showBoxCpGaps(positions: List<String>, onDecision: (Boolean) -> Unit): Boolean {
+    fun showBoxCpGaps(positions: List<String>, onDecision: (BoxReverseAutoScan.BoxCpDecision) -> Unit): Boolean {
         if (!Settings.canDrawOverlays(context)) return false
         dismiss()
         val container = LinearLayout(context).apply {
@@ -146,7 +146,7 @@ internal class ReaderResumePopup(private val context: Context) {
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
         val explanation = TextView(context).apply {
-            text = "下から数えた評価順です。続けると、各個体の評価画面でCPを再読取します。"
+            text = "通知が消えてから一覧を再読取できます。評価へ進むと、未認識のCPを各個体の評価画面で読み取ります。"
             textSize = 12f
             setTextColor(Color.rgb(214, 232, 222))
         }
@@ -157,13 +157,20 @@ internal class ReaderResumePopup(private val context: Context) {
                 setTextColor(Color.WHITE)
             })
         }
-        val actions = LinearLayout(context).apply { gravity = Gravity.END }
-        listOf(false to "停止", true to "評価読取を続ける").forEach { (proceed, label) ->
+        val actions = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+        }
+        listOf(
+            BoxReverseAutoScan.BoxCpDecision.RETRY_LIST to "一覧を再読取",
+            BoxReverseAutoScan.BoxCpDecision.CONTINUE to "評価へ進む",
+            BoxReverseAutoScan.BoxCpDecision.STOP to "停止",
+        ).forEach { (decision, label) ->
             actions.addView(android.widget.Button(context).apply {
                 text = label
                 setOnClickListener {
                     dismiss()
-                    onDecision(proceed)
+                    onDecision(decision)
                 }
             })
         }

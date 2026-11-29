@@ -1208,7 +1208,9 @@ class ScreenCaptureService : Service() {
                 main.postDelayed({
                     if (boxPageRequest !== request) return@postDelayed
                     val fallback = synchronized(boxBitmapLock) {
-                        lastBoxScreenBitmap?.takeIf { !it.isRecycled }?.let { bmp ->
+                        lastBoxScreenBitmap?.takeIf {
+                            !it.isRecycled && SystemClock.elapsedRealtime() - lastBoxScreenCapturedAt in 0..700
+                        }?.let { bmp ->
                             Bitmap.createBitmap(bmp)
                         }
                     } ?: return@postDelayed
@@ -1219,7 +1221,9 @@ class ScreenCaptureService : Service() {
                     if (!fallback.isRecycled) fallback.recycle()
                 }, 250L)
             }
-            override fun scrollBoxDown(result: (Boolean) -> Unit) = control.scrollBoxDown(result)
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = control.scrollBox(false, false, result)
+            override fun scrollBox(up: Boolean, careful: Boolean, result: (Boolean) -> Unit) =
+                control.scrollBox(up, careful, result)
             override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) = control.tapPoint(x, y, result)
             override fun openAppraisal(result: (Boolean) -> Unit) = control.openAppraisal(result)
             override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
@@ -1230,13 +1234,13 @@ class ScreenCaptureService : Service() {
                 requestOverlayCapture(AutoCapture(recordId, cpOverride, frame, result))
             }
             override fun readOpenIndividualCp(result: (Int?) -> Unit) = control.readOpenIndividualCp(result)
-            override fun reviewMissingBoxCps(positions: List<String>, result: (Boolean) -> Unit) {
+            override fun reviewMissingBoxCps(positions: List<String>, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
                 val popup = resumePopup ?: ReaderResumePopup(this@ScreenCaptureService).also { resumePopup = it }
                 if (!popup.showBoxCpGaps(positions, result)) {
                     Toast.makeText(this@ScreenCaptureService,
                         "ボックス一覧でCP未認識 ${positions.size}体。評価画面で再読取します。",
                         Toast.LENGTH_LONG).show()
-                    result(true)
+                    result(BoxReverseAutoScan.BoxCpDecision.CONTINUE)
                 }
             }
             override fun holdCurrent(
