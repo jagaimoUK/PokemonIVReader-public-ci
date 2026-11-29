@@ -181,26 +181,27 @@ class GoIndividualWorkflowTest {
   wf.cancel()
 
   val wrongCpList = strictPort(scopedList(query=item.search, count=1).copy(
-   cards = listOf(GoWorkflowPolicy.Card(999, card, "Wooper"))
+   cards = listOf(GoWorkflowPolicy.Card(999, card, "Stunky"))
   ))
   val wrongCpResult = mutableListOf<Boolean>()
-  run(wrongCpList, search, wrongCpResult); tick(3)
-  wrongCpList.scene = wrongCpList.scene
-  tick(4)
+  val wrongCpRun = run(wrongCpList, search, wrongCpResult); tick(3)
   assertTrue(wrongCpList.taps.isEmpty())
+  wrongCpRun.cancel()
 
-  val multiWithIvs = strictPort(scopedList(count=2).copy(
-   cards = listOf(GoWorkflowPolicy.Card(131, card, "Wooper"), GoWorkflowPolicy.Card(131, GoWorkflowPolicy.Box(200, 100, 300, 200), "Wooper"))
-  ))
+  val targetCp = requireNotNull(GoWorkflowPolicy.expectedCp(item.search))
+  val secondCard = GoWorkflowPolicy.Box(200, 100, 300, 200)
+  val twoCards = listOf(
+   GoWorkflowPolicy.Card(targetCp, card, "Stunky"),
+   GoWorkflowPolicy.Card(targetCp, secondCard, "Stunky"),
+  )
+  val multiWithIvs = strictPort(scopedList(count=2).copy(cards = twoCards))
   val ivRun = run(multiWithIvs, search); tick(3)
   assertEquals(listOf(card), multiWithIvs.taps)
   multiWithIvs.scene = detail().copy(observedIvs = "1/1/1")
   tick(2)
-  multiWithIvs.scene = scopedList(count=2).copy(
-   cards = listOf(GoWorkflowPolicy.Card(131, card, "Wooper"), GoWorkflowPolicy.Card(131, GoWorkflowPolicy.Box(200, 100, 300, 200), "Wooper"))
-  )
+  multiWithIvs.scene = scopedList(count=2).copy(cards = twoCards)
   tick(3)
-  assertEquals(2, multiWithIvs.taps.size)
+  assertEquals(listOf(card, secondCard), multiWithIvs.taps)
   ivRun.cancel()
  }
 
