@@ -1890,8 +1890,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         if (now - proof.at < 220L) return
         val connection = verifiedSearchConnection(proof.query) ?: return
         val submittedAt = proof.submittedAt
-        if (submittedAt != null) {
-            if (!proof.hideRequested && now - submittedAt >= 480L) {
+        if (submittedAt != null || now - proof.at >= 480L) {
+            val readyToHide = submittedAt == null || now - submittedAt >= 480L
+            if (!proof.hideRequested && readyToHide) {
                 proof.hideRequested = pressKeyboardControl(search = true, hideOnly = true)
                 if (!proof.hideRequested && Build.VERSION.SDK_INT >= 30 &&
                     proof.visualHideAttempts < 2 && now - proof.visualHideAt >= 900L) {
@@ -1905,7 +1906,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         GoCleanupKeyboard.Control.DISMISS,
                         method,
                         inScope = { generation == reqGen && gameInForeground() },
-                        current = { verifiedSearchConnection(proof.query) != null },
+                        current = { gameInForeground() && keyboardVisible() },
                     ) { outcome ->
                         if (generation == reqGen && outcome == Outcome.REQUESTED) {
                             proof.hideRequested = true
@@ -1913,7 +1914,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     }
                 }
             }
-            return
+            if (submittedAt != null) return
         }
         val editor = verifiedEditorInfo ?: return
         val nativeSearch = (editor.imeOptions and EditorInfo.IME_MASK_ACTION) == EditorInfo.IME_ACTION_SEARCH
@@ -3291,7 +3292,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         visionWorker.execute {
             val gray by lazy { GoButtonTemplateStore.gray(bitmap) }
             fun match(target: GoLearningTarget, left: Float, top: Float, right: Float, bottom: Float): GoWorkflowPolicy.Box? {
-                if (keyboard && target !in setOf(GoLearningTarget.NAME_OK, GoLearningTarget.SEARCH_CLEAR)) return null
+                if (keyboard && target !in setOf(GoLearningTarget.NAME_OK, GoLearningTarget.SEARCH_CLEAR, GoLearningTarget.SEARCH_OK)) return null
                 if (bottom <= top) return null
                 val templates = buttonTemplates.load(target)
                 if (templates.isEmpty()) return null
@@ -3390,8 +3391,12 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 GoCleanupScreen.explicitEmpty(scopedList) || GoCleanupScreen.emptyGrid(smallWidth, smallHeight,
                     smallPixels, ((clear?.bottom ?: 0) * smallRatio).roundToInt()) else false
             val bottomConfirmBox = when {
-                cleanup && !keyboard && signature != null -> GoBottomSearchConfirm.find(lines, bitmap.width, bitmap.height)
-                needsPrevSearchProof && !keyboard -> GoBottomSearchConfirm.find(lines, bitmap.width, bitmap.height)
+                cleanup && !keyboard && signature != null ->
+                    GoBottomSearchConfirm.find(lines, bitmap.width, bitmap.height)
+                        ?: match(GoLearningTarget.SEARCH_OK, .15f, .40f, 1f, .99f)
+                needsPrevSearchProof && !keyboard ->
+                    GoBottomSearchConfirm.find(lines, bitmap.width, bitmap.height)
+                        ?: match(GoLearningTarget.SEARCH_OK, .15f, .40f, 1f, .99f)
                 else -> null
             }
             val sendEvidence = if (cleanup) GoSendWorkflow.Observation(
