@@ -2343,6 +2343,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         }
         inputEvent("BEGIN", "ime=$keyboardAtStart")
         var waitingForGame = false
+        var editorOpenedLogged = false
         fun awaitGame(): Boolean {
             if (gameInForeground()) {
                 if (waitingForGame) inputEvent("GO_RETURNED")
@@ -2443,6 +2444,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 inputMethod?.takeIf { it.currentInputStarted }
                     ?.currentInputEditorInfo?.packageName == GO_PACKAGE
             } catch (_: Exception) { false } else false
+            if (!editorOpenedLogged && (gameEditor && keyboardShown || focusedEditorMatches)) {
+                editorOpenedLogged = true
+                inputEvent("EDITOR_VISIBLE")
+            }
 
             if (!gameForeground) {
                 if (!waitingForGame) inputEvent("WAITING_FOR_GO")
@@ -2608,8 +2613,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     Target.NICKNAME -> nodes.firstOrNull(::isRenameTrigger)
                 }
                 if (trigger != null) {
-                    clicked = clickAncestor(trigger)
-                    inputEvent("ACCESSIBILITY_TRIGGER", "clicked=$clicked")
+                    clicked = triggerRetry.tryNode(SystemClock.elapsedRealtime()) {
+                        clickAncestor(trigger).also { inputEvent("ACCESSIBILITY_TRIGGER", "accepted=$it") }
+                    }
                 }
             }
 
@@ -2620,14 +2626,22 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 screenshotPending = true
                 detectVisualTrigger(target, requestId) { bounds ->
                     screenshotPending = false
-                    triggerRetry.complete(SystemClock.elapsedRealtime())
-                    if (requestId == generation) inputEvent("VISUAL_TRIGGER", "found=${bounds != null}")
-                    if (requestId == generation && bounds != null &&
-                        gameInForeground() &&
+                    if (requestId != generation) return@detectVisualTrigger
+                    inputEvent("VISUAL_TRIGGER", "found=${bounds != null}")
+                    if (bounds != null && gameInForeground() && !keyboardVisible() &&
                         inputClock.now() - startedAt < INPUT_WAIT_MS) {
-                        if (!keyboardVisible()) clicked = tapDetectedLabel(bounds)
-                        inputPump?.wake()
+                        clicked = tapDetectedLabel(bounds, finished = { completed ->
+                            if (requestId == generation) {
+                                if (!completed) clicked = false
+                                triggerRetry.complete(SystemClock.elapsedRealtime())
+                                inputEvent("VISUAL_TRIGGER_TAP", "android_completed=$completed")
+                                inputPump?.wake()
+                            }
+                        })
+                        if (clicked) return@detectVisualTrigger
                     }
+                    triggerRetry.complete(SystemClock.elapsedRealtime())
+                    inputPump?.wake()
                 }
             }
 
@@ -3063,20 +3077,24 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     val templates = buttonTemplates.load(GoLearningTarget.valueOf(target.name))
                     val image = GoButtonTemplateStore.gray(bitmap)
                     val ratio = image.width.toFloat() / bitmap.width
-                    val detected = GoButtonMatcher.detect(image, templates, emptyList(),
+                    val region = if (target == Target.SEARCH)
+                        GoButtonMatcher.Box(0, 0, image.width, (image.height * .32f).toInt()) else null
+                    val detected = region?.let {
+                        GoButtonMatcher.detect(image, templates, region = it, minScore = .88f)
+                    } ?: GoButtonMatcher.detect(image, templates,
                         contrastInvariant = target == Target.NICKNAME, dense = true, minScore = .82f)
-                        ?: GoButtonMatcher.detect(image, templates, emptyList(),
-                            contrastInvariant = true, dense = true, minScore = .82f)
+                        ?: if (target == Target.SEARCH)
+                            GoButtonMatcher.detect(image, templates, contrastInvariant = true, dense = true, minScore = .82f)
+                        else null
                     detected?.box?.let { b ->
                         Rect((b.left / ratio).toInt(), (b.top / ratio).toInt(),
                             (b.right / ratio).toInt(), (b.bottom / ratio).toInt())
                     }
                 } catch (_: Exception) { null }
                 main.post {
-                    val metrics = resources.displayMetrics
                     if (requestId != generation || !gameInForeground() || keyboardVisible() ||
                         SystemClock.elapsedRealtime() - capturedAt > 4_000L ||
-                        (metrics.widthPixels > metrics.heightPixels) != (bitmap.width > bitmap.height)) {
+                        !frameCurrent(frame)) {
                         bitmap.recycle(); result(null)
                     } else if (match != null) {
                         val displayMatch = frame.toDisplay(match)
