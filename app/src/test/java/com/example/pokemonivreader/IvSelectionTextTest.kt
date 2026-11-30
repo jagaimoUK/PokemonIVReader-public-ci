@@ -13,7 +13,7 @@ class IvSelectionTextTest {
             val fields = line.split('\t')
             val targets = fields[1].split('|')
             val ivs = fields[4].split('|')
-            val expected = "個体値厳選\n\n# ${fields[2]}\n${ivs.joinToString("\n")}"
+            val expected = "# ${fields[2]}\n${ivs.joinToString("\n")}"
             assertEquals(fields[0], expected, IvSelectionText.prompt(listOf(IvSelectionText.Group(targets, ivs))))
             // Re-exporting the canonical form must not duplicate the shadow prefix.
             assertEquals(fields[0], fields[2], targets.joinToString(" ") {
@@ -22,13 +22,25 @@ class IvSelectionTextTest {
         }
     }
 
+    @Test fun confirmedSourceWithoutLocalRankingIsStillExported() {
+        val clefable = AutoIvRecords.Row(
+            source = "ピクシー", sourceId = "clefable", cp = 1234, a = 0, d = 14, h = 15,
+            targets = emptyList(), uncertain = emptyList(), diagnostic = "", nameOcr = "",
+            shadow = ShadowRecognizer.State.NORMAL, ready = true
+        )
+        val unconfirmed = clefable.copy(shadow = ShadowRecognizer.State.UNKNOWN)
+        assertEquals("# ピクシー\n0,14,15 CP1234 | clefable",
+            AutoIvRecords.prompt(listOf(clefable, unconfirmed)))
+        assertEquals("", AutoIvRecords.prompt(listOf(clefable.copy(ready = false))))
+    }
+
     @Test fun emptyGroupsDoNotProduceCommands() {
         assertEquals("", IvSelectionText.prompt(emptyList()))
         assertEquals("", IvSelectionText.prompt(listOf(IvSelectionText.Group(emptyList(), listOf("1,2,3")))))
     }
 
     @Test fun independentGroupsKeepTheirOwnIvs() {
-        assertEquals("個体値厳選\n\n# キバニア\n1,2,3\n\n# シャドウサメハダー\n4,5,6",
+        assertEquals("# キバニア\n1,2,3\n\n# シャドウサメハダー\n4,5,6",
             IvSelectionText.prompt(listOf(
                 IvSelectionText.Group(listOf("キバニア"), listOf("1,2,3")),
                 IvSelectionText.Group(listOf("サメハダー (シャドウ)"), listOf("4,5,6")))))

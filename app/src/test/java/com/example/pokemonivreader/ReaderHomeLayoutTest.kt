@@ -38,7 +38,7 @@ class ReaderHomeLayoutTest {
                 .put("ivReliable", true).put("shadowState", "NORMAL"), insert = true)
         }
         compose.setContent { MaterialTheme { IvReaderScreen(1, refreshOnOpen = false) } }
-        compose.onNodeWithText("自動登録データをコピー（進化先別）").assertIsDisplayed()
+        compose.onNodeWithText("自動登録データをコピー").assertIsDisplayed()
         compose.onNodeWithText("厳選アプリへ送る").assertIsDisplayed()
         compose.onNodeWithText("読み取りを開始").assertIsDisplayed()
         assertThumbPosition()
@@ -50,7 +50,7 @@ class ReaderHomeLayoutTest {
     @Test @Config(qualifiers = "w320dp-h640dp")
     fun emptyHistoryStillStartsAtCopyAndOffersCalibration() {
         compose.setContent { MaterialTheme { IvReaderScreen(0, refreshOnOpen = false) } }
-        compose.onNodeWithText("自動登録データをコピー（進化先別）").assertIsDisplayed()
+        compose.onNodeWithText("自動登録データをコピー").assertIsDisplayed()
         assertThumbPosition()
         compose.onNodeWithTag("reader-home").performScrollToIndex(3)
         compose.onNodeWithText("読み取り範囲").assertDoesNotExist()

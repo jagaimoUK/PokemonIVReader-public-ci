@@ -17,7 +17,7 @@ internal object ReaderWebTransfer {
     private val busy = AtomicBoolean(false)
 
     fun uri(text: String): Uri {
-        require(text.startsWith("個体値厳選") && Regex("(?m)^#\\s+\\S").containsMatchIn(text))
+        require(Regex("(?m)^#\\s+\\S").containsMatchIn(text))
         val bytes = text.toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_BYTES) { "件数が多いため直接送れません。コピー内容を貼り付けてください。" }
         val payload = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
@@ -69,7 +69,7 @@ internal object ReaderWebTransfer {
                 try {
                     val text = snapshot.getOrThrow()
                     if (text.isBlank()) {
-                        Toast.makeText(app, "送れる自動登録データがありません。CP・区分・進化先を確認してください。", Toast.LENGTH_LONG).show()
+                        Toast.makeText(app, "送れる自動登録データがありません。CP・区分・元のポケモンを確認してください。", Toast.LENGTH_LONG).show()
                     } else {
                         app.startActivity(Intent(Intent.ACTION_VIEW, uri(text))
                             .addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

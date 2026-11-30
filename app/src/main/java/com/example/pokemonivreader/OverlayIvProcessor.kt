@@ -29,7 +29,7 @@ internal object OverlayIvProcessor {
 
     /**
      * Store one result even if OCR fails. Such entries remain unconfirmed and
-     * have empty targets, so AutoIvRecords.prompt() cannot silently export them.
+     * cannot be exported by AutoIvRecords.prompt().
      */
     fun process(context: Context, frame: Image,
                 shadowFrames: List<ShadowRecognizer.Evidence> = emptyList(),

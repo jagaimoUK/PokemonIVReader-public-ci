@@ -536,11 +536,11 @@ internal fun IvReaderScreen(ivRevision: Int, refreshOnOpen: Boolean = true) {
                     ClipboardCopy.write(context, "個体値厳選", text)
                 },
                 modifier = Modifier.fillMaxWidth(),
-                enabled = autoRecords.any { it.targets.isNotEmpty() }
-            ) { Text("自動登録データをコピー（進化先別）") }
+                enabled = autoRecords.any(AutoIvRecords::canExport)
+            ) { Text("自動登録データをコピー") }
             Button(onClick = { ReaderWebTransfer.send(context) }, modifier = Modifier.fillMaxWidth(),
-                enabled = autoRecords.any { it.targets.isNotEmpty() }) { Text("厳選アプリへ送る") }
-                    Text("送る：厳選アプリで取り込み・比較へ。コピー：手動貼り付け用。",
+                enabled = autoRecords.any(AutoIvRecords::canExport)) { Text("厳選アプリへ送る") }
+                    Text("厳選アプリで進化先を確認して計算します。コピーは手動貼り付け用です。",
                         style = MaterialTheme.typography.bodySmall)
                 }
             Button(
@@ -961,12 +961,10 @@ private fun IvNumberField(
     )
 }
 
-private fun buildPrompt(name: String, ivs: List<Iv>): String = buildString {
-    appendLine("個体値厳選")
-    appendLine()
-    appendLine(IvSelectionText.targetName(name))
-    ivs.forEach { iv -> appendLine("${iv.attack},${iv.defense},${iv.hp}") }
-}.trimEnd()
+private fun buildPrompt(name: String, ivs: List<Iv>): String =
+    IvSelectionText.prompt(listOf(IvSelectionText.Group(listOf(name), ivs.map {
+        "${it.attack},${it.defense},${it.hp}"
+    })))
 
 private fun saveIvs(context: Context, ivs: List<Iv>) {
     val json = JSONArray()

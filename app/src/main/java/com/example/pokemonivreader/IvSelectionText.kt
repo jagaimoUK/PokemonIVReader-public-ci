@@ -35,9 +35,8 @@ internal object IvSelectionText {
     fun prompt(groups: List<Group>): String = buildString {
         val populated = groups.filter { it.targets.isNotEmpty() && it.ivs.isNotEmpty() }
         if (populated.isEmpty()) return@buildString
-        appendLine("個体値厳選")
-        populated.forEach { group ->
-            appendLine()
+        populated.forEachIndexed { index, group ->
+            if (index > 0) appendLine()
             appendLine("# ${group.targets.joinToString(" ") { targetName(it) }}")
             group.ivs.forEach { appendLine(it) }
         }

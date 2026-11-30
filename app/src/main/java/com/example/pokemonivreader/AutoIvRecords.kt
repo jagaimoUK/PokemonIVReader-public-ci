@@ -489,22 +489,20 @@ internal object AutoIvRecords {
         } catch (_: Exception) { -1 }
     }
 
+    fun canExport(row: Row): Boolean = row.ready && row.cp in 1..10000 &&
+        row.source.isNotBlank() && row.shadow != ShadowRecognizer.State.UNKNOWN
+
     fun prompt(rows: List<Row>): String {
-        val eligible = rows.filter { it.ready && it.shadow != ShadowRecognizer.State.UNKNOWN }.map { row ->
-            row.copy(targets = row.targets.filter { name ->
-                val shadowName = name.contains("シャドウ")
-                shadowName == (row.shadow == ShadowRecognizer.State.SHADOW) && RankingEligibility.allowsLoaded(name)
-            })
-        }.filter { it.targets.isNotEmpty() }
-        return IvSelectionText.prompt(eligible.groupBy { it.targets }.map { (key, values) ->
-            IvSelectionText.Group(key, values.map {
-                // Catalog IDs are PvPoke species IDs and avoid ambiguous form names.
-                val source = if (it.sourceId.isNotBlank()) {
-                    it.sourceId + if (it.shadow == ShadowRecognizer.State.SHADOW) "_shadow" else ""
-                } else if (it.shadow == ShadowRecognizer.State.SHADOW)
-                    "シャドウ" + IvSelectionText.targetName(it.source).removePrefix("シャドウ")
-                    else it.source
-                IvSelectionText.individual(it.iv, it.cp, source)
+        val confirmed = rows.filter(::canExport).groupBy { row ->
+            // Preserve the observed form. The Web GameMaster decides which forms to evaluate.
+            ShadowRecognizer.targetName(row.source, row.shadow)
+        }
+        return IvSelectionText.prompt(confirmed.map { (name, values) ->
+            IvSelectionText.Group(listOf(name), values.map { row ->
+                val source = if (row.sourceId.isNotBlank()) {
+                    row.sourceId + if (row.shadow == ShadowRecognizer.State.SHADOW) "_shadow" else ""
+                } else name
+                IvSelectionText.individual(row.iv, row.cp, source)
             })
         })
     }
