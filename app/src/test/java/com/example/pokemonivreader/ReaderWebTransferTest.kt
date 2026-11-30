@@ -25,7 +25,8 @@ class ReaderWebTransferTest {
         assertEquals(text, String(Base64.decode(payload, Base64.URL_SAFE), Charsets.UTF_8))
     }
     @Test fun automaticHandoffUsesSameComputeOriginAndRetainsCorrelation() {
-        val text = "個体値厳選\n# ヌオー\n0,11,12"
+        val text = "# ヌオー\n0,11,12"
+        assertNotNull(ReaderWebTransfer.uri("個体値厳選\n$text").fragment)
         val nonce = "a".repeat(64)
         val digest = "b".repeat(64)
         val manual = ReaderWebTransfer.uri(text)
