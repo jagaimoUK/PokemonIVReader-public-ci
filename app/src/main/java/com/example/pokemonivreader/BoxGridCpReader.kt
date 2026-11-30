@@ -149,11 +149,14 @@ internal object BoxGridCpReader {
 
     fun lastCardTapPoint(lastPageRows: List<BoxRow>, gridBounds: Rect): Pair<Float, Float>? {
         val lastRow = lastPageRows.lastOrNull() ?: return null
-        val lastCol = lastRow.cps.indexOfLast { it != null }
-        if (lastCol < 0 || gridBounds.width() <= 0 || gridBounds.height() <= 0) return null
-        val tapX = gridBounds.left + gridBounds.width() * ((lastCol + 0.5f) / 3f)
+        return cardTapPoint(lastRow, lastRow.cps.indexOfLast { it != null }, gridBounds)
+    }
+
+    fun cardTapPoint(row: BoxRow, column: Int, gridBounds: Rect): Pair<Float, Float>? {
+        if (row.cps.getOrNull(column) == null || gridBounds.width() <= 0 || gridBounds.height() <= 20) return null
+        val tapX = gridBounds.left + gridBounds.width() * ((column + 0.5f) / 3f)
         val cardOffset = (gridBounds.height() * 0.07f).coerceAtLeast(24f)
-        val tapY = (gridBounds.top + lastRow.centerY + cardOffset)
+        val tapY = (gridBounds.top + row.centerY + cardOffset)
             .coerceIn(gridBounds.top + 10f, gridBounds.bottom - 10f)
         return tapX to tapY
     }
@@ -183,6 +186,12 @@ internal object BoxGridCpReader {
         private val allRows = mutableListOf<BoxRow>()
         private var lastPage: List<BoxRow> = emptyList()
         private val snapshots = mutableListOf<PageSnapshot>()
+
+        fun restore(cps: List<Int?>) {
+            allRows.clear()
+            allRows.addAll(cps.chunked(3).map { BoxRow(it, 0) })
+            lastPage = emptyList()
+        }
 
         private fun conflicts(a: BoxRow, b: BoxRow): Boolean =
             (0..2).any { c -> a.cps.getOrNull(c) != null && b.cps.getOrNull(c) != null && a.cps.getOrNull(c) != b.cps.getOrNull(c) }
@@ -274,20 +283,23 @@ internal object BoxGridCpReader {
         }
 
         /** A repeat pass only fills an unambiguous alignment with independent CP matches. */
-        fun repairPage(page: List<BoxRow>, atBottom: Boolean = false): Boolean {
-            if (page.isEmpty() || allRows.isEmpty()) return false
+        fun repairPage(page: List<BoxRow>, atBottom: Boolean = false, extendBottom: Boolean = atBottom): Boolean =
+            repairPageOffset(page, atBottom, extendBottom) != null
+
+        fun repairPageOffset(page: List<BoxRow>, atBottom: Boolean = false, extendBottom: Boolean = atBottom): Int? {
+            if (page.isEmpty() || allRows.isEmpty()) return null
             val start = allRows.indices.filter { offset ->
                 val overlap = minOf(page.size, allRows.size - offset)
-                if (!atBottom && overlap != page.size) return@filter false
+                if (!extendBottom && overlap != page.size) return@filter false
                 if (atBottom && offset + page.size < allRows.size) return@filter false
                 val pairs = (0 until overlap).map { i -> allRows[offset + i] to page[i] }
                 val minimumMatches = if (allRows.size == 1 && page.size == 1) 1 else 2
                 pairs.none { (old, new) -> conflicts(old, new) } &&
                     pairs.sumOf { (old, new) -> matchedCount(old, new) } >= minimumMatches
-            }.singleOrNull() ?: return false
+            }.singleOrNull() ?: return null
             if (atBottom && start + page.size == allRows.size &&
                 page.last().cps.indexOfLast { it != null } < allRows.last().cps.indexOfLast { it != null }) {
-                return false
+                return null
             }
             val overlap = minOf(page.size, allRows.size - start)
             for (i in 0 until overlap) {
@@ -296,7 +308,7 @@ internal object BoxGridCpReader {
             allRows.addAll(page.drop(overlap))
             snapshots.add(PageSnapshot(snapshots.size + 1, page.map { it.cps }, overlap, 0,
                 page.size - overlap, "再読取"))
-            return true
+            return start
         }
 
         fun lastPageRows(): List<BoxRow> = lastPage

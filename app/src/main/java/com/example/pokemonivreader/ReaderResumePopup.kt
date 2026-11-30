@@ -35,6 +35,7 @@ internal class ReaderResumePopup(private val context: Context) {
         cpReport: String? = null,
         onResume: (BoxReverseCheckpoint.State) -> Unit,
         onSkip: (() -> BoxReverseCheckpoint.State?)? = null,
+        onCollectCps: ((BoxReverseCheckpoint.State) -> Unit)? = null,
     ) {
         if (!Settings.canDrawOverlays(context)) return
         dismiss()
@@ -53,8 +54,10 @@ internal class ReaderResumePopup(private val context: Context) {
             currentState = s
             titleView.text = "ボックス読取 停止（${s.progressSummary()}）"
             val hint = s.nextResumeHint()?.let { "\n$it" } ?: ""
-            guideView.text = "次は下から ${s.nextTargetLabel()}$hint\nGOでその個体の詳細か評価画面を開いて再開してください。\n$stopReasonText"
-            skipBtn.visibility = if (onSkip != null && s.cpIndex > 0) View.VISIBLE else View.GONE
+            guideView.text = if (s.collectingCps) {
+                "Pokémon GOで同じボックス一覧を開き、CP収集を再開してください。\n$stopReasonText"
+            } else "次は下から ${s.nextTargetLabel()}$hint\nGOでその個体の詳細か評価画面を開いて再開してください。\n$stopReasonText"
+            skipBtn.visibility = if (onSkip != null && s.cpIndex > 0 && !s.collectingCps) View.VISIBLE else View.GONE
         }
 
         val container = LinearLayout(context).apply {
@@ -70,7 +73,7 @@ internal class ReaderResumePopup(private val context: Context) {
             gravity = Gravity.CENTER_VERTICAL
         }
         val resumeBtn = TextView(context).apply {
-            text = "この個体から再開"
+            text = if (state.collectingCps) "CP収集を再開" else "この個体から再開"
             textSize = 13f
             gravity = Gravity.CENTER
             minHeight = dp(40)
@@ -111,6 +114,16 @@ internal class ReaderResumePopup(private val context: Context) {
         actions.addView(closeBtn, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
         container.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
+        if (onCollectCps != null && !state.collectingCps) {
+            container.addView(android.widget.Button(context).apply {
+                text = "ボックスCP収集に戻る"
+                setOnClickListener {
+                    dismiss()
+                    onCollectCps(currentState)
+                }
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
+
         if (!stopLog.isNullOrBlank() || !cpReport.isNullOrBlank()) {
             val diagActions = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -131,53 +144,72 @@ internal class ReaderResumePopup(private val context: Context) {
         attachBottom(container)
     }
 
-    fun showBoxCpGaps(positions: List<String>, onDecision: (BoxReverseAutoScan.BoxCpDecision) -> Unit): Boolean {
+    fun showBoxCpReview(
+        review: BoxReverseAutoScan.BoxCpReview,
+        onDecision: (BoxReverseAutoScan.BoxCpDecision) -> Unit,
+    ): Boolean {
         if (!Settings.canDrawOverlays(context)) return false
         dismiss()
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = rounded(Color.argb(245, 34, 49, 42), 16)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = rounded(Color.argb(240, 34, 49, 42), 16)
         }
-        val title = TextView(context).apply {
-            text = "ボックス一覧でCP未認識 ${positions.size}体"
-            textSize = 14f
-            setTextColor(Color.WHITE)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-        }
-        val explanation = TextView(context).apply {
-            text = "通知が消えてから一覧を再読取できます。評価へ進むと、未認識のCPを各個体の評価画面で読み取ります。"
+        fun label(value: String) = TextView(context).apply {
+            text = value
             textSize = 12f
-            setTextColor(Color.rgb(214, 232, 222))
+            setTextColor(Color.WHITE)
         }
-        val list = android.widget.ScrollView(context).apply {
-            addView(TextView(context).apply {
-                text = positions.joinToString("\n")
-                textSize = 12f
-                setTextColor(Color.WHITE)
-            })
-        }
-        val actions = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
-        }
-        listOf(
-            BoxReverseAutoScan.BoxCpDecision.RETRY_LIST to "一覧を再読取",
-            BoxReverseAutoScan.BoxCpDecision.CONTINUE to "評価へ進む",
-            BoxReverseAutoScan.BoxCpDecision.STOP to "停止",
-        ).forEach { (decision, label) ->
-            actions.addView(android.widget.Button(context).apply {
-                text = label
+        fun action(title: String, decision: BoxReverseAutoScan.BoxCpDecision, keepVisible: Boolean = false) =
+            android.widget.Button(context).apply {
+                text = title
                 setOnClickListener {
-                    dismiss()
+                    isEnabled = false
+                    if (!keepVisible) dismiss()
                     onDecision(decision)
                 }
+            }
+
+        review.message?.let { container.addView(label(it)) }
+        if (review.positions.isEmpty()) {
+            container.addView(label(review.nextIndividual ?: "ボックスCP収集完了"))
+            container.addView(action("個体値読み取りへ", BoxReverseAutoScan.BoxCpDecision.CONTINUE, keepVisible = true))
+        } else {
+            container.addView(label("ボックス一覧でCP未認識 ${review.positions.size}件"))
+            val targets = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+            val list = android.widget.ScrollView(context).apply { addView(targets) }
+            val selected = label(review.positions.first())
+            val capture = action("この画面を収集", BoxReverseAutoScan.BoxCpDecision.COLLECT, keepVisible = true)
+            val compact = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+                addView(selected)
+                addView(capture)
+            }
+            compact.addView(android.widget.Button(context).apply {
+                text = "未認識一覧へ"
+                setOnClickListener {
+                    if (capture.isEnabled) {
+                        compact.visibility = View.GONE
+                        list.visibility = View.VISIBLE
+                    }
+                }
             })
+            for (position in review.positions) {
+                targets.addView(label(position).apply {
+                    minHeight = dp(40)
+                    gravity = Gravity.CENTER_VERTICAL
+                    setOnClickListener {
+                        selected.text = position
+                        compact.visibility = View.VISIBLE
+                        list.visibility = View.GONE
+                    }
+                })
+            }
+            container.addView(list, LinearLayout.LayoutParams(-1, dp((review.positions.size.coerceIn(1, 3) * 44))))
+            container.addView(compact)
         }
-        container.addView(title)
-        container.addView(explanation)
-        container.addView(list, LinearLayout.LayoutParams(-1, dp((positions.size * 20).coerceIn(24, 120))))
-        container.addView(actions)
+        container.addView(action("停止", BoxReverseAutoScan.BoxCpDecision.STOP))
         attachBottom(container)
         return isShowing
     }
