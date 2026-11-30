@@ -12,6 +12,7 @@ internal object GoPrecisionRegions {
         val candidates=header + if(s.list) s.cards.filter{it.cp==null || (s.count==1 && expectedCp!=null && it.cp!=expectedCp) || it.label.isBlank()}.take(2).map {
             GoWorkflowPolicy.Box(it.box.left.coerceAtLeast(0),it.box.top.coerceAtLeast(0),it.box.right.coerceAtMost(w),minOf(it.box.bottom,visibleHeight))
         } else when(stage) {
+            GoIndividualWorkflow.Stage.PREPARE -> if (s.rename) renameRegions(s, visibleHeight) else emptyList()
             GoIndividualWorkflow.Stage.DETAIL -> if(s.detail && (s.cp==null || (expectedCp!=null && s.cp!=expectedCp)))listOf(box(.15f,.04f,.85f,.22f)) else emptyList()
             GoIndividualWorkflow.Stage.NAME_CONFIRM, GoIndividualWorkflow.Stage.SAVE, GoIndividualWorkflow.Stage.TAG_RETURN ->
                 if(s.rename) renameRegions(s, visibleHeight) else if(s.detail)listOf(box(.08f,.29f,.92f,.55f))else emptyList()

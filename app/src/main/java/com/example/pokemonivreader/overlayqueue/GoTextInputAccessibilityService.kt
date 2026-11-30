@@ -268,6 +268,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     private var recognizerUsed = false
     private var automationEntry: GoAutomationEntry? = null
     private var workflow: GoIndividualWorkflow? = null
+    private data class InterruptedNameEdit(val item: OverlayQueueStore.Item, val windowId: Int)
+    private var interruptedNameEdit: InterruptedNameEdit? = null
     private var bulkWorkflow: GoPrevResetWorkflow? = null
     private var sendWorkflow: GoSendWorkflow? = null
     private var sendCleanupMode = false
@@ -2106,13 +2108,19 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         }
         var offerNameOkRecovery = false
         var nameKeyboardBlocked = false
+        fun rememberNameEdit() {
+            if (!finishAfterName) interruptedNameEdit = gameRoot()?.let { InterruptedNameEdit(item, it.windowId) }
+        }
         val port = object : GoIndividualWorkflow.Port {
             override fun stopped(stage: GoIndividualWorkflow.Stage, reason: String, scene: GoWorkflowPolicy.Scene?) {
-                offerNameOkRecovery = stage in setOf(GoIndividualWorkflow.Stage.NAME_CONFIRM, GoIndividualWorkflow.Stage.SAVE) &&
-                    (reason.startsWith("確認できず停止") || reason.startsWith("名前変更のOKタップが繰り返し") ||
-                        (reason == USER_STOP && scene?.rename == true))
-                nameKeyboardBlocked = offerNameOkRecovery && scene?.keyboard == true &&
-                    (scene.ok == null || nicknameKeyboard.needsRecovery)
+                val inNameSave = stage in setOf(GoIndividualWorkflow.Stage.NAME_CONFIRM, GoIndividualWorkflow.Stage.SAVE)
+                if (inNameSave && !finishAfterName && scene?.rename == true &&
+                    (scene.cp == null || scene.cp == GoWorkflowPolicy.expectedCp(item.search)) &&
+                    (scene.lines.any { it.text == item.nickname } || hasVerifiedNameEditor())) {
+                    rememberNameEdit()
+                }
+                offerNameOkRecovery = inNameSave && !reason.startsWith(USER_STOP) && scene?.rename == true && scene.ok == null
+                nameKeyboardBlocked = offerNameOkRecovery && scene?.keyboard == true
                 metrics.recordStop(target.name, stage.name, GoAutomationMetrics.failureEvent(reason),
                     scene, trace, GoAutomationMetrics.failureDetail(reason))
             }
@@ -2148,13 +2156,41 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 gameInForeground() && !keyboardVisible() && performGlobalAction(GLOBAL_ACTION_BACK)
             override fun dismissNameKeyboard() = dismissNicknameKeyboard()
             override fun verifiedNameEditor() = hasVerifiedNameEditor()
+            override fun canRecoverNameEdit(): Boolean {
+                val edit = interruptedNameEdit ?: return false
+                return edit.item.id == item.id && edit.item.search == item.search && edit.item.nickname == item.nickname &&
+                    gameInForeground() && gameRoot()?.windowId == edit.windowId
+            }
+            override fun hideInterruptedNameKeyboard(): Boolean =
+                canRecoverNameEdit() && pressKeyboardControl(search = false, hideOnly = true)
+            override fun recoverNameEdit(cancel: GoWorkflowPolicy.Box?): Boolean {
+                if (!canRecoverNameEdit()) return false
+                val sent = if (cancel != null) tap(cancel)
+                    else !keyboardVisible() && performGlobalAction(GLOBAL_ACTION_BACK)
+                traceEvent("NAME_EDIT_RECOVERY", "method=${if (cancel != null) "cancel_button" else "back"} accepted=$sent")
+                return sent
+            }
+            override fun nameEditClosed() { interruptedNameEdit = null }
+            override fun nameSaved() {
+                interruptedNameEdit = null
+                traceEvent("NAME_SAVED", "detail_confirmed=true")
+            }
             override fun tapNameOk(box: GoWorkflowPolicy.Box, allowNode: Boolean,
                                    completed: (Boolean) -> Unit): GoIndividualWorkflow.NameOkAction {
+                rememberNameEdit()
                 val bounds = Rect(box.left, box.top, box.right, box.bottom)
                 if (allowNode && clickNameOkNode(bounds)) return GoIndividualWorkflow.NameOkAction.NODE
-                val sent = tapDetectedLabel(bounds, allowKeyboard = true, finished = completed)
-                traceEvent("NAME_OK_TOUCH", "retry=${!allowNode} queued=$sent")
-                return if (sent) GoIndividualWorkflow.NameOkAction.TOUCH else GoIndividualWorkflow.NameOkAction.REJECTED
+                val phase = tracePhase()
+                val retry = workflow?.stage == GoIndividualWorkflow.Stage.SAVE
+                val sent = tapDetectedLabel(bounds, allowKeyboard = true, finished = { delivered ->
+                    trace.add(SystemClock.elapsedRealtime(), phase, "NAME_OK_GESTURE", "android_completed=$delivered")
+                    completed(delivered)
+                })
+                traceEvent("NAME_OK_TOUCH", "retry=$retry queued=$sent")
+                if (sent) return GoIndividualWorkflow.NameOkAction.TOUCH
+                if (!allowNode && !retry && !finishAfterName && !keyboardVisible() && clickNameOkNode(bounds))
+                    return GoIndividualWorkflow.NameOkAction.NODE
+                return GoIndividualWorkflow.NameOkAction.REJECTED
             }
             override fun tap(box: GoWorkflowPolicy.Box) =
                 tapDetectedLabel(Rect(box.left, box.top, box.right, box.bottom), true)
@@ -2242,12 +2278,16 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         val bulk=bulkWorkflow;bulkWorkflow=null;bulk?.cancel()
         val entry = automationEntry; automationEntry = null; entry?.cancel()
         val current = workflow; workflow = null
-        current?.cancel(message)
+        val status = if (message == USER_STOP && current?.stage in
+            setOf(GoIndividualWorkflow.Stage.NAME_CONFIRM, GoIndividualWorkflow.Stage.SAVE)) {
+            "停止しました。Pokémon GO で名前が保存されたか確認できていません"
+        } else message
+        current?.cancel(status)
         resultSelection?.close(); resultSelection = null
         val localeCancel = pendingLocaleCancel; pendingLocaleCancel = null
         pendingLocalePump?.close(); pendingLocalePump = null
         localeCancel?.invoke(message)
-        OverlayCopyQueueController.showWorkflowHint(message, null)
+        OverlayCopyQueueController.showWorkflowHint(status, null)
         cancelTextRequest(message)
         releaseVisualOverlay()
     }
@@ -2278,7 +2318,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 gameWindowIds.add(event.windowId)
             }
             if (replacement != null) replacement?.wake() else verification?.wake() ?: inputPump?.wake()
-            if (!gameInForeground()) detailProof = null
+            if (!gameInForeground()) {
+                detailProof = null
+                interruptedNameEdit = null
+            }
             pendingLocalePump?.wake(); automationEntry?.wake();workflow?.wake();bulkWorkflow?.wake();sendWorkflow?.wake()
         }
         if (Build.VERSION.SDK_INT >= 33 && verifiedEditorInfo != null) {
@@ -3256,8 +3299,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                                         else GoWorkflowPolicy.observe(refined,bitmap.width,bitmap.height,keyboard,null,bars)
                                     if (selectAllHeader) traceEvent("SELECT_ALL_RECOGNITION",
                                         "method=toolbar_ocr found=${selectAll(updated) != null}")
-                                    val regions = if (updated.rename && updated.ok == null &&
-                                        workflow?.stage in setOf(GoIndividualWorkflow.Stage.NAME_CONFIRM, GoIndividualWorkflow.Stage.SAVE))
+                                    val regions = if (workflow?.needsInterruptedNamePrecision(updated) == true ||
+                                        (updated.rename && updated.ok == null &&
+                                            workflow?.stage in setOf(GoIndividualWorkflow.Stage.NAME_CONFIRM, GoIndividualWorkflow.Stage.SAVE)))
                                         GoPrecisionRegions.renameRegions(updated, visibleBottom)
                                     else if (selectAllHeader && selectAll(updated) == null)
                                         listOf(region(.60f,.03f,.99f,.13f))
@@ -3675,7 +3719,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         val (node, _) = nameOkNode { it.contains(bounds.centerX(), bounds.centerY()) } ?: return false
         val clicked = gameInForeground() && keyboardBounds().none { Rect.intersects(it, bounds) } &&
             runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
-        traceEvent("NAME_OK_NODE", "accepted=$clicked")
+        traceEvent("NAME_OK_NODE", "retry=${workflow?.stage == GoIndividualWorkflow.Stage.SAVE} accepted=$clicked")
         return clicked
     }
 

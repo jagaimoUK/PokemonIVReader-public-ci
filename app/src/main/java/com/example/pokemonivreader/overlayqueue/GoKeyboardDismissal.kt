@@ -9,7 +9,6 @@ internal class GoKeyboardDismissal(private val allowEditorAction: Boolean) {
     }
     private var preferEditor = false
     private var lastAt: Long? = null
-    val needsRecovery get() = lastAt != null
     fun dismiss(now: Long, port: Port) {
         if (!port.ready() || lastAt?.let { now-it < 600L } == true) return
         lastAt = now
