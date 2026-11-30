@@ -278,6 +278,19 @@ internal object GoWorkflowPolicy {
             !hpLabel.containsMatchIn(it.text) && cpValue(it.text) == null && it.text.any { c -> c.isLetter() } }
         .singleOrNull()?.text
 
+    fun matchesDetailNickname(scene: Scene, nickname: String): Boolean {
+        if (scene.width <= 0 || scene.height <= 0 || nickname.isBlank()) return false
+        val boxes = scene.lines.filter {
+            it.text == nickname && it.box.cy in (scene.height * .25f).toInt()..(scene.height * .46f).toInt() &&
+                it.box.cx in (scene.width * .25f).toInt()..(scene.width * .75f).toInt()
+        }.map { it.box }.distinct()
+        val first = boxes.firstOrNull() ?: return false
+        return boxes.all { box ->
+            first.cx in box.left until box.right && first.cy in box.top until box.bottom &&
+                box.cx in first.left until first.right && box.cy in first.top until first.bottom
+        }
+    }
+
     fun saved(scene: Scene, expectedCp: Int?, nickname: String): Boolean =
         scene.detail && !scene.rename && !scene.keyboard && (expectedCp == null || scene.cp == expectedCp) &&
             scene.lines.count { it.box.cy in (scene.height * .25f).toInt()..(scene.height * .53f).toInt() &&
@@ -395,6 +408,7 @@ internal class GoIndividualWorkflow(
         fun recoverNameEdit(cancel: GoWorkflowPolicy.Box?): Boolean = false
         fun nameEditClosed() {}
         fun nameSaved() {}
+        fun nameSaveEvidence(cpMatches: Boolean?, nicknameMatches: Boolean) {}
         fun tapNameOk(box: GoWorkflowPolicy.Box, allowNode: Boolean, completed: (Boolean) -> Unit): NameOkAction =
             if (tap(box)) NameOkAction.TOUCH else NameOkAction.REJECTED
         fun finishAfterName(): Boolean = false
@@ -487,7 +501,7 @@ internal class GoIndividualWorkflow(
     fun precisionCp(): Int? = cp
     fun needsTextPrecision(s: GoWorkflowPolicy.Scene): Boolean = when(stage) {
         Stage.PREPARE -> !s.rename || needsInterruptedNamePrecision(s)
-        Stage.NAME_CONFIRM, Stage.SAVE -> !GoWorkflowPolicy.saved(s,null,item.nickname) &&
+        Stage.NAME_CONFIRM, Stage.SAVE -> !savedName(s) &&
             !(s.rename && s.ok!=null && s.lines.any { it.text==item.nickname })
         Stage.TAG_RETURN -> !(GoWorkflowPolicy.saved(s,null,item.nickname) && s.lines.any { GoWorkflowPolicy.normalized(it.text)==tagName })
         else -> true
@@ -933,8 +947,8 @@ internal class GoIndividualWorkflow(
     }
 
     private fun savedName(scene: GoWorkflowPolicy.Scene): Boolean =
-        if (verifyMutation) !scene.list && !scene.tagList && GoWorkflowPolicy.saved(scene, cp, item.nickname) &&
-            GoWorkflowPolicy.nameOnDetail(scene) == item.nickname
+        if (verifyMutation) scene.detail && !scene.list && !scene.tagList && !scene.rename && !scene.keyboard &&
+            cp != null && scene.cp == cp && GoWorkflowPolicy.matchesDetailNickname(scene, item.nickname)
         else GoWorkflowPolicy.saved(scene, null, item.nickname)
 
     private fun safePicker(scene: GoWorkflowPolicy.Scene): Boolean {
@@ -1012,6 +1026,14 @@ internal class GoIndividualWorkflow(
     }
 
     private fun verifyNameSave(scene: GoWorkflowPolicy.Scene) {
+        if (verifyMutation && scene.detail && !scene.keyboard && !scene.rename) {
+            val cpMatches = scene.cp?.let { it == cp }
+            val nicknameMatches = GoWorkflowPolicy.matchesDetailNickname(scene, item.nickname)
+            port.nameSaveEvidence(cpMatches, nicknameMatches)
+            blocked(if (cpMatches != true) "名前変更後の個体詳細で対象CPを確認中"
+                else "対象CPが一致しました。個体詳細で変更後の名前を確認中")
+            return
+        }
         val ok = scene.ok?.takeIf { matchesNameDialog(scene) }
         val observedAt = lastObservationAt ?: return
         val completedAt = nameOkCompletedAt

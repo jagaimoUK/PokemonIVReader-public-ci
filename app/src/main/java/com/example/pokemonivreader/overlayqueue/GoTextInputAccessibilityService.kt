@@ -2186,6 +2186,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 interruptedNameEdit = null
                 traceEvent("NAME_SAVED", "detail_confirmed=true")
             }
+            override fun nameSaveEvidence(cpMatches: Boolean?, nicknameMatches: Boolean) =
+                traceEvent("NAME_SAVE_EVIDENCE", "cpMatch=${cpMatches ?: "unknown"} nicknameMatch=$nicknameMatches")
             override fun tapNameOk(box: GoWorkflowPolicy.Box, allowNode: Boolean,
                                    completed: (Boolean) -> Unit): GoIndividualWorkflow.NameOkAction {
                 rememberNameEdit()

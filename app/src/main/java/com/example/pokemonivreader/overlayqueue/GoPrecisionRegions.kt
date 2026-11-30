@@ -14,7 +14,13 @@ internal object GoPrecisionRegions {
         } else when(stage) {
             GoIndividualWorkflow.Stage.PREPARE -> if (s.rename) renameRegions(s, visibleHeight) else emptyList()
             GoIndividualWorkflow.Stage.DETAIL -> if(s.detail && (s.cp==null || (expectedCp!=null && s.cp!=expectedCp)))listOf(box(.15f,.04f,.85f,.22f)) else emptyList()
-            GoIndividualWorkflow.Stage.NAME_CONFIRM, GoIndividualWorkflow.Stage.SAVE, GoIndividualWorkflow.Stage.TAG_RETURN ->
+            GoIndividualWorkflow.Stage.NAME_CONFIRM, GoIndividualWorkflow.Stage.SAVE ->
+                if (s.rename) renameRegions(s, visibleHeight) else if (s.detail)
+                    listOfNotNull(
+                        box(.08f, .24f, .92f, .47f),
+                        box(.15f, .04f, .85f, .22f).takeIf { expectedCp != null && s.cp == null },
+                    ) else emptyList()
+            GoIndividualWorkflow.Stage.TAG_RETURN ->
                 if(s.rename) renameRegions(s, visibleHeight) else if(s.detail)listOf(box(.08f,.29f,.92f,.55f))else emptyList()
             GoIndividualWorkflow.Stage.TAG_MENU -> if(s.tag==null)listOf(box(.5f,.18f,1f,.85f))else emptyList()
             GoIndividualWorkflow.Stage.TAG_PICK, GoIndividualWorkflow.Stage.TAG_VERIFY ->

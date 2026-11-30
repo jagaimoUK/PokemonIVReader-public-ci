@@ -18,7 +18,7 @@ internal class GoAutomationTrace(
         // An unchanged dialog can fill the recent log before the user stops.
         val action = event in NAME_SAVE_ACTIONS
         val log = if (action) nameSaveActions else entries
-        val nameSaveObservation = phase == "SAVE" && (event == "OBSERVED" || event == "BUTTON_RECOGNITION")
+        val nameSaveObservation = phase == "SAVE" && event in NAME_SAVE_OBSERVATIONS
         val previous = if (nameSaveObservation) nameSaveObservations[event]?.takeIf { it in log } else log.lastOrNull()
         if (previous?.detail == detail) {
             previous.lastMs = elapsed
@@ -60,5 +60,6 @@ internal class GoAutomationTrace(
 
     private companion object {
         val NAME_SAVE_ACTIONS = setOf("NAME_OK_NODE", "NAME_OK_TOUCH", "NAME_OK_GESTURE", "NAME_SAVED", "NAME_EDIT_RECOVERY")
+        val NAME_SAVE_OBSERVATIONS = setOf("OBSERVED", "BUTTON_RECOGNITION", "NAME_SAVE_EVIDENCE")
     }
 }

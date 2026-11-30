@@ -189,6 +189,32 @@ class GoIndividualWorkflowTest {
   workflow.cancel()
  }
 
+ @Test fun automaticNameSaveAcceptsTheNicknameRowDespiteOtherOcrText() {
+  val port = strictPort(scopedList())
+  val workflow = run(port, search)
+  tick(3)
+  port.scene = detail(nick = "Stunky")
+  tick(2)
+  port.scene = dialog()
+  tick(2)
+  assertEquals(1, port.taps.count { it == ok })
+
+  val namedDetail = detail().copy(menu = detailMenu)
+  val name = namedDetail.lines.single()
+  port.scene = namedDetail.copy(lines = listOf(name.copy(box = name.box.copy(top = 1450, bottom = 1510))))
+  tick(2)
+  assertEquals(0, port.savedNames)
+  port.scene = namedDetail.copy(lines = listOf(
+   name,
+   name.copy(box = name.box.copy(left = name.box.left + 6, right = name.box.right - 6)),
+   GoWorkflowPolicy.Line("Lucky Pokémon", GoWorkflowPolicy.Box(370, 940, 850, 1000)),
+  ))
+  tick(2)
+  assertEquals(1, port.savedNames)
+  assertEquals(1, port.taps.count { it == detailMenu })
+  workflow.cancel()
+ }
+
  @Test fun restartClosesKnownInterruptedEditorAndSearchesBeforeSendingOk() {
   val cancelButton = GoWorkflowPolicy.Box(200, 1500, 380, 1590)
   val editor = dialog().let { it.copy(lines = it.lines + GoWorkflowPolicy.Line("キャンセル", cancelButton)) }

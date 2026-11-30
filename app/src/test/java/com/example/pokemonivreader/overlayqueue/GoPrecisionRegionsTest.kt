@@ -58,5 +58,16 @@ class GoPrecisionRegionsTest {
         }
     }
 
+    @Test fun savedDetailReadsTheNicknameAndOnlyRereadsMissingCp() {
+        val scene = GoWorkflowPolicy.Scene(detail = true, width = 1220, height = 2712)
+        val regions = GoPrecisionRegions.plan(scene, GoIndividualWorkflow.Stage.SAVE, 2712, expectedCp = 131)
+        assertEquals(2, regions.size)
+        assertTrue(regions.any { it.top <= 680 && it.bottom >= 1240 })
+        assertTrue(regions.any { it.top < 110 && it.bottom < 650 })
+        assertEquals(listOf(regions.first()), GoPrecisionRegions.plan(
+            scene.copy(cp = 131), GoIndividualWorkflow.Stage.SAVE, 2712, expectedCp = 131,
+        ))
+    }
+
 }
 

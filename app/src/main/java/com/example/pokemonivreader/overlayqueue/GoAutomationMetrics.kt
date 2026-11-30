@@ -196,6 +196,8 @@ internal class GoAutomationMetrics(context: Context) {
             "prev_still_present" to listOf("件残っています"),
             "selection_not_verified" to listOf("対象を選択できません"),
             "name_ok_no_transition" to listOf("OK送信後も名前変更画面が閉じていません", "名前変更のOKを再送できず"),
+            "name_save_cp_unreadable" to listOf("名前変更後の個体詳細で対象CPを確認中"),
+            "name_save_nickname_unconfirmed" to listOf("対象CPが一致しました。個体詳細で変更後の名前を確認中"),
             "detail_close_missing" to listOf("詳細画面にある×を検出中"),
             "detail_back_unconfirmed" to listOf("戻る操作後も詳細画面", "戻る操作を送信できませんでした", "戻る操作後の検索一覧"),
             "timeout" to listOf("時間切れ", "タイムアウト", "prev一括解除を確認できませんでした"),
@@ -214,6 +216,7 @@ internal class GoAutomationMetrics(context: Context) {
                 detail == "cp_mismatch" -> "reason_cp"
                 detail == "cancelled" -> "reason_cancel"
                 detail == "timeout" -> "reason_timeout"
+                detail in setOf("name_save_cp_unreadable", "name_save_nickname_unconfirmed") -> "reason_timeout"
                 detail in setOf(
                     "search_submit_failed", "keyboard_dismiss_failed", "lost_search_filter",
                     "wrong_editor", "editor_not_found", "editor_rejected_text", "text_readback_failed",
