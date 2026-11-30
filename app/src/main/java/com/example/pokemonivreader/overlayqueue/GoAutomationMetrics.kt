@@ -32,12 +32,26 @@ internal class GoAutomationMetrics(context: Context) {
             "reason_cp" to "CP不一致", "reason_timeout" to "確認の時間切れ", "reason_tap" to "タップ失敗", "reason_cancel" to "停止・切り替え",
             "reason_input" to "入力失敗", "reason_other" to "その他の失敗")
         names[event]?.let{return it}
-        val stages=mapOf("PREPARE" to "開始画面", "INPUT" to "検索入力", "RESULTS" to "一覧認識", "CHOICE" to "候補選択待ち",
-            "DETAIL" to "個体タップ・詳細確認", "NAME_INPUT" to "名前入力", "NAME_CONFIRM" to "名前・OK確認", "SAVE" to "保存確認",
-            "TAG_MENU" to "TAGメニュー", "TAG_PICK" to "prev選択", "TAG_VERIFY" to "チェック確認", "TAG_RETURN" to "タグ保存確認",
-            "RETURN" to "一覧への復帰", "DONE" to "完了", "STOPPED" to "停止")
-        val stage=stages[event.substringAfter('_')].orEmpty()
+        val stage=stageLabel(event.substringAfter('_'))
         return if(event.startsWith("phase_"))"段階：$stage" else "失敗した段階：$stage"
+    }
+    private fun stageLabel(stage: String): String = when (stage) {
+        "PREPARE" -> "開始画面の確認"
+        "INPUT" -> "検索入力"
+        "RESULTS" -> "検索結果の確認"
+        "CHOICE" -> "候補選択待ち"
+        "DETAIL" -> "個体詳細の確認"
+        "NAME_INPUT" -> "名前入力"
+        "NAME_CONFIRM" -> "名前変更画面の OK 確認"
+        "SAVE" -> "名前変更の保存確認"
+        "TAG_MENU" -> "タグメニュー"
+        "TAG_PICK" -> "タグ選択"
+        "TAG_VERIFY" -> "タグ選択の確認"
+        "TAG_RETURN" -> "タグの保存確認"
+        "RETURN" -> "ポケモン一覧への復帰"
+        "DONE" -> "完了"
+        "STOPPED" -> "停止"
+        else -> stage
     }
     fun clear() { prefs.edit().clear().apply() }
     /** A bounded event log survives process death. Only allowlisted fields reach disk/export. */
@@ -81,7 +95,9 @@ internal class GoAutomationMetrics(context: Context) {
 
     private fun stopDetail(entry: JSONObject): String {
         val format = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.ROOT)
-        return "${format.format(java.util.Date(entry.optLong("time")))}" +
+        val stage = entry.optString("stage")
+        val heading = if (stage == "SAVE") "名前変更の保存確認で停止\n" else ""
+        return heading + "${format.format(java.util.Date(entry.optLong("time")))}" +
             " / app=${entry.optString("version", "unknown")}" +
             " / target=${entry.optString("target")} stage=${entry.optString("stage")} reason=${entry.optString("reason")}" +
             " / detail=${entry.optString("detailCode", "unspecified")}\n" +
@@ -111,7 +127,10 @@ internal class GoAutomationMetrics(context: Context) {
             val target = e.optString("target").takeIf { it in targets } ?: "UNKNOWN"
             val stage = e.optString("stage").takeIf { it in stopStages } ?: "UNKNOWN"
             val reason = e.optString("reason").takeIf { it in events } ?: "reason_other"
-            val summary = if (!e.optBoolean("observed")) {
+            val summary = if (stage == "SAVE") {
+                if (e.optBoolean("rename")) "Pokémon GO の名前変更画面が開いたままです。名前の保存を確認できていません。"
+                else "Pokémon GO で名前が保存されたか確認できていません。"
+            } else if (!e.optBoolean("observed")) {
                 "$reason / 画面情報なし"
             } else {
                 "$reason / 一覧=${e.optBoolean("list")} 詳細=${e.optBoolean("detail")} 名前=${e.optBoolean("rename")} キーボード=${e.optBoolean("keyboard")} 件数=${e.optInt("count", -1)} カード=${e.optInt("cards")}"
@@ -124,7 +143,8 @@ internal class GoAutomationMetrics(context: Context) {
                 timeMs = timeMs,
                 relativeTime = relative,
                 timestamp = timestamp,
-                header = "$relative（$shortTime） / $target / $stage",
+                header = if (stage == "SAVE") "$relative（$shortTime） / 名前変更の保存確認で停止"
+                    else "$relative（$shortTime） / $target / ${stageLabel(stage)}",
                 summary = summary,
                 detail = detail,
             )
@@ -175,7 +195,7 @@ internal class GoAutomationMetrics(context: Context) {
             "screen_changed" to listOf("画面が変わ", "画面または対象が変わ", "別のGO画面", "から切り替わったため"),
             "prev_still_present" to listOf("件残っています"),
             "selection_not_verified" to listOf("対象を選択できません"),
-            "name_ok_no_transition" to listOf("OK送信後も名前変更画面が閉じていません"),
+            "name_ok_no_transition" to listOf("OK送信後も名前変更画面が閉じていません", "名前変更のOKを再送できず"),
             "detail_close_missing" to listOf("詳細画面にある×を検出中"),
             "detail_back_unconfirmed" to listOf("戻る操作後も詳細画面", "戻る操作を送信できませんでした", "戻る操作後の検索一覧"),
             "timeout" to listOf("時間切れ", "タイムアウト", "prev一括解除を確認できませんでした"),

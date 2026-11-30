@@ -107,11 +107,34 @@ class GoAutomationMetricsTest {
   metrics.recordStop("NICKNAME", "SAVE", "reason_input", null, detail = "text_readback_failed")
   val items = metrics.stopLogItems()
   assertEquals(2, items.size)
-  assertTrue(items[0].header.contains("NICKNAME"))
+  assertTrue(items[0].header.contains("名前変更の保存確認で停止"))
+  assertTrue(items[0].summary.contains("名前が保存されたか"))
+  assertTrue(items[0].detail.contains("stage=SAVE"))
   assertTrue(items[1].header.contains("SEARCH"))
   assertEquals("たった今", GoAutomationMetrics.formatRelativeTime(1000L, 1000L))
   assertEquals("5分前", GoAutomationMetrics.formatRelativeTime(10_000L, 10_000L + 5 * 60_000L))
   assertEquals("2時間前", GoAutomationMetrics.formatRelativeTime(10_000L, 10_000L + 2 * 3_600_000L))
   assertEquals("3日前", GoAutomationMetrics.formatRelativeTime(10_000L, 10_000L + 3 * 86_400_000L))
+ }
+
+ @Test fun saveTraceKeepsFirstOkAndCombinesInterleavedObservations() {
+  val trace = GoAutomationTrace("INDIVIDUAL_SEQUENCE", 0)
+  trace.add(10, "NAME_CONFIRM", "NAME_OK_TOUCH", "retry=false queued=true")
+  trace.add(60, "NAME_CONFIRM", "NAME_OK_GESTURE", "android_completed=true")
+  repeat(30) { index ->
+   trace.add(100L + index * 400, "SAVE", "BUTTON_RECOGNITION", "role=NAME_OK method=ocr found=true")
+   trace.observe(101L + index * 400, "SAVE", GoWorkflowPolicy.Scene(rename = true), "source=GO_WINDOW")
+  }
+  repeat(28) { index -> trace.add(15_000L + index, "SAVE", "TAP_BLOCKED", "test=$index") }
+  assertTrue(trace.report().contains("NAME_OK_TOUCH retry=false queued=true"))
+  assertTrue(trace.report().contains("NAME_OK_GESTURE android_completed=true"))
+
+  val repeated = GoAutomationTrace("INDIVIDUAL_SEQUENCE", 0)
+  repeat(30) { index ->
+   repeated.add(index * 400L, "SAVE", "BUTTON_RECOGNITION", "role=NAME_OK method=ocr found=true")
+   repeated.observe(index * 400L + 1, "SAVE", GoWorkflowPolicy.Scene(rename = true), "source=GO_WINDOW")
+  }
+  assertTrue(repeated.report().contains("omittedEvents=0"))
+  assertEquals(2, repeated.report().lines().count { it.contains("x30, last=") })
  }
 }
