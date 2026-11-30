@@ -687,8 +687,12 @@ internal class BoxReverseAutoScan(
     }
 
     private fun collectManualBoxPage(startWhenReady: Boolean) {
-        stage = Stage.READING_BOX_PAGE
         val previousFrame = port.frame()
+        if (previousFrame?.appraisal == true) {
+            reviewBoxCps("Pokémon GOで評価画面を閉じ、同じボックス一覧を開いてください。")
+            return
+        }
+        stage = Stage.READING_BOX_PAGE
         handler.postDelayed(captureTimeout, 20_000L)
         port.readManualBoxPage { page ->
             if (stage != Stage.READING_BOX_PAGE) return@readManualBoxPage
@@ -711,6 +715,7 @@ internal class BoxReverseAutoScan(
                 reviewBoxCps(if (before > remaining) "${before - remaining}件を補完しました。" else "今回新しく読めたCPはありません。")
                 return@readManualBoxPage
             }
+            runCatching { saveProgress() }
             val frame = port.frame()
             if (previousFrame != null && frame != null && !previousFrame.signature.same(frame.signature)) {
                 reviewBoxCps("一覧が動きました。位置を合わせて「個体値読み取りへ」を押してください。")
