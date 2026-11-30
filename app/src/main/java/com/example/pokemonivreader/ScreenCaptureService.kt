@@ -139,7 +139,7 @@ class ScreenCaptureService : Service() {
     private var reviewCount=0
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
-    private var reader: ImageReader? = null
+    @Volatile private var reader: ImageReader? = null
     private var captureThread: HandlerThread? = null
     private var hasStopped = false
     private var captureCount = 0
@@ -182,6 +182,10 @@ class ScreenCaptureService : Service() {
 
 
     private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onCapturedContentResize(width: Int, height: Int) {
+            resizeCapture(width, height)
+        }
+
         override fun onStop() {
             // Android can stop projection when the user revokes access, locks the
             // device, or another capture session begins.
@@ -294,7 +298,69 @@ class ScreenCaptureService : Service() {
         reader = imageReader
         val thread = HandlerThread("PokemonIVScreenCapture").apply { start() }
         captureThread = thread
+        listenForFrames(imageReader, Handler(thread.looper))
+        virtualDisplay = current.createVirtualDisplay(
+            "PokemonIVReaderCapture", width, height, dpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            imageReader.surface, null, main
+        )
+        getSharedPreferences("pokemon_iv_reader", Context.MODE_PRIVATE)
+            .edit().remove("capture_error").apply()
+        isSessionActive=true
+        OverlayIvProcessor.worker.execute { ScreenTextRecognizer.warmUp() }
+        showOverlay()
+        updateNotification("IVボタンで自動登録。終了は通知から操作")
+    }
+
+    private fun resizeCapture(width: Int, height: Int) {
+        val old = reader ?: return
+        val display = virtualDisplay ?: return
+        val thread = captureThread ?: return
+        if (width <= 0 || height <= 0 || width == old.width && height == old.height) return
+        val handler = Handler(thread.looper)
+        val replacement = runCatching { ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3) }.getOrNull()
+        if (replacement == null) {
+            closeProjection(stopProjection = true)
+            stopSelf()
+            return
+        }
+        reader = replacement
+        old.setOnImageAvailableListener(null, null)
+        automaticFrame = null
+        try {
+            try {
+                display.setSurface(null)
+            } finally {
+                handler.post {
+                    old.close()
+                    if (reader === replacement) {
+                        expectedScene = null
+                        lastObservedAt = 0L
+                        previousScene = null
+                        automaticFrame = null
+                        captureGate.clear()
+                        cpFrames.clear()
+                        shadowBurst.reset()
+                        synchronized(boxBitmapLock) {
+                            lastBoxScreenBitmap?.recycle()
+                            lastBoxScreenBitmap = null
+                            lastBoxScreenCapturedAt = 0L
+                        }
+                    }
+                }
+            }
+            display.resize(width, height, resources.displayMetrics.densityDpi)
+            listenForFrames(replacement, handler)
+            display.setSurface(replacement.surface)
+        } catch (_: Exception) {
+            closeProjection(stopProjection = true)
+            stopSelf()
+        }
+    }
+
+    private fun listenForFrames(imageReader: ImageReader, handler: Handler) {
         imageReader.setOnImageAvailableListener({ source ->
+            if (source !== reader) return@setOnImageAvailableListener
             val image=try { source.acquireLatestImage() } catch (_:Exception){null}
             if(image!=null) try {
                 val now=SystemClock.elapsedRealtime()
@@ -432,19 +498,7 @@ class ScreenCaptureService : Service() {
                 image.close()
                 if(!overlayVisible) cpFrames.clear()
             }
-        }, Handler(thread.looper))
-
-        virtualDisplay = current.createVirtualDisplay(
-            "PokemonIVReaderCapture", width, height, dpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader.surface, null, main
-        )
-        getSharedPreferences("pokemon_iv_reader", Context.MODE_PRIVATE)
-            .edit().remove("capture_error").apply()
-        isSessionActive=true
-        OverlayIvProcessor.worker.execute { ScreenTextRecognizer.warmUp() }
-        showOverlay()
-        updateNotification("IVボタンで自動登録。終了は通知から操作")
+        }, handler)
     }
 
     private fun refreshPanel() {

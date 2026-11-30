@@ -14,6 +14,7 @@ import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.PointF
 import android.graphics.Rect
+import android.graphics.RectF
 import android.view.Display
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
@@ -309,8 +310,16 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         readerCancelled = cancelled
         val lease = ++readerLease
         fun current() = readerLease == lease && readerCancelled != null
-        fun gesture(path: Path, duration: Long, result: (Boolean) -> Unit):Boolean {
+        fun gesture(path: Path, duration: Long, result: (Boolean) -> Unit, tapBounds: Rect? = null):Boolean {
             if (!current() || !gameInForeground()) { result(false); return false }
+            val route = RectF()
+            @Suppress("DEPRECATION")
+            path.computeBounds(route, true)
+            if (foreignPipOverlaps(tapBounds ?: Rect().also { route.roundOut(it); it.inset(-1, -1) })) {
+                traceEvent("TAP_BLOCKED", "reason=foreign_pip")
+                result(false)
+                return false
+            }
             var delivered = false
             fun finish(ok: Boolean) {
                 if (!delivered) { delivered = true; result(ok && current() && gameInForeground()) }
@@ -326,6 +335,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 return accepted
             } catch (_: Exception) { finish(false);return false }
         }
+        fun tapReaderPoint(x: Float, y: Float, result: (Boolean) -> Unit): Boolean =
+            gesture(Path().apply { moveTo(x, y) }, 60L, result, Rect(x.toInt(), y.toInt(), x.toInt() + 1, y.toInt() + 1))
         fun readerGameBounds(): Rect? {
             val window = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
                 (it.isFocused || it.isActive) && it.root?.packageName?.toString() == GO_PACKAGE } ?: return null
@@ -359,7 +370,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     if (box == null || OverlayCopyQueueController.isCovered(Rect(box.left, box.top, box.right, box.bottom))) {
                         result(false); return@observeScene
                     }
-                    gesture(Path().apply { moveTo(box.cx.toFloat(), box.cy.toFloat()) }, 60L, result)
+                    tapReaderPoint(box.cx.toFloat(), box.cy.toFloat(), result)
                 }
             }
             override fun holdCurrent(expectedCp: Int?, appraisalVisible: (Long) -> Boolean?, result: (GoHoldWorkflow.Result) -> Unit) {
@@ -405,7 +416,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     override fun tap(box: GoWorkflowPolicy.Box, result: (Boolean) -> Unit): Boolean {
                         if (!foreground() || keyboardVisible() ||
                             OverlayCopyQueueController.isCovered(Rect(box.left, box.top, box.right, box.bottom))) return false
-                        return gesture(Path().apply { moveTo(box.cx.toFloat(), box.cy.toFloat()) }, 60L, result)
+                        return tapReaderPoint(box.cx.toFloat(), box.cy.toFloat(), result)
                     }
                     override fun exitPicker() = foreground() && !keyboardVisible() && performGlobalAction(GLOBAL_ACTION_BACK)
                     override fun event(stage: GoHoldWorkflow.Stage, event: GoHoldWorkflow.Event, success: Boolean) {
@@ -465,7 +476,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 if (!foreground()) { result(false); return }
                 val r = Rect((x - 8).toInt(), (y - 8).toInt(), (x + 8).toInt(), (y + 8).toInt())
                 if (OverlayCopyQueueController.isCovered(r)) { result(false); return }
-                gesture(Path().apply { moveTo(x, y) }, 60L, result)
+                tapReaderPoint(x, y, result)
             }
             override fun close() {
                 if (!current()) return
@@ -3736,8 +3747,22 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         return false
     }
 
+    private fun foreignPipOverlaps(bounds: Rect): Boolean = runCatching {
+        windows.any { window ->
+            window.type == AccessibilityWindowInfo.TYPE_APPLICATION && window.isInPictureInPictureMode &&
+                window.root?.packageName?.toString() != GO_PACKAGE &&
+                Rect.intersects(bounds, Rect().also(window::getBoundsInScreen))
+        }
+    }.getOrDefault(false)
+
     private fun dispatchDetectedTap(bounds: Rect, duration: Long = 50L, finished: ((Boolean) -> Unit)? = null): Boolean {
         if(!gameInForeground()) return false
+        val x = bounds.centerX()
+        val y = bounds.centerY()
+        if (foreignPipOverlaps(Rect(x, y, x + 1, y + 1))) {
+            traceEvent("TAP_BLOCKED", "reason=foreign_pip")
+            return false
+        }
         val firstHide = holdVisualOverlay()
         if(automationEntry==null && workflow==null && bulkWorkflow==null && sendWorkflow==null && pendingFinish==null) return false
         val path = Path().apply { moveTo(bounds.exactCenterX(), bounds.exactCenterY()) }
