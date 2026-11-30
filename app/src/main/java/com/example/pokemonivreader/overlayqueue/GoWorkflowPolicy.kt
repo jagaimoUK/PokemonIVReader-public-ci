@@ -390,6 +390,11 @@ internal class GoIndividualWorkflow(
         fun enter(target: GoTextInputAccessibilityService.Target, text: String, result: (Boolean, String) -> Unit)
         fun dismissNameKeyboard() {}
         fun verifiedNameEditor(): Boolean = false
+        fun canRecoverNameEdit(): Boolean = false
+        fun hideInterruptedNameKeyboard(): Boolean = false
+        fun recoverNameEdit(cancel: GoWorkflowPolicy.Box?): Boolean = false
+        fun nameEditClosed() {}
+        fun nameSaved() {}
         fun tapNameOk(box: GoWorkflowPolicy.Box, allowNode: Boolean, completed: (Boolean) -> Unit): NameOkAction =
             if (tap(box)) NameOkAction.TOUCH else NameOkAction.REJECTED
         fun finishAfterName(): Boolean = false
@@ -416,6 +421,7 @@ internal class GoIndividualWorkflow(
     private companion object {
         const val OBSERVATION_INTERVAL_MS = 260L
         const val NAME_OK_SETTLE_MS = 650L
+        const val NAME_SAVE_CONFIRM_MS = 5_000L
     }
     private var stageStarted = android.os.SystemClock.elapsedRealtime()
     var stage = Stage.PREPARE
@@ -445,10 +451,14 @@ internal class GoIndividualWorkflow(
     private var keepTagReserved = false
     private var namePhase = false
     private var nameOkAttempts = 0
-    private var nameOkCancelled = false
+    private var nameOkCompleted: Boolean? = null
+    private var nameOkCompletedAt: Long? = null
     private var nameOkAction = NameOkAction.REJECTED
     private var nameOkSentAt = 0L
     private var previousNameOk: Pair<Boolean, GoWorkflowPolicy.Box>? = null
+    private var closingInterruptedNameEdit = false
+    private var interruptedNameBackRequested = false
+    private var interruptedNameKeyboardRequested = false
     private var lastObservationAt: Long? = null
     private var previousResults: GoWorkflowPolicy.Scene? = null
     private var emptyResultsSince: Long? = null
@@ -476,11 +486,15 @@ internal class GoIndividualWorkflow(
     fun needsResultRecovery(): Boolean = needsResultGeometry() || stage == Stage.RETURN
     fun precisionCp(): Int? = cp
     fun needsTextPrecision(s: GoWorkflowPolicy.Scene): Boolean = when(stage) {
+        Stage.PREPARE -> !s.rename || needsInterruptedNamePrecision(s)
         Stage.NAME_CONFIRM, Stage.SAVE -> !GoWorkflowPolicy.saved(s,null,item.nickname) &&
             !(s.rename && s.ok!=null && s.lines.any { it.text==item.nickname })
         Stage.TAG_RETURN -> !(GoWorkflowPolicy.saved(s,null,item.nickname) && s.lines.any { GoWorkflowPolicy.normalized(it.text)==tagName })
         else -> true
     }
+    fun needsInterruptedNamePrecision(s: GoWorkflowPolicy.Scene): Boolean =
+        stage == Stage.PREPARE && verifyMutation && s.rename && port.canRecoverNameEdit() &&
+            (!matchesNameDialog(s) || s.ok == null)
     fun needsMenu(): Boolean = port.taggingEnabled() && !tagVerified &&
         (stage in setOf(Stage.NAME_CONFIRM, Stage.SAVE) || (verifyMutation && stage == Stage.DETAIL))
     fun needsClose(scene: GoWorkflowPolicy.Scene): Boolean = when (stage) {
@@ -520,7 +534,7 @@ internal class GoIndividualWorkflow(
     private fun finish(ok: Boolean, message: String) {
         if (closed) return
         if (!ok) {
-            port.metric("failure_${stage.name}", 0, false)
+            port.metric("failure_${stage.name}", android.os.SystemClock.elapsedRealtime() - stageStarted, false)
             port.stopped(stage, message, lastScene)
         }
         closed = true; stage = if (ok) Stage.DONE else Stage.STOPPED
@@ -606,10 +620,16 @@ internal class GoIndividualWorkflow(
         when (stage) {
             Stage.PREPARE -> {
                 if (target == GoTextInputAccessibilityService.Target.SEARCH) {
-                    if ((s.list || s.searchSuggestions || s.keyboard || s.cards.isNotEmpty()) &&
-                        !s.rename && !s.detail && !s.tagList) {
+                    if (s.rename) {
+                        recoverInterruptedName(s)
+                        return
+                    }
+                    if ((s.list || s.searchSuggestions || s.keyboard || s.cards.isNotEmpty()) && !s.detail && !s.tagList) {
+                        port.nameEditClosed()
                         enterSearch()
-                    } else if (port.continuingSequence() && s.detail && !s.rename) {
+                    } else if (s.detail && (port.continuingSequence() || closingInterruptedNameEdit ||
+                            port.canRecoverNameEdit() && savedName(s))) {
+                        port.nameEditClosed()
                         s.close?.let(port::tap) ?: port.backFromDetail()
                         blocked("詳細画面を閉じてポケモン一覧へ戻っています")
                     } else if (port.continuingSequence() && s.tagList) {
@@ -837,15 +857,12 @@ internal class GoIndividualWorkflow(
             }
             Stage.NAME_CONFIRM, Stage.SAVE -> {
                 if (savedName(s)) {
+                    port.nameSaved()
                     closeSavedDetail(s)
-                } else if (stage == Stage.NAME_CONFIRM || (!verifyMutation && nameOkCancelled)) {
+                } else if (stage == Stage.NAME_CONFIRM) {
                     confirmName(s)
-                } else if (!verifyMutation && nameOkAction == NameOkAction.NODE) {
-                    retryUnconfirmedNameClick(s)
                 } else {
-                    if (s.keyboard && !s.rename) port.dismissNameKeyboard()
-                    blocked(if (s.rename) "OK送信後も名前変更画面が閉じていません。GOでOKを押してください"
-                        else "OK送信後の保存を確認中")
+                    verifyNameSave(s)
                 }
             }
             Stage.TAG_MENU -> {
@@ -967,49 +984,93 @@ internal class GoIndividualWorkflow(
         scene.rename && (scene.lines.any { it.text == item.nickname } ||
             (scene.keyboard && port.verifiedNameEditor()))
 
-    private fun retryUnconfirmedNameClick(scene: GoWorkflowPolicy.Scene) {
-        // ACTION_CLICK returning true only acknowledges the request. Require fresh visual
-        // evidence after layout/IME changes, then retry by touch without using that node.
-        val ok = scene.ok?.takeIf { matchesNameDialog(scene) }
-        val previous = previousNameOk
-        previousNameOk = ok?.let { scene.keyboard to it }
-        if (ok != null && previous != null && previous.first == scene.keyboard &&
-            ok.cx in previous.second.left until previous.second.right &&
-            ok.cy in previous.second.top until previous.second.bottom &&
-            now() - nameOkSentAt >= NAME_OK_SETTLE_MS) {
-            nameOkAction = NameOkAction.REJECTED
-            confirmName(scene)
-        } else {
-            if (scene.keyboard && !scene.rename) port.dismissNameKeyboard()
-            blocked(if (scene.rename) "OK送信後も名前変更画面が閉じていません。入力内容とOKを再確認中"
-                else "OK送信後の保存を確認中")
+    private fun recoverInterruptedName(scene: GoWorkflowPolicy.Scene) {
+        if (!verifyMutation || !port.canRecoverNameEdit()) {
+            finish(false, "Pokémon GOの名前変更画面が中断した操作と一致するか確認できません。ポケモン一覧に戻って再開してください")
+            return
+        }
+        if (scene.cp != null && scene.cp != cp) {
+            finish(false, "CP不一致：中断した名前変更画面を操作せず停止しました")
+            return
+        }
+        blocked("中断した名前変更画面を閉じ、対象を検索し直しています")
+        deadline = minOf(deadline, now() + NAME_SAVE_CONFIRM_MS)
+        if (interruptedNameBackRequested || !matchesNameDialog(scene)) return
+        val ok = scene.ok
+        val cancel = ok?.let {
+            scene.lines.filter { line ->
+                GoWorkflowPolicy.normalized(line.text) in setOf("cancel", "キャンセル", "取り消し") &&
+                    line.box.cx < ok.cx && kotlin.math.abs(line.box.cy - ok.cy) <= maxOf(12, ok.bottom - ok.top)
+            }.map { it.box }.distinct().singleOrNull()
+        }
+        if (cancel != null || !scene.keyboard) {
+            closingInterruptedNameEdit = true
+            interruptedNameBackRequested = port.recoverNameEdit(cancel)
+        } else if (!interruptedNameKeyboardRequested) {
+            interruptedNameKeyboardRequested = port.hideInterruptedNameKeyboard()
         }
     }
 
-    private fun confirmName(scene: GoWorkflowPolicy.Scene) {
+    private fun verifyNameSave(scene: GoWorkflowPolicy.Scene) {
+        val ok = scene.ok?.takeIf { matchesNameDialog(scene) }
+        val observedAt = lastObservationAt ?: return
+        val completedAt = nameOkCompletedAt
+        val freshAfterAction = if (nameOkAction == NameOkAction.NODE) observedAt >= nameOkSentAt
+            else completedAt != null && observedAt >= completedAt
+        val previous = previousNameOk
+        previousNameOk = ok?.takeIf { freshAfterAction }?.let { scene.keyboard to it }
+        val samePosition = ok != null && previous != null && previous.first == scene.keyboard &&
+            ok.cx in previous.second.left until previous.second.right && ok.cy in previous.second.top until previous.second.bottom
+        val cancelled = nameOkCompleted == false
+        val settled = samePosition && now() - nameOkSentAt >= NAME_OK_SETTLE_MS
+        val retryLimit = if (!verifyMutation && cancelled) 3 else 2
+        if (ok != null && freshAfterAction) {
+            if (cancelled && nameOkAttempts >= retryLimit) {
+                finish(false, "名前変更のOKタップが繰り返し中断され、保存を確認できませんでした")
+                return
+            }
+            if (nameOkAttempts < retryLimit && (cancelled || (settled && (verifyMutation || nameOkAction == NameOkAction.NODE)))) {
+                confirmName(scene, allowNode = verifyMutation && nameOkAction == NameOkAction.TOUCH && !cancelled)
+                return
+            }
+        }
+        if (scene.keyboard && !scene.rename) port.dismissNameKeyboard()
+        blocked(if (scene.rename) "OK送信後も名前変更画面が閉じていません"
+            else "Pokémon GOで名前変更の保存を確認中")
+    }
+
+    private fun confirmName(
+        scene: GoWorkflowPolicy.Scene,
+        allowNode: Boolean = !verifyMutation || scene.keyboard,
+    ) {
         val textMatches = matchesNameDialog(scene)
         val ok = scene.ok
         if (textMatches && ok != null) {
-            if (nameOkAttempts >= 3) {
-                finish(false, "名前変更のOKタップが繰り返しキャンセルされました")
-                return
-            }
             val attempt = nameOkAttempts + 1
-            val action = port.tapNameOk(ok, allowNode = stage == Stage.NAME_CONFIRM) { completed ->
-                if (!closed && stage == Stage.SAVE && nameOkAttempts == attempt && !completed) {
-                    nameOkCancelled = true
-                    blocked("OKタップが中断されました。同じ名前変更画面を再確認中")
+            val retry = stage == Stage.SAVE
+            val action = port.tapNameOk(ok, allowNode) { completed ->
+                if (!closed && stage == Stage.SAVE && nameOkAttempts == attempt) {
+                    nameOkCompleted = completed
+                    nameOkCompletedAt = now()
+                    if (!completed) blocked("名前変更のOKタップが中断されました。同じ画面を確認中")
                     pump.wake()
                 }
             }
             if (action != NameOkAction.REJECTED) {
                 nameOkAttempts = attempt
-                nameOkCancelled = false
+                nameOkCompleted = null
+                nameOkCompletedAt = null
                 nameOkAction = action
                 nameOkSentAt = now()
                 previousNameOk = null
                 stage = Stage.SAVE
-                port.hint("ゲーム側OKを送りました。保存結果を確認中")
+                if (verifyMutation) deadline = now() + NAME_SAVE_CONFIRM_MS
+                blocked(if (retry) "Pokémon GOに名前変更のOKを再送しました。保存を確認中"
+                    else "Pokémon GOに名前変更のOKを送りました。保存を確認中")
+                return
+            }
+            if (retry && verifyMutation && !scene.keyboard) {
+                finish(false, "名前変更のOKを再送できず、Pokémon GOでの保存を確認できませんでした")
                 return
             }
             if (!scene.keyboard) {

@@ -66,6 +66,16 @@ class GoIndividualWorkflowTest {
   override fun submitSearch(){submits++}
   override fun dismissNameKeyboard(){hides++}
   var editorMatches = false
+  var interruptedNameEdit = false
+  val recoveredNameEdits = mutableListOf<GoWorkflowPolicy.Box?>()
+  var savedNames = 0
+  override fun canRecoverNameEdit() = interruptedNameEdit
+  override fun recoverNameEdit(cancel: GoWorkflowPolicy.Box?): Boolean {
+   recoveredNameEdits += cancel
+   return true
+  }
+  override fun nameEditClosed() { interruptedNameEdit = false }
+  override fun nameSaved() { savedNames++ }
   var nameOkResult: ((Boolean) -> Unit)? = null
   var acceptNameOkNode = false
   val nameOkNodeAllowed = mutableListOf<Boolean>()
@@ -116,7 +126,7 @@ class GoIndividualWorkflowTest {
   before.scene=detail(nick="Stunky");tick(2)
   before.scene=dialog();tick(5)
   assertEquals(1,before.taps.count { it==ok })
-  assertEquals(listOf(true),before.nameOkNodeAllowed)
+  assertEquals(listOf(false),before.nameOkNodeAllowed)
   first.cancel() // GO has applied the name; the job did not receive its saved-detail observation.
 
   val after=strictPort(scopedList(item.nickname))
@@ -134,6 +144,86 @@ class GoIndividualWorkflowTest {
   after.scene=list();tick()
   assertEquals(listOf(true),result)
   assertFalse(after.taps.contains(ok))
+ }
+
+ @Test fun automaticNameSaveRetriesOneCompletedTapOnlyOnTheSameNameDialog() {
+  val port = strictPort(scopedList())
+  val workflow = run(port, search)
+  tick(3)
+  port.scene = detail(nick = "Stunky")
+  tick(2)
+  port.scene = dialog()
+  tick(5)
+  assertEquals(listOf(false), port.nameOkNodeAllowed)
+  assertEquals(1, port.taps.count { it == ok })
+
+  port.nameOkResult!!(true)
+  port.scene = dialog(nick = "Other")
+  tick(3)
+  assertEquals(1, port.taps.count { it == ok })
+  port.scene = dialog()
+  tick(4)
+  assertEquals(2, port.taps.count { it == ok })
+  port.nameOkResult!!(true)
+  tick(4)
+  assertEquals(2, port.taps.count { it == ok })
+  port.scene = detail().copy(menu = detailMenu)
+  tick(2)
+  assertEquals(1, port.savedNames)
+  assertEquals(1, port.taps.count { it == detailMenu })
+  workflow.cancel()
+ }
+
+ @Test fun automaticNameSaveCanRetryImmediatelyAfterAnInterruptedTap() {
+  val port = strictPort(scopedList())
+  val workflow = run(port, search)
+  tick(3)
+  port.scene = detail(nick = "Stunky")
+  tick(2)
+  port.scene = dialog()
+  tick()
+  assertEquals(1, port.taps.count { it == ok })
+  port.nameOkResult!!(false)
+  tick()
+  assertEquals(2, port.taps.count { it == ok })
+  workflow.cancel()
+ }
+
+ @Test fun restartClosesKnownInterruptedEditorAndSearchesBeforeSendingOk() {
+  val cancelButton = GoWorkflowPolicy.Box(200, 1500, 380, 1590)
+  val editor = dialog().let { it.copy(lines = it.lines + GoWorkflowPolicy.Line("キャンセル", cancelButton)) }
+  val port = strictPort(editor).apply { interruptedNameEdit = true; sequence = false }
+  val workflow = run(port, search)
+  tick(3)
+  assertEquals(listOf<GoWorkflowPolicy.Box?>(cancelButton), port.recoveredNameEdits)
+  assertTrue(port.entered.isEmpty())
+  assertFalse(port.taps.contains(ok))
+  port.scene = detail(nick = "Stunky")
+  tick()
+  assertTrue(port.returnBacks > 0 || port.taps.contains(close))
+  port.scene = scopedList()
+  tick(3)
+  port.scene = detail(nick = "Stunky")
+  tick(2)
+  port.scene = dialog()
+  tick(2)
+  assertEquals(listOf(search to item.search, name to item.nickname), port.entered)
+  assertEquals(1, port.taps.count { it == ok })
+  workflow.cancel()
+ }
+
+ @Test fun restartLeavesAnUnverifiedNameDialogUntouched() {
+  val unknown = strictPort(dialog())
+  val differentCp = strictPort(dialog().copy(cp = 132)).apply { interruptedNameEdit = true }
+  for (port in listOf(unknown, differentCp)) {
+   val result = mutableListOf<Boolean>()
+   run(port, search, result)
+   tick()
+   assertEquals(listOf(false), result)
+   assertTrue(port.entered.isEmpty())
+   assertTrue(port.recoveredNameEdits.isEmpty())
+   assertTrue(port.taps.isEmpty())
+  }
  }
 
  @Test fun interruptedAfterTagDoneDoesNotRepeatSelectionOrSave() {

@@ -8,22 +8,31 @@ internal class GoAutomationTrace(
 ) {
     private data class Entry(val firstMs: Long, val detail: String, var lastMs: Long, var repeats: Int = 1)
     private val entries = ArrayDeque<Entry>()
+    private val nameSaveActions = ArrayDeque<Entry>()
+    private val nameSaveObservations = mutableMapOf<String, Entry>()
     private var omitted = 0
 
     fun add(now: Long, phase: String, event: String, evidence: String = "") {
         val elapsed = (now - startedAt).coerceAtLeast(0)
         val detail = listOf(phase, event, evidence).filter { it.isNotEmpty() }.joinToString(" ")
-        val previous = entries.lastOrNull()
+        // An unchanged dialog can fill the recent log before the user stops.
+        val action = event in NAME_SAVE_ACTIONS
+        val log = if (action) nameSaveActions else entries
+        val nameSaveObservation = phase == "SAVE" && (event == "OBSERVED" || event == "BUTTON_RECOGNITION")
+        val previous = if (nameSaveObservation) nameSaveObservations[event]?.takeIf { it in log } else log.lastOrNull()
         if (previous?.detail == detail) {
             previous.lastMs = elapsed
             previous.repeats++
             return
         }
-        if (entries.size == 24) {
-            entries.removeFirst()
+        val capacity = if (action) 12 else 24
+        if (log.size == capacity) {
+            log.removeFirst()
             omitted++
         }
-        entries.addLast(Entry(elapsed, detail, elapsed))
+        val entry = Entry(elapsed, detail, elapsed)
+        log.addLast(entry)
+        if (nameSaveObservation) nameSaveObservations[event] = entry
     }
 
     fun observe(now: Long, phase: String, scene: GoWorkflowPolicy.Scene, capture: String) {
@@ -42,10 +51,14 @@ internal class GoAutomationTrace(
 
     fun report(): String = buildString {
         appendLine("operation=$operation omittedEvents=$omitted")
-        entries.forEach { entry ->
+        (entries + nameSaveActions).sortedBy { it.firstMs }.forEach { entry ->
             append("+${entry.firstMs}ms ${entry.detail}")
             if (entry.repeats > 1) append(" (x${entry.repeats}, last=+${entry.lastMs}ms)")
             appendLine()
         }
     }.trimEnd()
+
+    private companion object {
+        val NAME_SAVE_ACTIONS = setOf("NAME_OK_NODE", "NAME_OK_TOUCH", "NAME_OK_GESTURE", "NAME_SAVED", "NAME_EDIT_RECOVERY")
+    }
 }

@@ -54,6 +54,24 @@ class GoInputRecoveryTest {
         assertTrue(retries.begin(1650,false));retries.complete(1700)
         assertFalse(retries.begin(3000,false))
     }
+    @Test fun acceptedNodeDelaysImageFallbackAndCannotCompeteWithAnInFlightTap() {
+        val retries = GoTriggerRetry()
+        var nodeClicks = 0
+        assertTrue(retries.tryNode(0) { nodeClicks++; true })
+        assertFalse(retries.begin(449, false))
+        assertTrue(retries.begin(450, false))
+        assertFalse(retries.tryNode(500) { nodeClicks++; true })
+        assertFalse(retries.begin(600, false))
+        retries.complete(700)
+        assertFalse(retries.begin(1149, false))
+        assertTrue(retries.begin(1150, false))
+        assertEquals(1, nodeClicks)
+    }
+    @Test fun rejectedNodeAllowsImmediateImageFallback() {
+        val retries = GoTriggerRetry()
+        assertFalse(retries.tryNode(100) { false })
+        assertTrue(retries.begin(100, false))
+    }
     @Test fun acceptedButIgnoredDoneDoesNotExhaustRetriesAndUsesAlternateRoute() {
         val keyboard = Keyboard().apply { nativeWorks = true }
         val closer = GoKeyboardDismissal(true)
