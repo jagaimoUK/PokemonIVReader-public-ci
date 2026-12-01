@@ -116,6 +116,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     private var rows: List<OverlayQueueStore.Item> = emptyList()
     private var inputPending = false
     private var inputStatus: TextView? = null
+    private var targetCpLabel: TextView? = null
+    private var activeTargetCp: Int? = null
     private var recoveryDialog: AlertDialog? = null
     private var learningResult: String? = null
     private var confirmAction: (() -> Unit)? = null
@@ -136,6 +138,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         sequenceRunning = false
         prevSequenceAuthorized = false
         inputPending = false
+        activeTargetCp = null
         continuousGeneration++ // Invalidate any already-posted next request.
     }
     /** Process only the first result for this specific request, on the UI thread. */
@@ -1082,6 +1085,9 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             contentDescription = "丸いボタンに縮める"
         }, LinearLayout.LayoutParams(dp(32), dp(36)))
         root.addView(header)
+        targetCpLabel = label("", 12f).apply { visibility = View.GONE }.also {
+            root.addView(it, LinearLayout.LayoutParams(-1, -2))
+        }
         // Learning feedback returns here even if the search panel is being recreated.
         inputStatus = label("", 11f).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -1453,6 +1459,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         panel?.let { try { manager.removeView(it) } catch (_: Exception) {} }
         panel = null; panelParams = null; list = null; adapter = null; rows = emptyList()
         inputStatus = null
+        targetCpLabel = null
         confirmAction = null; confirmButton = null; stopButton = null; handoffModeButton = null
         prevPreparationButton = null
         retryAction = null
@@ -1539,6 +1546,12 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     /** Busy-state changes do not change SQLite rows or the current scroll position. */
     private fun refreshInputControls(notify: Boolean = true) {
         val running = controlsLocked || sequenceRunning
+        targetCpLabel?.apply {
+            val cp = activeTargetCp.takeIf { inputPending && !readerCleanupMode }
+            val label = cp?.let { "処理対象 CP $it" }.orEmpty()
+            if (text != label) text = label
+            visibility = if (cp == null) View.GONE else View.VISIBLE
+        }
         stopButton?.isEnabled = running
         stopButton?.visibility = if (running) View.VISIBLE else View.GONE
         prevPreparationButton?.visibility = View.GONE
@@ -1565,12 +1578,14 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         val generation = continuousGeneration
         val session = store.currentSessionId
         retryAction = { requestGoInput(store.item(item.id, session) ?: item, search) }
+        activeTargetCp = GoWorkflowPolicy.expectedCp(OverlayGoSearch.normalize(item.search))
         inputPending = true
         setInputStatus(if (search) "検索式を入力中" else "名前を入力中")
         refreshInputControls()
         fun complete(ok: Boolean, message: String) {
             if (generation != continuousGeneration || session != store.currentSessionId) return
             inputPending = false
+            activeTargetCp = null
             if (ok) retryAction = null
             setInputStatus(if (ok && search) "検索式を入力しました。GOで対象を選んでください" else message)
             refreshInputControls()
@@ -1639,6 +1654,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         val target = if (search) GoTextInputAccessibilityService.Target.SEARCH
             else GoTextInputAccessibilityService.Target.NICKNAME
         val runGeneration = continuousGeneration
+        activeTargetCp = GoWorkflowPolicy.expectedCp(OverlayGoSearch.normalize(item.search))
         inputPending = true
         retryAction = { requestGoInput(store.item(item.id, session) ?: item, search) }
         setInputStatus(null)
@@ -1648,6 +1664,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             if (delivered || runGeneration != continuousGeneration) return@individualRequester
             delivered = true
             inputPending = false
+            activeTargetCp = null
             confirmAction = null; confirmButton?.visibility = View.GONE
             var recorded = false
             if (session == store.currentSessionId) {
@@ -1674,6 +1691,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         if (!accepted) {
             GoAutomationMetrics(app).recordStop(target.name, "SERVICE", "reason_input", detail = "service_unavailable")
             inputPending = false
+            activeTargetCp = null
             stopContinuous()
             refreshInputControls()
             setInputStatus("自動入力にはAndroidのユーザー補助「厳選テキスト入力」の有効化が必要です")
