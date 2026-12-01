@@ -183,6 +183,24 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             return true
         }
 
+        internal fun requestManualIndividualSearch(value: String, onResult: (Boolean, String) -> Unit): Boolean {
+            val service = active ?: return false
+            if (value.isBlank() || value.length > 1024) {
+                service.metrics.recordStop(Target.SEARCH.name, "INPUT", "reason_input", detail = "invalid_input")
+                onResult(false, "入力文字列が空、または長すぎます")
+                return true
+            }
+            service.cancelRequest("新しい個体操作に切り替えました")
+            if (!service.stopControl.showIndividual(value)) {
+                service.stopControl.close()
+                onResult(false, "停止ボタンを表示できないため中止しました")
+            } else service.beginSearchRequest(value) { ok, message ->
+                service.releaseVisualOverlay()
+                onResult(ok, message)
+            }
+            return true
+        }
+
         fun request(target: Target, value: String, onResult: (Boolean, String) -> Unit): Boolean {
             val service = active ?: return false
             if (target == Target.NICKNAME) {
@@ -1998,18 +2016,25 @@ class GoTextInputAccessibilityService : AccessibilityService() {
 
     private fun startIndividual(
         sourceItem: OverlayQueueStore.Item, requestedTarget: Target, continuingSequence: Boolean, finishAfterName: Boolean,
-        skipUnreadableCp: Boolean, reserveKeepTag: () -> Boolean, result: (Boolean, String) -> Unit,
+        skipUnreadableCp: Boolean, reserveKeepTag: () -> Boolean, onResult: (Boolean, String) -> Unit,
     ) {
-        // Automatic writes always reacquire the individual. Only the explicit
-        // manual handoff may type into an editor opened by the user.
+        // Automatic writes require a verified individual. The manual handoff can use an editor opened by the user.
         val target = if (!finishAfterName && sourceItem.nickname.isNotBlank()) Target.SEARCH else requestedTarget
         // Defense in depth: reject a prev-reset expression at the service boundary,
         // even if a future UI accidentally calls the individual SEARCH route.
         if (target == Target.SEARCH && !GoSearchIntent.isIndividualQuery(sourceItem.search)) {
-            result(false, "prev / subprev解除式を個体検索へ渡すことはできません")
+            onResult(false, "prev / subprev解除式を個体検索へ渡すことはできません")
             return
         }
         cancelRequest("新しい個体操作に切り替えました")
+        fun result(ok: Boolean, message: String) {
+            releaseVisualOverlay()
+            onResult(ok, message)
+        }
+        if (!stopControl.showIndividual(sourceItem.search)) {
+            result(false, "停止ボタンを表示できないため中止しました")
+            return
+        }
         val catalog = com.example.pokemonivreader.PokemonCatalog.get(this)
         val normalized = OverlayGoSearch.normalize(sourceItem.search)
         if (!OverlayGoSearch.hasNumericSpecies(normalized)) {
@@ -2024,7 +2049,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 GoWorkflowPolicy.expectedCp(item.search))
             traceEvent("START", "target=${target.name}")
             launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp,
-                SystemClock.elapsedRealtime(), trace, reserveKeepTag, result)
+                SystemClock.elapsedRealtime(), trace, reserveKeepTag, ::result)
             return
         }
         val token = normalized.substringBefore('&').trim()
@@ -2046,7 +2071,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 GoWorkflowPolicy.expectedCp(item.search))
             traceEvent("START", "target=${target.name}")
             launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp,
-                SystemClock.elapsedRealtime(), trace, reserveKeepTag, result)
+                SystemClock.elapsedRealtime(), trace, reserveKeepTag, ::result)
             return
         }
         if (target == Target.NICKNAME) {
@@ -2056,7 +2081,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 GoWorkflowPolicy.expectedCp(item.search))
             traceEvent("START", "target=${target.name}")
             launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp,
-                SystemClock.elapsedRealtime(), trace, reserveKeepTag, result)
+                SystemClock.elapsedRealtime(), trace, reserveKeepTag, ::result)
             return
         }
         val startedAt = SystemClock.elapsedRealtime()
@@ -2089,7 +2114,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             val item = sourceItem.copy(search = namedQuery)
             launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp,
-                startedAt, trace, reserveKeepTag, result)
+                startedAt, trace, reserveKeepTag, ::result)
         }
     }
 
@@ -3162,11 +3187,15 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         }, if(first) 96L else 0L)
     }
 
-    private fun extractBitmap(screenshot: ScreenshotResult): Bitmap? {
+    private fun extractBitmap(screenshot: ScreenshotResult, mask: Rect? = null): Bitmap? {
         val buffer = screenshot.hardwareBuffer
         return try {
             Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)?.let { hardware ->
-                try { hardware.copy(Bitmap.Config.ARGB_8888, false) }
+                try {
+                    hardware.copy(Bitmap.Config.ARGB_8888, mask != null)?.also { bitmap ->
+                        if (mask != null) Canvas(bitmap).drawRect(mask, Paint().apply { color = Color.BLACK })
+                    }
+                }
                 finally { hardware.recycle() }
             }
         } catch (_: Exception) { null } finally { buffer.close() }
@@ -3177,6 +3206,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         screenshotScheduler.schedule {
           try {
             if (!gameInForeground()) { result(null); return@schedule }
+            // The GO-window screenshot omits our popup. Remove its pixels from
+            // display screenshots so the displayed target CP is never OCR evidence.
+            val mask = stopControl.targetPopupBounds()
             takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
                 override fun onFailure(errorCode: Int) {
                     traceEvent("DISPLAY_CAPTURE_ERROR", "code=$errorCode")
@@ -3185,7 +3217,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         else "画面取得エラー:$errorCode。ユーザー補助・画面取得権限を確認してください")
                     result(null)
                 }
-                override fun onSuccess(screenshot: ScreenshotResult) { result(extractBitmap(screenshot)) }
+                override fun onSuccess(screenshot: ScreenshotResult) { result(extractBitmap(screenshot, mask)) }
             })
           } catch (_: Exception) { result(null) }
         }
@@ -3989,6 +4021,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         if(!gameInForeground()) return false
         val x = bounds.centerX()
         val y = bounds.centerY()
+        if (stopControl.targetPopupBounds()?.contains(x, y) == true) {
+            traceEvent("TAP_BLOCKED", "reason=stop_popup")
+            return false
+        }
         if (foreignPipOverlaps(Rect(x, y, x + 1, y + 1))) {
             traceEvent("TAP_BLOCKED", "reason=foreign_pip")
             return false
