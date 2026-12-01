@@ -63,6 +63,11 @@ class GoIndividualWorkflowTest {
   override fun requestForeground(){resumes++}
   override fun observe(result:(GoWorkflowPolicy.Scene?)->Unit){observations++;if(delayObservation)deferred=result else result(scene)}
   override fun enter(target:GoTextInputAccessibilityService.Target,text:String,result:(Boolean,String)->Unit){entered+=target to text;result(true,"verified")}
+  val nicknameHints = mutableListOf<GoNicknameTrigger.Hint?>()
+  override fun enterName(text: String, hint: GoNicknameTrigger.Hint?, result: (Boolean, String) -> Unit) {
+   nicknameHints += hint
+   enter(GoTextInputAccessibilityService.Target.NICKNAME, text, result)
+  }
   override fun submitSearch(){submits++}
   override fun dismissNameKeyboard(){hides++}
   var editorMatches = false
@@ -117,6 +122,24 @@ class GoIndividualWorkflowTest {
 
  private fun strictPort(scene: GoWorkflowPolicy.Scene) = Port(scene).apply {
   strictMutation=true; activeQuery=item.search; chained=true; tagging=true; sequence=true
+ }
+
+ @Test fun onlyAutomaticNameEntryReceivesTheVerifiedDetailHint() {
+  val hint = GoNicknameTrigger.Hint(
+   GoNicknameTrigger.Frame(7, GoWorkflowPolicy.Box(0, 0, 1220, 2712), 1220, 2712, 0),
+   GoButtonMatcher.Box(350, 1080, 860, 1150))
+  val manual = Port(detail(nick = "Stunky").copy(nicknameHint = hint))
+  val manualRun = run(manual, name)
+  assertEquals(listOf<GoNicknameTrigger.Hint?>(null), manual.nicknameHints)
+  manualRun.cancel()
+
+  val automatic = strictPort(scopedList())
+  val automaticRun = run(automatic, search)
+  tick(3)
+  automatic.scene = detail(nick = "Stunky").copy(nicknameHint = hint)
+  tick(2)
+  assertEquals(listOf(hint), automatic.nicknameHints)
+  automaticRun.cancel()
  }
 
  @Test fun interruptedAfterNameSaveResumesOnlyMissingTag() {

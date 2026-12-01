@@ -22,7 +22,8 @@ internal object GoWorkflowPolicy {
         val appraisal: Box? = null, val menu: Box? = null, val tag: Box? = null, val tagList: Boolean = false,
         val selectAll: Box? = null, val bulkTag: Box? = null, val selectedCount: Int? = null,
         val prev: Box? = null, val prevSelected: Boolean? = null, val tagDone: Box? = null,
-        val tagPickerCount: Int? = null, val observedIvs: String? = null
+        val tagPickerCount: Int? = null, val observedIvs: String? = null,
+        val nicknameHint: GoNicknameTrigger.Hint? = null
     )
     data class Card(val cp: Int?, val box: Box, val label: String = "", val anchor: Box = box)
     data class Choice(val index: Int, val x: Float = .5f, val y: Float = .5f)
@@ -273,10 +274,12 @@ internal object GoWorkflowPolicy {
     fun progress(scene: Scene): String = "一覧:${if (scene.list) "検出" else "未検出"} / 件数:${scene.count ?: "不明"}" +
         " / カード:${scene.cards.size} / CP読取:${scene.cards.count { it.cp != null }} / HPバー:${scene.visualCount} / キーボード:${if (scene.keyboard) "開" else "閉"}"
 
-    fun nameOnDetail(s: Scene): String? = s.lines.filter { it.box.cy in
+    fun nameOnDetail(s: Scene): String? = detailNameLine(s)?.text
+
+    fun detailNameLine(s: Scene): Line? = s.lines.filter { it.box.cy in
         (s.height * .25f).toInt()..(s.height * .46f).toInt() && it.text.isNotBlank() &&
             !hpLabel.containsMatchIn(it.text) && cpValue(it.text) == null && it.text.any { c -> c.isLetter() } }
-        .singleOrNull()?.text
+        .singleOrNull()
 
     fun matchesDetailNickname(scene: Scene, nickname: String): Boolean {
         if (scene.width <= 0 || scene.height <= 0 || nickname.isBlank()) return false
@@ -401,6 +404,8 @@ internal class GoIndividualWorkflow(
         fun observationIssue(): String = "画面取得またはOCRの結果がありません"
         fun observe(result: (GoWorkflowPolicy.Scene?) -> Unit)
         fun enter(target: GoTextInputAccessibilityService.Target, text: String, result: (Boolean, String) -> Unit)
+        fun enterName(text: String, hint: GoNicknameTrigger.Hint?, result: (Boolean, String) -> Unit) =
+            enter(GoTextInputAccessibilityService.Target.NICKNAME, text, result)
         fun dismissNameKeyboard() {}
         fun verifiedNameEditor(): Boolean = false
         fun canRecoverNameEdit(): Boolean = false
@@ -567,13 +572,13 @@ internal class GoIndividualWorkflow(
             }
         }
     }
-    private fun enterName() {
+    private fun enterName(hint: GoNicknameTrigger.Hint? = null) {
         namePhase=true
         if(!GoWorkflowPolicy.validNickname(item.nickname)){finish(false,"名前は12文字以内で指定してください");return}
         stage = Stage.NAME_INPUT
         port.hint("名前欄を確認・置換しています")
-        port.enter(GoTextInputAccessibilityService.Target.NICKNAME, item.nickname) { ok, message ->
-            if (closed) return@enter
+        port.enterName(item.nickname, hint) { ok, message ->
+            if (closed) return@enterName
             if (!ok) finish(false, message) else {
                 stage = Stage.NAME_CONFIRM; repeats = 0; deadline = now() + 25_000L
                 port.hint("名前を照合しました。ゲーム側OKを確認中"); pump.wake()
@@ -867,7 +872,7 @@ internal class GoIndividualWorkflow(
                 } else if (verifyMutation && GoWorkflowPolicy.nameOnDetail(s)?.let(GoWorkflowPolicy::normalized) ==
                     GoWorkflowPolicy.normalized(item.nickname)) {
                     blocked("現在の名前と設定した名前の表記を確認中")
-                } else enterName()
+                } else enterName(s.nicknameHint)
             }
             Stage.NAME_CONFIRM, Stage.SAVE -> {
                 if (savedName(s)) {

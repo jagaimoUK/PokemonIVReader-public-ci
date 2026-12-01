@@ -208,7 +208,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
 
     private val main = Handler(Looper.getMainLooper())
     private val screenshotScheduler = GoScreenshotScheduler(main)
-    private var generation = 0
+    @Volatile private var generation = 0
     private val visionWorker = Executors.newSingleThreadExecutor()
     private var learning: GoButtonLearningOverlay? = null
     private var learningNameDialog: android.app.AlertDialog? = null
@@ -2157,6 +2157,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             override fun observe(result: (GoWorkflowPolicy.Scene?) -> Unit) = observeScene(result)
             override fun enter(target: Target, text: String, result: (Boolean, String) -> Unit) =
                 beginRequest(target,text,result)
+            override fun enterName(text: String, hint: GoNicknameTrigger.Hint?, result: (Boolean, String) -> Unit) =
+                beginRequest(Target.NICKNAME, text, hint, result)
             override fun submitSearch() = submitVerifiedSearch()
             override fun openAppraisal(scene: GoWorkflowPolicy.Scene): Boolean {
                 val box = scene.appraisal ?: scene.menu ?: return false
@@ -2262,6 +2264,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         val imeBounds: List<Rect> = emptyList(),
         val capturedAt: Long = SystemClock.elapsedRealtime()) {
         val source: String get() = if (windowId == null) "DISPLAY" else "GO_WINDOW"
+        fun nicknameFrame() = GoNicknameTrigger.Frame(windowId,
+            GoWorkflowPolicy.Box(displayBounds.left, displayBounds.top, displayBounds.right, displayBounds.bottom),
+            bitmap.width, bitmap.height, capturedAt)
         fun toDisplay(pixelBounds: Rect): Rect {
             val scaleX = displayBounds.width().toFloat() / bitmap.width
             val scaleY = displayBounds.height().toFloat() / bitmap.height
@@ -2368,7 +2373,12 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    private fun beginRequest(target: Target, rawValue: String, result: (Boolean, String) -> Unit) {
+    private fun beginRequest(target: Target, rawValue: String, result: (Boolean, String) -> Unit) =
+        beginRequest(target, rawValue, null, result)
+
+    private fun beginRequest(
+        target: Target, rawValue: String, nicknameHint: GoNicknameTrigger.Hint?, result: (Boolean, String) -> Unit,
+    ) {
         val value=if(target==Target.SEARCH)GoHoldSearch.exclude(rawValue)else rawValue
         val standalone = workflow == null && bulkWorkflow == null && sendWorkflow == null
         if (learning != null || learningPending) {
@@ -2399,6 +2409,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         }
         inputEvent("BEGIN", "ime=$keyboardAtStart")
         var waitingForGame = false
+        var inputScreenEpoch = 0
         var editorOpenedLogged = false
         fun awaitGame(): Boolean {
             if (gameInForeground()) {
@@ -2407,7 +2418,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 inputClock.resume()
                 return false
             }
-            if (!waitingForGame) inputEvent("WAITING_FOR_GO")
+            if (!waitingForGame) {
+                inputEvent("WAITING_FOR_GO")
+                inputScreenEpoch++
+            }
             waitingForGame = true
             inputClock.pause(); clearVerifiedEditor(); resumeGame()
             return true
@@ -2506,9 +2520,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
 
             if (!gameForeground) {
-                if (!waitingForGame) inputEvent("WAITING_FOR_GO")
-                waitingForGame = true
-                inputClock.pause(); resumeGame(); inputPump?.schedule(250)
+                awaitGame()
+                inputPump?.schedule(250)
                 return
             }
             inputEvent("EDITOR_CHECK", "root=${root != null} ime=$keyboardShown goEditor=$gameEditor" +
@@ -2680,9 +2693,19 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             if (!screenshotPending && gameForeground && Build.VERSION.SDK_INT >= 30 &&
                 triggerRetry.begin(SystemClock.elapsedRealtime(),keyboardShown)) {
                 screenshotPending = true
-                detectVisualTrigger(target, requestId) { bounds ->
+                val epoch = inputScreenEpoch
+                val deadline = SystemClock.elapsedRealtime() + INPUT_WAIT_MS - (inputClock.now() - startedAt)
+                val requestCapture = if (target == Target.NICKNAME) {
+                    { callback: (Rect?) -> Unit ->
+                        detectNicknameTrigger(requestId, deadline, nicknameHint,
+                            { !writing && inputScreenEpoch == epoch }, callback)
+                    }
+                } else {
+                    { callback: (Rect?) -> Unit -> detectSearchTrigger(requestId, callback) }
+                }
+                requestCapture trigger@{ bounds ->
                     screenshotPending = false
-                    if (requestId != generation) return@detectVisualTrigger
+                    if (requestId != generation) return@trigger
                     inputEvent("VISUAL_TRIGGER", "found=${bounds != null}")
                     if (bounds != null && gameInForeground() && !keyboardVisible() &&
                         inputClock.now() - startedAt < INPUT_WAIT_MS) {
@@ -2694,7 +2717,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                                 inputPump?.wake()
                             }
                         })
-                        if (clicked) return@detectVisualTrigger
+                        if (clicked) return@trigger
                     }
                     triggerRetry.complete(SystemClock.elapsedRealtime())
                     inputPump?.wake()
@@ -3120,7 +3143,74 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     }
 
     @android.annotation.TargetApi(30)
-    private fun detectVisualTrigger(target: Target, requestId: Int, result: (Rect?) -> Unit) {
+    private fun detectNicknameTrigger(
+        requestId: Int, deadline: Long, hint: GoNicknameTrigger.Hint?, inScope: () -> Boolean,
+        result: (Rect?) -> Unit,
+    ) {
+        val startedAt = SystemClock.elapsedRealtime()
+        val trace = automationTrace
+        fun report(status: String, capture: Long, queued: Long = 0, match: Long = 0, usedHint: Boolean = false) {
+            val now = SystemClock.elapsedRealtime()
+            trace?.add(now, "INPUT_NICKNAME", "PENCIL_DETECTION",
+                "status=$status captureMs=$capture workerWaitMs=$queued matchMs=$match totalMs=${now - startedAt} hint=$usedHint")
+        }
+        captureGameScreen { frame ->
+            val receivedAt = SystemClock.elapsedRealtime()
+            val captureMs = receivedAt - startedAt
+            fun screenCurrent() = requestId == generation && inScope() && gameInForeground() &&
+                !keyboardVisible() && frame?.let(::frameCurrent) != false
+            if (frame == null || !screenCurrent() || visionWorker.isShutdown) {
+                frame?.bitmap?.recycle()
+                val status = when {
+                    !screenCurrent() -> "screen_changed"
+                    receivedAt >= deadline -> "input_deadline"
+                    else -> "capture_unavailable"
+                }
+                report(status, captureMs)
+                result(null)
+                return@captureGameScreen
+            }
+            val bitmap = frame.bitmap
+            val name = hint?.forFrame(frame.nicknameFrame())
+            fun expiredAt(now: Long) = GoNicknameTrigger.invalid(now, frame.capturedAt, deadline,
+                requestId == generation)
+            try {
+                visionWorker.execute {
+                    val workerAt = SystemClock.elapsedRealtime()
+                    val initial = expiredAt(workerAt)
+                    val match = if (initial != null) null else runCatching {
+                        val templates = buttonTemplates.load(GoLearningTarget.NICKNAME)
+                        val gray = GoButtonTemplateStore.gray(bitmap)
+                        GoButtonMatcher.detectPencil(gray, templates, name) {
+                            expiredAt(SystemClock.elapsedRealtime()) != null
+                        }?.box?.let { b ->
+                            val sx = bitmap.width.toFloat() / gray.width
+                            val sy = bitmap.height.toFloat() / gray.height
+                            frame.toDisplay(Rect((b.left * sx).roundToInt(), (b.top * sy).roundToInt(),
+                                (b.right * sx).roundToInt(), (b.bottom * sy).roundToInt()))
+                        }
+                    }.getOrNull()
+                    val matchedAt = SystemClock.elapsedRealtime()
+                    main.post {
+                        val invalid = GoNicknameTrigger.invalid(SystemClock.elapsedRealtime(),
+                            frame.capturedAt, deadline, screenCurrent())
+                        bitmap.recycle()
+                        val status = invalid?.name?.lowercase() ?: if (match != null) "found" else "no_unique_match"
+                        report(status, captureMs, workerAt - receivedAt,
+                            if (initial == null) matchedAt - workerAt else 0, name != null)
+                        result(match.takeIf { invalid == null })
+                    }
+                }
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                bitmap.recycle()
+                report("worker_unavailable", captureMs)
+                result(null)
+            }
+        }
+    }
+
+    @android.annotation.TargetApi(30)
+    private fun detectSearchTrigger(requestId: Int, result: (Rect?) -> Unit) {
         val capturedAt = SystemClock.elapsedRealtime()
         captureGameScreen { frame ->
             val bitmap = frame?.bitmap
@@ -3130,18 +3220,13 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             visionWorker.execute {
                 val match = try {
-                    val templates = buttonTemplates.load(GoLearningTarget.valueOf(target.name))
+                    val templates = buttonTemplates.load(GoLearningTarget.SEARCH)
                     val image = GoButtonTemplateStore.gray(bitmap)
                     val ratio = image.width.toFloat() / bitmap.width
-                    val region = if (target == Target.SEARCH)
-                        GoButtonMatcher.Box(0, 0, image.width, (image.height * .32f).toInt()) else null
-                    val detected = region?.let {
-                        GoButtonMatcher.detect(image, templates, region = it, minScore = .88f)
-                    } ?: GoButtonMatcher.detect(image, templates,
-                        contrastInvariant = target == Target.NICKNAME, dense = true, minScore = .82f)
-                        ?: if (target == Target.SEARCH)
-                            GoButtonMatcher.detect(image, templates, contrastInvariant = true, dense = true, minScore = .82f)
-                        else null
+                    val region = GoButtonMatcher.Box(0, 0, image.width, (image.height * .32f).toInt())
+                    val detected = GoButtonMatcher.detect(image, templates, region = region, minScore = .88f)
+                        ?: GoButtonMatcher.detect(image, templates, dense = true, minScore = .82f)
+                        ?: GoButtonMatcher.detect(image, templates, contrastInvariant = true, dense = true, minScore = .82f)
                     detected?.box?.let { b ->
                         Rect((b.left / ratio).toInt(), (b.top / ratio).toInt(),
                             (b.right / ratio).toInt(), (b.bottom / ratio).toInt())
@@ -3157,14 +3242,14 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         bitmap.recycle(); result(displayMatch)
                     } else {
                         // OCR receives unobstructed GO pixels as well.
-                        detectOcrTrigger(frame, target, requestId, capturedAt, result)
+                        detectOcrSearchTrigger(frame, requestId, capturedAt, result)
                     }
                 }
             }
         }
     }
 
-    private fun detectOcrTrigger(frame: CapturedFrame, target: Target, requestId: Int,
+    private fun detectOcrSearchTrigger(frame: CapturedFrame, requestId: Int,
         capturedAt: Long, result: (Rect?) -> Unit) {
         val bitmap = frame.bitmap
         try {
@@ -3178,9 +3263,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     val matches = lines.filter { line ->
                         val b = line.boundingBox
                         b != null && b.width() > 0 && b.height() > 0 && !dialog &&
-                            if (target == Target.SEARCH)
-                                GoInputLabels.isSearch(line.text) && b.centerY() < bitmap.height * .4f
-                            else GoInputLabels.isRename(line.text)
+                            GoInputLabels.isSearch(line.text) && b.centerY() < bitmap.height * .4f
                     }
                     result(matches.singleOrNull()?.boundingBox?.let(frame::toDisplay))
                 }
@@ -3618,7 +3701,12 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         selectAllImage != null -> "template"
                         else -> "none"
                     })
-                    val mapped = sendEvidence.scene.copy(appraisal=appraisal?.let(::map),menu=menuBox?.let(::map),tag=tagged.tag?.let(::map),prev=tagged.prev?.let(::map),tagDone=tagged.tagDone?.let(::map),selectAll=selectAll,bulkTag=tagged.bulkTag?.let(::map),lines=base.lines.map { it.copy(box=map(it.box)) },
+                    val nicknameHint = if (individualStage == GoIndividualWorkflow.Stage.DETAIL &&
+                        base.detail && !base.rename && !keyboard) GoWorkflowPolicy.detailNameLine(base)?.box?.let {
+                        GoNicknameTrigger.Hint(frame.nicknameFrame(),
+                            GoButtonMatcher.Box(it.left, it.top, it.right, it.bottom))
+                    } else null
+                    val mapped = sendEvidence.scene.copy(nicknameHint=nicknameHint,appraisal=appraisal?.let(::map),menu=menuBox?.let(::map),tag=tagged.tag?.let(::map),prev=tagged.prev?.let(::map),tagDone=tagged.tagDone?.let(::map),selectAll=selectAll,bulkTag=tagged.bulkTag?.let(::map),lines=base.lines.map { it.copy(box=map(it.box)) },
                         cards=base.cards.map { it.copy(box=map(it.box),anchor=map(it.anchor)) }.filter { card ->
                             keyboardBounds().none { ime -> Rect.intersects(ime,Rect(card.box.left,card.box.top,card.box.right,card.box.bottom)) }
                         },
