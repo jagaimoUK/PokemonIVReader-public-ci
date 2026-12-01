@@ -14,6 +14,8 @@ internal class BoxReverseCheckpoint(context: Context) {
         val saved: Int,
         val lastTapPoint: Pair<Float, Float>? = null,
         val lastSavedLabel: String? = null,
+        val collectingCps: Boolean = false,
+        val automaticIvStart: Boolean = true,
     ) {
         val total: Int get() = collectedCps.size
         val remaining: Int get() = (cpIndex + 1).coerceIn(0, total)
@@ -21,7 +23,8 @@ internal class BoxReverseCheckpoint(context: Context) {
         val nextCp: Int? get() = collectedCps.getOrNull(cpIndex)
 
         fun toResumeState(): BoxReverseAutoScan.ResumeState =
-            BoxReverseAutoScan.ResumeState(collectedCps, cpIndex, saved, lastTapPoint, lastSavedLabel = lastSavedLabel)
+            BoxReverseAutoScan.ResumeState(collectedCps, cpIndex, saved, lastTapPoint,
+                lastSavedLabel = lastSavedLabel, collectingCps = collectingCps, automaticIvStart = automaticIvStart)
 
         fun progressSummary(): String = buildString {
             append("評価保存 ${saved}体・残り ${remaining}/${total}体")
@@ -72,7 +75,8 @@ internal class BoxReverseCheckpoint(context: Context) {
             obj.getDouble("tapX").toFloat() to obj.getDouble("tapY").toFloat()
         } else null
         val lastSavedLabel = obj.optString("lastSavedLabel", "").takeIf { it.isNotBlank() }
-        State(cps, cpIndex, saved, tap, lastSavedLabel)
+        State(cps, cpIndex, saved, tap, lastSavedLabel,
+            obj.optBoolean("collectingCps", false), obj.optBoolean("automaticIvStart", true))
     }.getOrNull()
 
     fun save(state: State): Boolean {
@@ -85,6 +89,8 @@ internal class BoxReverseCheckpoint(context: Context) {
             .put("cps", cpsJson)
             .put("cpIndex", state.cpIndex)
             .put("saved", state.saved)
+            .put("collectingCps", state.collectingCps)
+            .put("automaticIvStart", state.automaticIvStart)
         state.lastTapPoint?.let { (x, y) ->
             obj.put("tapX", x.toDouble()).put("tapY", y.toDouble())
         }
@@ -108,16 +114,19 @@ internal class BoxReverseCheckpoint(context: Context) {
 
         fun missingCpPosition(cps: List<Int?>, index: Int): String {
             val row = index / 3
-            val fromTop = row + 1
-            val fromBottom = (cps.lastIndex / 3) - row + 1
-            val position = if (fromTop <= fromBottom) "上から${fromTop}行目" else "下から${fromBottom}行目"
             val column = listOf("左", "中央", "右")[index % 3]
-            val above = if (row == 0) emptyList() else cps.subList((row - 1) * 3, row * 3)
-            val anchor = if (above.any { it != null }) {
-                val labels = above.joinToString("／") { it?.let { cp -> "CP$cp" } ?: "未認識" }
-                "（上の行 $labels の下）"
-            } else ""
-            return "$position・$column$anchor"
+            if (row == 0) return "一覧の先頭行・$column"
+            fun rowLabel(start: Int, end: Int): String? =
+                cps.subList(start, end).takeIf { values -> values.any { it != null } }
+                    ?.joinToString("／") { it?.let { cp -> "CP$cp" } ?: "未認識" }
+            rowLabel((row - 1) * 3, row * 3)?.let { return "$it のすぐ下・$column" }
+            rowLabel(row * 3, minOf((row + 1) * 3, cps.size))?.let { return "同じ行 $it・$column" }
+            if ((row + 1) * 3 < cps.size) {
+                rowLabel((row + 1) * 3, minOf((row + 2) * 3, cps.size))?.let {
+                    return "$it のすぐ上・$column"
+                }
+            }
+            return "近くにCPの目印なし・$column"
         }
 
         private const val KEY = "box_reverse_checkpoint_v1"

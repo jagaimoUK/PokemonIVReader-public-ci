@@ -15,9 +15,14 @@ import com.example.pokemonivreader.overlayqueue.GoHoldWorkflow
 internal class BoxReverseAutoScan(
     private val handler: Handler,
     private val port: Port,
+    private val automaticIvStart: Boolean = true,
     private val done: (String, Boolean) -> Unit,
 ) {
-    data class BoxPageResult(val rows: List<BoxGridCpReader.BoxRow>, val lastTapPoint: Pair<Float, Float>?)
+    data class BoxPageResult(
+        val rows: List<BoxGridCpReader.BoxRow>,
+        val lastTapPoint: Pair<Float, Float>?,
+        val cardTapPoint: (Int, Int) -> Pair<Float, Float>? = { _, _ -> null },
+    )
     data class ResumeState(
         val collectedCps: List<Int?>,
         val cpIndex: Int,
@@ -25,6 +30,8 @@ internal class BoxReverseAutoScan(
         val lastTapPoint: Pair<Float, Float>? = null,
         val unboundedReverse: Boolean = false,
         val lastSavedLabel: String? = null,
+        val collectingCps: Boolean = false,
+        val automaticIvStart: Boolean = true,
     )
 
     data class ScanSummary(
@@ -49,7 +56,9 @@ internal class BoxReverseAutoScan(
         CAPTURE_DETAIL, HOLDING, SWIPE_PREV, WAIT_PREV, STOPPED
     }
 
-    enum class BoxCpDecision { STOP, CONTINUE, RETRY_LIST }
+    enum class BoxCpDecision { STOP, CONTINUE, COLLECT }
+
+    data class BoxCpReview(val positions: List<String>, val nextIndividual: String?, val message: String?)
 
     interface Port {
         fun foreground(): Boolean
@@ -64,7 +73,10 @@ internal class BoxReverseAutoScan(
         fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit)
         fun captureDetail(frame: ReaderAutoScan.Frame, recordId: String, cpOverride: Int?,
                           result: (OverlayIvProcessor.Outcome) -> Unit) = capture(recordId, cpOverride, result)
-        fun reviewMissingBoxCps(positions: List<String>, result: (BoxCpDecision) -> Unit) = result(BoxCpDecision.CONTINUE)
+        fun reviewBoxCps(review: BoxCpReview, result: (BoxCpDecision) -> Unit) = result(BoxCpDecision.CONTINUE)
+        fun readManualBoxPage(result: (BoxPageResult?) -> Unit) = readBoxPage(result)
+        fun showReturnToBox(enabled: Boolean) {}
+        fun dismissBoxCpReview() {}
         fun readOpenIndividualCp(result: (Int?) -> Unit) = result(null)
         fun holdCurrent(
             expected: ReaderAutoScan.Frame,
@@ -112,10 +124,14 @@ internal class BoxReverseAutoScan(
     private var pagesScanned = 0
     private var scrollAttempts = 0
     private var bottomConfirmRetries = 0
-    private enum class BoxPass { FIRST, UP, DOWN }
-    private var boxPass = BoxPass.FIRST
+    private var returningToBottom = false
+    private var seekingTarget = false
+    private var seekUp = false
+    private var seekAttempts = 0
     private var checkingBottom = false
-    private var proceedAfterBottomCheck = false
+    private var collectingCps = false
+    private var returnRequested = false
+    private var navigatingFromReview = false
     private var carefulScroll = false
     private val captureHistory = mutableListOf<String>()
 
@@ -180,6 +196,13 @@ internal class BoxReverseAutoScan(
             lastTapPoint = resumeState.lastTapPoint
             lastSavedLabel = resumeState.lastSavedLabel
             unboundedReverse = false
+            if (resumeState.collectingCps) {
+                collector.restore(collectedCps)
+                collectingCps = true
+                reviewBoxCps("Pokémon GOで同じボックス一覧を開いてください。")
+                return
+            }
+            port.showReturnToBox(true)
             checkingResumeTarget = true
             detailWaitSince = now()
             appraisalOpens = 0
@@ -195,6 +218,31 @@ internal class BoxReverseAutoScan(
         }
         port.hint("ボックスCPを読み取り中…")
         schedule(0)
+    }
+
+    fun requestBoxCollection() {
+        if (unboundedReverse || cpIndex !in collectedCps.indices || collectingCps || stage == Stage.STOPPED) return
+        returnRequested = true
+        if (!busy) returnToBox()
+        else port.hint("実行中の読み取りが終わったらCP収集に戻ります")
+    }
+
+    private fun returnToBox() {
+        returnRequested = false
+        handler.removeCallbacks(tick)
+        collector.restore(collectedCps)
+        detailRetries = 0
+        appraisalBeforeHold = null
+        candidate = null
+        checkingResumeTarget = false
+        recordId = java.util.UUID.randomUUID().toString()
+        collectingCps = true
+        reviewBoxCps("Pokémon GOで評価画面を閉じ、同じボックス一覧を開いてください。")
+    }
+
+    private fun saveProgress() {
+        port.saveCheckpoint(ResumeState(collectedCps, cpIndex, saved, lastTapPoint,
+            lastSavedLabel = lastSavedLabel, collectingCps = collectingCps, automaticIvStart = automaticIvStart))
     }
 
     fun cancel() {
@@ -257,7 +305,7 @@ internal class BoxReverseAutoScan(
         if (reason == StopReason.COMPLETED) {
             runCatching { port.clearCheckpoint() }
         } else if (!unboundedReverse && collectedCps.isNotEmpty() && cpIndex in collectedCps.indices) {
-            runCatching { port.saveCheckpoint(ResumeState(collectedCps, cpIndex, saved, lastTapPoint, lastSavedLabel = lastSavedLabel)) }
+            runCatching { saveProgress() }
         }
         if (collectedCps.isEmpty() && collector.rowCount() > 0) {
             collectedCps = collector.flattenedCps()
@@ -297,6 +345,10 @@ internal class BoxReverseAutoScan(
             stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
             return
         }
+        if (returnRequested && !busy) {
+            returnToBox()
+            return
+        }
         if (stage == Stage.WAIT_DETAIL && now() - detailWaitSince >= DETAIL_TIMEOUT_MS) {
             stop("評価画面を確認できませんでした。GOで対象個体の評価画面を開いてください", StopReason.FRAME_UNAVAILABLE)
             return
@@ -322,16 +374,19 @@ internal class BoxReverseAutoScan(
                 stage = Stage.READING_BOX_PAGE
                 busy = true
                 handler.postDelayed(captureTimeout, 20_000L)
-                port.readBoxPage { page ->
-                    if (stage != Stage.READING_BOX_PAGE) return@readBoxPage
+                val onPage: (BoxPageResult?) -> Unit = read@{ page ->
+                    if (stage != Stage.READING_BOX_PAGE) return@read
                     handler.removeCallbacks(captureTimeout)
                     busy = false
                     if (!port.foreground()) {
                         stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
-                        return@readBoxPage
+                        return@read
                     }
-                    handleBoxPage(page, boxFrame)
+                    val result = page ?: BoxPageResult(emptyList(), null)
+                    if (seekingTarget) seekBoxTarget(result, port.frame() ?: boxFrame)
+                    else handleBoxPage(result, boxFrame)
                 }
+                if (seekingTarget || returningToBottom) port.readManualBoxPage(onPage) else port.readBoxPage(onPage)
                 if (busy) schedule()
             }
             Stage.READING_BOX_PAGE -> schedule()
@@ -371,10 +426,9 @@ internal class BoxReverseAutoScan(
                             performBoxScroll()
                         } else {
                             bottomConfirmRetries = 0
-                            if (boxPass == BoxPass.UP) {
-                                boxPass = BoxPass.DOWN
-                                scrollBaseline = frame
-                                performBoxScroll()
+                            if (seekingTarget) {
+                                seekingTarget = false
+                                reviewBoxCps("次の個体まで移動できませんでした。対象を画面に表示してください。")
                             } else {
                                 checkingBottom = true
                                 stage = Stage.SCAN_BOX
@@ -535,7 +589,7 @@ internal class BoxReverseAutoScan(
     private fun handleBoxPage(page: BoxPageResult, frame: ReaderAutoScan.Frame) {
         val incompleteRow = page.rows.any { row -> row.cps.take(row.cps.indexOfLast { it != null } + 1).any { it == null } }
         val unread = page.rows.isEmpty() || (checkingBottom &&
-            (page.lastTapPoint == null || !collector.repairPage(page.rows, atBottom = true)))
+            (page.lastTapPoint == null || !collector.repairPage(page.rows, atBottom = true, extendBottom = !returningToBottom)))
         if (unread || (!checkingBottom && incompleteRow && boxReadRetries == 0)) {
             if (++boxReadRetries < MAX_RETRIES) {
                 port.hint("ボックス一覧の表示が落ち着いてから再読取します")
@@ -554,34 +608,25 @@ internal class BoxReverseAutoScan(
         if (checkingBottom) {
             checkingBottom = false
             lastTapPoint = page.lastTapPoint
-            beginReverseFromBottom()
+            if (returningToBottom) {
+                returningToBottom = false
+                openBoxCard(checkNotNull(page.lastTapPoint))
+            } else beginReverseFromBottom()
             return
         }
-        if (boxPass == BoxPass.FIRST) collector.appendPage(page.rows) else collector.repairPage(page.rows)
+        if (!returningToBottom) collector.appendPage(page.rows)
         bottomConfirmRetries = 0
         carefulScroll = retried || incompleteRow || page.rows.last().cps.any { it == null }
         scrollBaseline = port.frame() ?: frame
-        port.hint(if (boxPass == BoxPass.FIRST) "ボックスCP収集中（${collector.flattenedCps().size}件）"
-            else "ボックス一覧をゆっくり再読取中")
-        performBoxScroll()
-    }
-
-    private fun startBoxRescan() {
-        val frame = port.frame() ?: run {
-            stop("再読取するボックス一覧を確認できませんでした", StopReason.FRAME_UNAVAILABLE)
-            return
-        }
-        boxPass = BoxPass.UP
-        bottomConfirmRetries = 0
-        scrollBaseline = frame
-        stage = Stage.SCAN_BOX
+        port.hint(if (returningToBottom) "個体値読み取りを始めるため最下部へ移動中"
+            else "ボックスCP収集中（${collector.flattenedCps().size}件）")
         performBoxScroll()
     }
 
     private fun performBoxScroll() {
         scrollAttempts++
         busy = true
-        port.scrollBox(up = boxPass == BoxPass.UP, careful = carefulScroll || boxPass != BoxPass.FIRST) { ok ->
+        port.scrollBox(up = seekingTarget && seekUp, careful = carefulScroll || returningToBottom || seekingTarget) { ok ->
             if (stage == Stage.STOPPED) return@scrollBox
             busy = false
             if (!ok) {
@@ -604,40 +649,135 @@ internal class BoxReverseAutoScan(
             stop("ボックスのCPまたは最終カード位置を特定できませんでした", StopReason.BOX_EMPTY)
             return
         }
-        val missing = collectedCps.indices.filter { collectedCps[it] == null }
-        if (missing.isEmpty() || proceedAfterBottomCheck) {
-            openLastCard(tap)
-            return
+        cpIndex = collectedCps.lastIndex
+        if (automaticIvStart && collectedCps.none { it == null }) {
+            openBoxCard(tap)
+        } else {
+            collectingCps = true
+            reviewBoxCps()
         }
+    }
+
+    private fun reviewBoxCps(message: String? = null) {
         stage = Stage.REVIEW_BOX_CPS
-        val positions = missing.map { index ->
+        port.showReturnToBox(false)
+        runCatching { saveProgress() }
+        val positions = collectedCps.indices.filter { collectedCps[it] == null }.map { index ->
             BoxReverseCheckpoint.missingCpPosition(collectedCps, index)
         }
-        port.reviewMissingBoxCps(positions) { decision ->
-            if (stage != Stage.REVIEW_BOX_CPS) return@reviewMissingBoxCps
+        val target = if (cpIndex != collectedCps.lastIndex) {
+            collectedCps.getOrNull(cpIndex)?.let { "再開する個体は CP$it（${BoxReverseCheckpoint.missingCpPosition(collectedCps, cpIndex)}）" }
+        } else null
+        port.reviewBoxCps(BoxCpReview(positions, target, message)) { decision ->
+            if (decision == BoxCpDecision.STOP && stage in setOf(Stage.REVIEW_BOX_CPS, Stage.READING_BOX_PAGE)) {
+                cancel()
+                return@reviewBoxCps
+            }
+            if (stage != Stage.REVIEW_BOX_CPS) return@reviewBoxCps
             if (!port.foreground()) {
                 stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
-                return@reviewMissingBoxCps
+                return@reviewBoxCps
             }
             when (decision) {
-                BoxCpDecision.STOP -> stop("評価の読み取りを開始せず停止しました", StopReason.USER_STOP)
-                BoxCpDecision.CONTINUE -> {
-                    // The list may have shifted while the dialog was visible.
-                    proceedAfterBottomCheck = true
-                    checkingBottom = true
-                    stage = Stage.SCAN_BOX
-                    schedule(350L)
-                }
-                BoxCpDecision.RETRY_LIST -> startBoxRescan()
+                BoxCpDecision.STOP -> cancel()
+                BoxCpDecision.COLLECT -> collectManualBoxPage(startWhenReady = false)
+                BoxCpDecision.CONTINUE -> if (positions.isEmpty()) collectManualBoxPage(startWhenReady = true)
             }
         }
     }
 
-    private fun openLastCard(tap: Pair<Float, Float>) {
-        cpIndex = collectedCps.lastIndex
-        runCatching { port.saveCheckpoint(ResumeState(collectedCps, cpIndex, saved, lastTapPoint, lastSavedLabel = lastSavedLabel)) }
+    private fun collectManualBoxPage(startWhenReady: Boolean) {
+        val previousFrame = port.frame()
+        if (previousFrame?.appraisal == true) {
+            reviewBoxCps("Pokémon GOで評価画面を閉じ、同じボックス一覧を開いてください。")
+            return
+        }
+        stage = Stage.READING_BOX_PAGE
+        handler.postDelayed(captureTimeout, 20_000L)
+        port.readManualBoxPage { page ->
+            if (stage != Stage.READING_BOX_PAGE) return@readManualBoxPage
+            handler.removeCallbacks(captureTimeout)
+            if (!port.foreground()) {
+                stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
+                return@readManualBoxPage
+            }
+            val offset = page?.let { collector.repairPageOffset(it.rows) }
+            if (page == null || offset == null) {
+                reviewBoxCps("一覧を照合できません。CPの目印とその前後が見えるようにして再収集してください。")
+                return@readManualBoxPage
+            }
+            val before = collectedCps.count { it == null }
+            val repaired = collector.flattenedCps()
+            // Manual recollection fills existing slots only, including in an interrupted session.
+            collectedCps = collectedCps.mapIndexed { index, cp -> cp ?: repaired.getOrNull(index) }
+            val remaining = collectedCps.count { it == null }
+            if (remaining != 0 || (!startWhenReady && !(automaticIvStart && before > 0))) {
+                reviewBoxCps(if (before > remaining) "${before - remaining}件を補完しました。" else "今回新しく読めたCPはありません。")
+                return@readManualBoxPage
+            }
+            runCatching { saveProgress() }
+            val frame = port.frame()
+            if (previousFrame != null && frame != null && !previousFrame.signature.same(frame.signature)) {
+                reviewBoxCps("一覧が動きました。位置を合わせて「個体値読み取りへ」を押してください。")
+                return@readManualBoxPage
+            }
+            if (cpIndex == collectedCps.lastIndex) {
+                if (frame == null) {
+                    reviewBoxCps("現在のボックス一覧を確認できませんでした。")
+                    return@readManualBoxPage
+                }
+                port.dismissBoxCpReview()
+                returningToBottom = true
+                scrollBaseline = frame
+                bottomConfirmRetries = 0
+                boxReadRetries = 0
+                stage = Stage.SCAN_BOX
+                performBoxScroll()
+            } else {
+                seekingTarget = true
+                seekAttempts = 0
+                seekBoxTarget(page, frame, offset)
+            }
+        }
+    }
+
+    private fun seekBoxTarget(
+        page: BoxPageResult,
+        frame: ReaderAutoScan.Frame?,
+        offset: Int? = collector.repairPageOffset(page.rows),
+    ) {
+        val targetRow = cpIndex / 3
+        val column = cpIndex % 3
+        val row = offset?.let { targetRow - it }
+        val tap = row?.takeIf { page.rows.getOrNull(it)?.cps?.getOrNull(column) == collectedCps[cpIndex] }
+            ?.let { page.cardTapPoint(it, column) }
+        if (tap != null) {
+            seekingTarget = false
+            openBoxCard(tap)
+            return
+        }
+        if (frame == null || offset == null || row != null && row in page.rows.indices ||
+            ++seekAttempts > collector.rowCount() * 3) {
+            seekingTarget = false
+            reviewBoxCps("次の個体を画面に表示して「個体値読み取りへ」を押してください。")
+            return
+        }
+        port.dismissBoxCpReview()
+        seekUp = targetRow < offset
+        scrollBaseline = frame
+        bottomConfirmRetries = 0
+        stage = Stage.SCAN_BOX
+        port.hint("次の個体へ移動中")
+        performBoxScroll()
+    }
+
+    private fun openBoxCard(tap: Pair<Float, Float>) {
+        port.dismissBoxCpReview()
+        navigatingFromReview = collectingCps
+        collectingCps = false
+        runCatching { saveProgress() }
         stage = Stage.TAP_LAST
-        port.hint("最下部到達（計${collectedCps.size}体）・最後の個体を開きます")
+        port.hint("個体値読み取りを開始・対象の個体を開きます")
         busy = true
         port.tapPoint(tap.first, tap.second) { ok ->
             if (stage != Stage.TAP_LAST) return@tapPoint
@@ -649,6 +789,8 @@ internal class BoxReverseAutoScan(
             detailWaitSince = now()
             appraisalOpens = 0
             candidate = null
+            checkingResumeTarget = navigatingFromReview
+            port.showReturnToBox(true)
             stage = Stage.WAIT_DETAIL
             schedule(1000L)
         }
@@ -678,6 +820,10 @@ internal class BoxReverseAutoScan(
                 collectedCps = collectedCps.toMutableList().apply { this[cpIndex] = resolvedCp }
             }
             if (outcome.phase != OverlayIvProcessor.Phase.SAVED) {
+                if (returnRequested) {
+                    returnToBox()
+                    return@captureDetail
+                }
                 detailRetries++
                 if (detailRetries < MAX_RETRIES) {
                     port.hint("評価を再読取中（${outcome.text}）")
@@ -741,7 +887,11 @@ internal class BoxReverseAutoScan(
                 stop("ボックスCP逆順読み取りを完了しました", StopReason.COMPLETED)
                 return
             }
-            runCatching { port.saveCheckpoint(ResumeState(collectedCps, cpIndex, saved, lastTapPoint, lastSavedLabel = lastSavedLabel)) }
+            runCatching { saveProgress() }
+        }
+        if (returnRequested) {
+            returnToBox()
+            return
         }
         if (reopenAfterHold) {
             appraisalBeforeHold = current

@@ -304,6 +304,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         fun openAppraisal(result: (Boolean) -> Unit)
         fun holdCurrent(expectedCp: Int?, appraisalVisible: (Long) -> Boolean?, result: (GoHoldWorkflow.Result) -> Unit)
         fun readOpenIndividualCp(result: (Int?) -> Unit)
+        fun captureBoxWindow(result: (Bitmap?, Rect?) -> Unit)
         fun swipeLeft(result: (Boolean) -> Unit)
         fun swipeRight(result: (Boolean) -> Unit)
         fun scrollBox(up: Boolean, careful: Boolean, result: (Boolean) -> Unit)
@@ -353,6 +354,15 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         }
         return object : ReaderControl {
             override fun foreground() = current() && gameInForeground()
+            override fun captureBoxWindow(result: (Bitmap?, Rect?) -> Unit) {
+                if (!foreground()) { result(null, null); return }
+                captureGameScreen(windowOnly = true, keepOverlay = true) { image ->
+                    if (image == null || !foreground() || !frameCurrent(image)) {
+                        image?.bitmap?.recycle()
+                        result(null, null)
+                    } else result(image.bitmap, image.displayBounds)
+                }
+            }
             override fun readOpenIndividualCp(result: (Int?) -> Unit) {
                 if (!foreground()) { result(null); return }
                 observeScene { scene ->
@@ -3084,7 +3094,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
 
     /** Android 14+ can screenshot GO's own window without the floating panel. */
     private fun captureGameScreen(
-        windowOnly: Boolean = false, traceSuccess: Boolean = true, callback: (CapturedFrame?) -> Unit,
+        windowOnly: Boolean = false, traceSuccess: Boolean = true, keepOverlay: Boolean = false,
+        callback: (CapturedFrame?) -> Unit,
     ) {
         val start = SystemClock.elapsedRealtime()
         val trace = automationTrace
@@ -3104,7 +3115,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         } }
         main.postDelayed(watchdog, 3_000L)
         val captureGeneration = generation
-        val first = holdVisualOverlay()
+        val first = !keepOverlay && holdVisualOverlay()
         main.postDelayed({
             if (captureGeneration != generation || delivered) return@postDelayed
             captureGameScreenUnbounded(windowOnly) { frame ->
