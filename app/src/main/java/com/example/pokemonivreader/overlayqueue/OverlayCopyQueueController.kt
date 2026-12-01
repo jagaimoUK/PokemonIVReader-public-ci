@@ -124,6 +124,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     private var handoffModeButton: Button? = null
     private var prevPreparationButton: Button? = null
     // Preference is independent from pending work: ON never resumes a job by itself.
+    private var windowPilot = placement.getBoolean("individual_window_pilot_v1", false)
     private var manualHandoffs = placement.getBoolean("manual_handoffs_v1", false)
     private var skipUnreadableCp = placement.getBoolean("skip_unreadable_search_cp", false)
     private var showNavigation = true
@@ -164,7 +165,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         { item, target, result ->
             val session = store.currentSessionId
             GoTextInputAccessibilityService.requestIndividual(item, target, continuingSequence = sequenceRunning,
-                finishAfterName = manualHandoffs, skipUnreadableCp = skipUnreadableCp,
+                finishAfterName = manualHandoffs, skipUnreadableCp = skipUnreadableCp, windowPilot = windowPilot,
                 reserveKeepTag = { keepTagReserver(item.id, session) }, result = result)
         }
     private val defaultPrevResetRequester: (String, (Boolean, String) -> Unit) -> Boolean =
@@ -1307,6 +1308,16 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             }
         }
         menu.addSubMenu("自動入力").apply {
+            if (Build.VERSION.SDK_INT >= 34 && !readerCleanupMode) {
+                action(if (windowPilot) "個体撮影：従来方式に戻す" else "個体撮影：GO単体を試す",
+                    !controlsLocked && !sequenceRunning) {
+                    if (!controlsLocked && !sequenceRunning) {
+                        windowPilot = !windowPilot
+                        placement.edit().putBoolean("individual_window_pilot_v1", windowPilot).apply()
+                        setInputStatus(if (windowPilot) "個体撮影：GO単体（検証中）" else "個体撮影：従来方式")
+                    }
+                }
+            }
             action(if (continuous) "連続 ON" else "連続 OFF", !controlsLocked) {
                 if (!controlsLocked) {
                     stopContinuous()
@@ -1348,6 +1359,13 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         }
         menu.addSubMenu("診断・履歴").apply {
             action("自動入力の停止ログ") { openAutomationLog() }
+            if (Build.VERSION.SDK_INT >= 34) action("GO単体撮影の検証ログ") {
+                val dialog = AlertDialog.Builder(app).setTitle("GO単体撮影の検証ログ")
+                    .setMessage(GoTextInputAccessibilityService.windowPilotReport() ?: "この起動中の検証記録はありません")
+                    .setPositiveButton("閉じる", null).create()
+                dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                dialog.show()
+            }
             action("自動入力の計測結果") {
                 val metrics = GoAutomationMetrics(app)
                 val dialog = android.app.AlertDialog.Builder(app).setTitle("自動入力の計測結果")
@@ -1601,7 +1619,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         val accepted = when {
             !search -> individualRequester(item, GoTextInputAccessibilityService.Target.NICKNAME, finished)
             inputRequester === defaultInputRequester ->
-                GoTextInputAccessibilityService.requestManualIndividualSearch(manualSearch!!, finished)
+                GoTextInputAccessibilityService.requestManualIndividualSearch(manualSearch!!, windowPilot, finished)
             else -> inputRequester(GoTextInputAccessibilityService.Target.SEARCH, manualSearch!!, finished)
         }
         if (!accepted) finished(false, "自動入力にはAndroidのユーザー補助「厳選テキスト入力」の有効化が必要です")

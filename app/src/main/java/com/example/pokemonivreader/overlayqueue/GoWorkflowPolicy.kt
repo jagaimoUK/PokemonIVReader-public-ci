@@ -439,6 +439,7 @@ internal class GoIndividualWorkflow(
         fun finishAfterName(): Boolean = false
         fun skipUnreadableCp(): Boolean = false
         fun submitSearch()
+        fun searchConfirmationPending(scene: GoWorkflowPolicy.Scene): String? = null
         fun tap(box: GoWorkflowPolicy.Box): Boolean
         fun tapResult(box: GoWorkflowPolicy.Box): Boolean = tap(box)
         fun tapGoExit(box: GoWorkflowPolicy.Box): Boolean = tap(box)
@@ -713,6 +714,11 @@ internal class GoIndividualWorkflow(
             }
 
             Stage.RESULTS -> {
+                port.searchConfirmationPending(s)?.let {
+                    previousResults = null
+                    blocked(it)
+                    return
+                }
                 if (reusingSearch && !reusableSearch(s)) {
                     if (normalList(s) && !s.keyboard) enterSearch()
                     else finish(false, "表示済みの検索結果が変わりました。ポケモン一覧で再試行してください")

@@ -65,6 +65,8 @@ class GoIndividualWorkflowTest {
    enter(GoTextInputAccessibilityService.Target.NICKNAME, text, result)
   }
   override fun submitSearch(){submits++}
+  var pendingSearchConfirmation: String? = null
+  override fun searchConfirmationPending(scene: GoWorkflowPolicy.Scene) = pendingSearchConfirmation
   var imeVisibility: (() -> Boolean?)? = null
   override fun nameKeyboardVisible(): Boolean? {
    val visibility = imeVisibility
@@ -966,6 +968,17 @@ class GoIndividualWorkflowTest {
   assertTrue(p.entered.isEmpty())
   p.scene = detail(nick = "Stunky"); tick(3)
   assertEquals(listOf(name to item.nickname), p.entered)
+  run.cancel()
+ }
+
+ @Test fun waitsForSearchConfirmationBeforeOpeningEvenASingleResult() {
+  val p = strictPort(scopedList()).apply { pendingSearchConfirmation = "確定待ち" }
+  val run = run(p, search); tick(6)
+  assertTrue(p.taps.isEmpty())
+  assertEquals(GoIndividualWorkflow.Stage.RESULTS, run.stage)
+  p.pendingSearchConfirmation = null
+  tick(3)
+  assertEquals(listOf(card), p.taps)
   run.cancel()
  }
 
