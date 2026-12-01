@@ -180,6 +180,7 @@ class ReaderIndividualQueueHandoffTest {
         var keepTagReservations = 0
 
         override fun foreground() = true
+        override fun nameKeyboardVisible() = scene?.keyboard == true
         override fun taggingEnabled() = true
         override fun chainName() = true
         override fun continuingSequence() = true

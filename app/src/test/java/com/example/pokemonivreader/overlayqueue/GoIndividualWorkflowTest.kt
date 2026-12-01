@@ -69,7 +69,12 @@ class GoIndividualWorkflowTest {
    enter(GoTextInputAccessibilityService.Target.NICKNAME, text, result)
   }
   override fun submitSearch(){submits++}
-  override fun dismissNameKeyboard(){hides++}
+  var imeVisibility: (() -> Boolean?)? = null
+  override fun nameKeyboardVisible(): Boolean? {
+   val visibility = imeVisibility
+   return if (visibility == null) scene?.keyboard == true else visibility()
+  }
+  override fun closeNameKeyboard(){hides++}
   var editorMatches = false
   var interruptedNameEdit = false
   val recoveredNameEdits = mutableListOf<GoWorkflowPolicy.Box?>()
@@ -562,8 +567,11 @@ class GoIndividualWorkflowTest {
   assertEquals(listOf(name to item.nickname),p.entered);assertEquals(0,p.submits);assertEquals(0,p.hides)
   assertTrue(p.taps.isEmpty());p.scene=dialog(keyboard=true);tick(3);assertTrue(p.taps.isEmpty())
   p.scene=dialog();tick(2);assertEquals(listOf(ok),p.taps);assertTrue(r.isEmpty())
-  p.scene=detail();tick(2);assertEquals(listOf(ok,close),p.taps);assertTrue(r.isEmpty())
-  p.scene=list();tick(2);assertEquals(listOf(true),r)
+  p.afterTap = { if (it == close) p.scene = list() }
+  p.scene = detail()
+  tick(3)
+  assertEquals(listOf(ok, close), p.taps)
+  assertEquals(listOf(true), r)
  }
  @Test fun nameStartsWithoutAnyPreflightObservationOrCp(){
   for(scene in listOf<GoWorkflowPolicy.Scene?>(null,detail(cp=110),dialog().copy(cp=null))){
@@ -579,16 +587,67 @@ class GoIndividualWorkflowTest {
   val p=Port(detail(nick="Old"));val w=run(p,name);tick(2);p.scene=dialog(nick="Wrong");tick(3)
   assertTrue(p.taps.isEmpty());p.scene=dialog().copy(ok=null);tick(3);assertTrue(p.taps.isEmpty());w.cancel()
  }
- @Test fun verifiedOpenNameEditorCanSupplyTheExactTextWhenOcrMissesIt() {
-  val p = Port(dialog(keyboard = true, nick = "Unreadable").copy(ok = ok))
+ @Test fun manualWaitsForImeClosureBeforeOcrAndIgnoresAnOkSeenWithTheIme() {
+  val p = Port(dialog(keyboard = true, nick = "Unreadable").copy(rename = false, ok = ok))
   val w = run(p, name)
+  tick(3)
+  assertTrue(p.hides > 0)
+  assertEquals(0, p.observations)
+  assertTrue(p.taps.isEmpty())
+
+  p.scene = dialog(nick = "Unreadable")
   tick(2)
   assertTrue(p.taps.isEmpty())
-  p.editorMatches = true
-  tick()
+  val hideChecks = p.hides
+  p.scene = dialog(keyboard = true).copy(ok = ok)
+  tick(3)
+  assertEquals(hideChecks, p.hides)
+  assertTrue(p.taps.isEmpty())
+  p.scene = dialog()
+  tick(2)
   assertEquals(listOf(ok), p.taps)
   w.cancel()
  }
+
+ @Test fun automaticWaitsForImeAndCannotStartTagsWithoutSavedNickname() {
+  val p = strictPort(scopedList())
+  val w = run(p, search)
+  tick(3)
+  p.imeVisibility = { true }
+  p.scene = detail(nick = "Stunky")
+  tick(2)
+  val observations = p.observations
+  p.scene = dialog(keyboard = true).copy(rename = false, ok = ok)
+  tick(3)
+  assertEquals(observations, p.observations)
+  assertTrue(p.hides > 0)
+  assertFalse(p.taps.contains(ok))
+
+  p.imeVisibility = { false }
+  p.scene = dialog()
+  tick(2)
+  assertEquals(1, p.taps.count { it == ok })
+  p.scene = detail(nick = "OldName").copy(menu = detailMenu)
+  tick(3)
+  assertFalse(p.taps.contains(detailMenu))
+  assertEquals(0, p.savedNames)
+  p.scene = detail().copy(menu = detailMenu)
+  tick(3)
+  assertEquals(1, p.savedNames)
+  assertEquals(1, p.taps.count { it == detailMenu })
+  w.cancel()
+ }
+
+ @Test fun exactNicknameCannotBeTakenFromAWordInsideOtherDialogText() {
+  val good = dialog().lines.single()
+  val p = Port(dialog().copy(lines = listOf(good, good.copy(text = "Other ${item.nickname}",
+   box = good.box.copy(left = good.box.left - 80)))))
+  val w = run(p, name)
+  tick(3)
+  assertTrue(p.taps.isEmpty())
+  w.cancel()
+ }
+
  @Test fun cancelledNameOkWaitsForFreshMatchingDialogBeforeRetrying() {
   val p = Port(dialog())
   val results = mutableListOf<Boolean>()
@@ -606,26 +665,29 @@ class GoIndividualWorkflowTest {
   p.scene = list(); tick()
   assertEquals(listOf(true), results)
  }
- @Test fun acceptedNodeThatOnlyClosesImeFallsBackToFreshTouchOnce() {
-  val withIme = ok.copy(top = 1200, bottom = 1290)
-  val p = Port(dialog(keyboard = true).copy(ok = withIme)).apply { acceptNameOkNode = true; manualName = true }
+ @Test fun whenNativeOkClosesAndSavesDirectlyNoGameOkIsSent() {
+  val p = Port(dialog(keyboard = true).copy(rename = false)).apply { manualName = true }
   val results = mutableListOf<Boolean>()
-  run(p, name, results); tick()
-  assertEquals(listOf(withIme), p.taps)
-  p.scene = null; tick(2)
-  p.scene = dialog(nick = "Other"); tick(3)
-  p.scene = dialog().copy(ok = null); tick(3)
-  assertEquals(listOf(withIme), p.taps)
-  p.scene = dialog(); p.delayObservation = true; tick()
-  // Deliver exactly one fresh frame. A 286 ms tick alone can span two 260 ms polls.
-  p.deferred!!(p.scene)
-  assertEquals(listOf(withIme), p.taps)
-  p.delayObservation = false; tick(7)
-  assertEquals(listOf(withIme, ok), p.taps)
-  assertEquals(listOf(true, false), p.nameOkNodeAllowed)
-  assertTrue(results.isEmpty())
-  p.scene = detail(); tick()
+  run(p, name, results); tick(2)
+  assertTrue(p.hides > 0)
+  assertTrue(p.taps.isEmpty())
+  p.scene = detail()
+  tick(6)
+  assertEquals(1, p.savedNames)
   assertEquals(listOf(true), results)
+  assertTrue(p.taps.isEmpty())
+ }
+
+ @Test fun openingImeDuringAnOkObservationInvalidatesThatFrame() {
+  val p = Port(dialog()).apply { delayObservation = true; manualName = true }
+  val w = run(p, name); tick()
+  val observation = p.deferred!!
+  p.imeVisibility = { true }
+  observation(dialog())
+  tick(2)
+  assertTrue(p.taps.isEmpty())
+  assertEquals(0, p.hides)
+  w.cancel()
  }
 
  @Test fun successfulNodeDoesNotSendAnotherOk() {
