@@ -16,6 +16,37 @@ internal object GoButtonMatcher {
     }
     data class Match(val box: Box, val score: Float)
 
+    class PencilDiagnostics {
+        var templateCount: Int? = null
+        var validTemplateCount: Int? = null
+        var hintRegion: Box? = null
+        private var normalBounds: Box? = null
+        private var contrastBounds: Box? = null
+        var candidateCount = 0
+        var bestScore: Float? = null
+        var nextScore: Float? = null
+        var bestScoredPosition = -1f
+        var reason = "not_started"
+
+        fun searched(contrast: Boolean, bounds: Box) {
+            val previous = if (contrast) contrastBounds else normalBounds
+            val combined = previous?.let {
+                Box(minOf(it.left, bounds.left), minOf(it.top, bounds.top),
+                    maxOf(it.right, bounds.right), maxOf(it.bottom, bounds.bottom))
+            } ?: bounds
+            if (contrast) contrastBounds = combined else normalBounds = combined
+        }
+
+        fun evidence(): String {
+            fun Box?.coordinates() = this?.let { "${it.left},${it.top}..${it.right},${it.bottom}" } ?: "none"
+            return "templates=${templateCount ?: "unknown"} validTemplates=${validTemplateCount ?: "unknown"}" +
+                " normalBounds=${normalBounds.coordinates()} contrastBounds=${contrastBounds.coordinates()}" +
+                " hintBounds=${hintRegion.coordinates()} candidates=$candidateCount" +
+                " best=${bestScore ?: bestScoredPosition.takeIf { it > -1f } ?: "none"}" +
+                " nextDistinct=${nextScore ?: "none"} matcherReason=$reason"
+        }
+    }
+
     fun resize(image: Gray, w: Int, h: Int): Gray {
         val pixels = FloatArray(w * h)
         for (y in 0 until h) for (x in 0 until w) {
@@ -42,21 +73,38 @@ internal object GoButtonMatcher {
 
     /** All coordinates, including exclusions, use a 320px wide portrait image. */
     fun detectPencil(
-        image: Gray, templates: List<Template>, name: Box?, expired: () -> Boolean,
+        image: Gray, templates: List<Template>, name: Box?,
+        diagnostics: PencilDiagnostics? = null, expired: () -> Boolean,
     ): Match? {
-        if (templates.isEmpty() || expired()) return null
+        diagnostics?.templateCount = templates.size
+        if (templates.isEmpty()) {
+            diagnostics?.validTemplateCount = 0
+            diagnostics?.reason = "no_templates"
+            return null
+        }
+        if (expired()) {
+            diagnostics?.reason = "scan_interrupted"
+            return null
+        }
+        if (image.width != WORK_WIDTH || image.height !in 400..900) {
+            diagnostics?.reason = "unsupported_image_size"
+            return null
+        }
         val region = name?.let {
             // The pencil is normally immediately to the right of the OCR name row.
             Box((it.right - 12).coerceAtLeast(0), it.cy.toInt() - 40,
                 (it.right + 92).coerceAtMost(image.width), it.cy.toInt() + 40)
         }
+        diagnostics?.hintRegion = region
         val candidates = ArrayList<Match>()
-        if (!scan(image, templates, emptyList(), false, region, false, .88f, candidates,
-                pencil = true, expired = expired)) return null
-        // Check for competing shapes even when the preferred region has a match.
-        if (!scan(image, templates, emptyList(), true, null, false, .82f, candidates,
-                pencil = true, extraRegion = region, expired = expired)) return null
-        return uniqueMatch(candidates, .82f)
+        val complete = scan(image, templates, emptyList(), false, region, false, .88f, candidates,
+            pencil = true, diagnostics = diagnostics, expired = expired) &&
+            // Check for competing shapes even when the preferred region has a match.
+            scan(image, templates, emptyList(), true, null, false, .82f, candidates,
+                pencil = true, extraRegion = region, diagnostics = diagnostics, expired = expired)
+        val match = if (complete || diagnostics != null) uniqueMatch(candidates, .82f, diagnostics) else null
+        if (!complete) diagnostics?.reason = "scan_interrupted"
+        return match.takeIf { complete }
     }
 
     fun detect(image: Gray, templates: List<Template>, excluded: List<Box> = emptyList(),
@@ -70,7 +118,8 @@ internal object GoButtonMatcher {
     private fun scan(
         image: Gray, templates: List<Template>, excluded: List<Box>, contrastInvariant: Boolean,
         region: Box?, dense: Boolean, minScore: Float, candidates: MutableList<Match>,
-        pencil: Boolean = false, extraRegion: Box? = null, expired: () -> Boolean = { false },
+        pencil: Boolean = false, extraRegion: Box? = null, diagnostics: PencilDiagnostics? = null,
+        expired: () -> Boolean = { false },
     ): Boolean {
         if (templates.isEmpty() || expired()) return false
         if (image.width != WORK_WIDTH || image.height !in 400..900) return false
@@ -93,7 +142,9 @@ internal object GoButtonMatcher {
             pencil -> listOf(.9f,1f,1.1f)
             else -> listOf(.8f,.9f,1f,1.1f,1.2f)
         }
-        for (template in templates.filter(::valid).take(GoButtonTemplateStore.MAX_SAMPLES + 2)) for (scale in scales) {
+        val usableTemplates = templates.filter(::valid).take(GoButtonTemplateStore.MAX_SAMPLES + 2)
+        diagnostics?.validTemplateCount = usableTemplates.size
+        for (template in usableTemplates) for (scale in scales) {
             if (Thread.currentThread().isInterrupted || expired()) return false
             val w = (template.image.width * scale).roundToInt(); val h = (template.image.height * scale).roundToInt()
             val t = resize(template.image, w, h)
@@ -109,6 +160,8 @@ internal object GoButtonMatcher {
                 ?: minOf(learnedMinY, extraRegion?.top?.coerceAtLeast(0) ?: learnedMinY)
             val maxY = region?.let { minOf(it.bottom, image.height) - h }
                 ?: maxOf(learnedMaxY, extraRegion?.let { minOf(it.bottom, image.height) - h } ?: learnedMaxY)
+            if (minX <= maxX && minY <= maxY)
+                diagnostics?.searched(contrastInvariant, Box(minX, minY, maxX + w, maxY + h))
             fun score(x: Int, y: Int): Float {
                 if (x !in minX..maxX || y !in minY..maxY) return -1f
                 if (extraRegion != null && y !in learnedMinY..learnedMaxY &&
@@ -132,13 +185,18 @@ internal object GoButtonMatcher {
             for (y in minY..maxY step scanStep) {
                 if (pencil && expired()) return false
                 for (x in minX..maxX step scanStep) {
-                    if (score(x, y) < seedFloor) continue
+                    val seed = score(x, y)
+                    if (diagnostics != null && seed > diagnostics.bestScoredPosition)
+                        diagnostics.bestScoredPosition = seed
+                    if (seed < seedFloor) continue
                     var best = Match(Box(x, y, x + w, y + h), -1f)
                     for (dy in -1..1) for (dx in -1..1) {
                         val score = score(x + dx, y + dy)
                         if (score > best.score)
                             best = Match(Box(x + dx, y + dy, x + dx + w, y + dy + h), score)
                     }
+                    if (diagnostics != null && best.score > diagnostics.bestScoredPosition)
+                        diagnostics.bestScoredPosition = best.score
                     if (best.score >= candidateFloor) candidates.add(best)
                 }
             }
@@ -146,15 +204,33 @@ internal object GoButtonMatcher {
         return !expired()
     }
 
-    private fun uniqueMatch(candidates: List<Match>, minScore: Float): Match? {
-        val best = candidates.maxByOrNull { it.score } ?: return null
-        if (best.score < minScore) return null
+    private fun uniqueMatch(
+        candidates: List<Match>, minScore: Float, diagnostics: PencilDiagnostics? = null,
+    ): Match? {
+        val best = candidates.maxByOrNull { it.score }
+        diagnostics?.candidateCount = candidates.size
+        diagnostics?.bestScore = best?.score
+        if (best == null) {
+            diagnostics?.reason = when {
+                diagnostics?.validTemplateCount == 0 -> "no_valid_templates"
+                diagnostics?.bestScoredPosition == -1f -> "no_scored_positions"
+                else -> "below_candidate_threshold"
+            }
+            return null
+        }
+        if (best.score < minScore && diagnostics == null) return null
         // Nearby positions/scales are one button. Two distinct plausible buttons mean no tap.
-        val competitor = candidates.filter {
+        val competitor = candidates.asSequence().filter {
             abs(it.box.cx - best.box.cx) > (best.box.right - best.box.left) ||
                 abs(it.box.cy - best.box.cy) > (best.box.bottom - best.box.top)
         }.maxOfOrNull { it.score }
-        return best.takeIf { competitor == null || best.score - competitor >= .06f }
+        diagnostics?.nextScore = competitor
+        val unique = competitor == null || best.score - competitor >= .06f
+        diagnostics?.reason = when {
+            best.score < minScore -> "below_acceptance_threshold"
+            !unique -> "competing_candidate"
+            else -> "matched"
+        }
+        return best.takeIf { !(best.score < minScore) && unique }
     }
 }
-

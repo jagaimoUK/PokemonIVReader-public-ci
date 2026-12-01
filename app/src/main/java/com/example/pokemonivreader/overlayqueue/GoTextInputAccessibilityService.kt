@@ -3262,10 +3262,12 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     ) {
         val startedAt = SystemClock.elapsedRealtime()
         val trace = automationTrace
-        fun report(status: String, capture: Long, queued: Long = 0, match: Long = 0, usedHint: Boolean = false) {
+        fun report(status: String, capture: Long, queued: Long = 0, match: Long = 0, usedHint: Boolean = false,
+            diagnostics: GoButtonMatcher.PencilDiagnostics = GoButtonMatcher.PencilDiagnostics(),
+        ) {
             val now = SystemClock.elapsedRealtime()
             trace?.add(now, "INPUT_NICKNAME", "PENCIL_DETECTION",
-                "status=$status captureMs=$capture workerWaitMs=$queued matchMs=$match totalMs=${now - startedAt} hint=$usedHint")
+                "status=$status captureMs=$capture workerWaitMs=$queued matchMs=$match totalMs=${now - startedAt} hint=$usedHint " + diagnostics.evidence())
         }
         captureGameScreen { frame ->
             val receivedAt = SystemClock.elapsedRealtime()
@@ -3277,6 +3279,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 val status = when {
                     !screenCurrent() -> "screen_changed"
                     receivedAt >= deadline -> "input_deadline"
+                    visionWorker.isShutdown -> "worker_unavailable"
                     else -> "capture_unavailable"
                 }
                 report(status, captureMs)
@@ -3291,10 +3294,15 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 visionWorker.execute {
                     val workerAt = SystemClock.elapsedRealtime()
                     val initial = expiredAt(workerAt)
+                    val diagnostics = GoButtonMatcher.PencilDiagnostics()
+                    var failure = "template_load_error"
                     val match = if (initial != null) null else runCatching {
                         val templates = buttonTemplates.load(GoLearningTarget.NICKNAME)
+                        diagnostics.templateCount = templates.size
+                        failure = "image_conversion_error"
                         val gray = GoButtonTemplateStore.gray(bitmap)
-                        GoButtonMatcher.detectPencil(gray, templates, name) {
+                        failure = "matcher_error"
+                        GoButtonMatcher.detectPencil(gray, templates, name, diagnostics) {
                             expiredAt(SystemClock.elapsedRealtime()) != null
                         }?.box?.let { b ->
                             val sx = bitmap.width.toFloat() / gray.width
@@ -3302,15 +3310,16 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                             frame.toDisplay(Rect((b.left * sx).roundToInt(), (b.top * sy).roundToInt(),
                                 (b.right * sx).roundToInt(), (b.bottom * sy).roundToInt()))
                         }
-                    }.getOrNull()
+                    }.onFailure { diagnostics.reason = failure }.getOrNull()
                     val matchedAt = SystemClock.elapsedRealtime()
                     main.post {
                         val invalid = GoNicknameTrigger.invalid(SystemClock.elapsedRealtime(),
                             frame.capturedAt, deadline, screenCurrent())
                         bitmap.recycle()
-                        val status = invalid?.name?.lowercase() ?: if (match != null) "found" else "no_unique_match"
+                        val status = invalid?.name?.lowercase() ?: initial?.name?.lowercase()
+                            ?: if (match != null) "found" else diagnostics.reason
                         report(status, captureMs, workerAt - receivedAt,
-                            if (initial == null) matchedAt - workerAt else 0, name != null)
+                            if (initial == null) matchedAt - workerAt else 0, name != null, diagnostics)
                         result(match.takeIf { invalid == null })
                     }
                 }

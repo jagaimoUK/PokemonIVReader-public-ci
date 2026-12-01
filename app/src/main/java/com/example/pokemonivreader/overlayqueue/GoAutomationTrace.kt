@@ -16,7 +16,7 @@ internal class GoAutomationTrace(
         val elapsed = (now - startedAt).coerceAtLeast(0)
         val detail = listOf(phase, event, evidence).filter { it.isNotEmpty() }.joinToString(" ")
         // An unchanged dialog can fill the recent log before the user stops.
-        val action = event in NAME_SAVE_ACTIONS
+        val action = event in RETAINED_EVENTS
         val log = if (action) nameSaveActions else entries
         val nameSaveObservation = phase == "SAVE" && event in NAME_SAVE_OBSERVATIONS
         val previous = if (nameSaveObservation) nameSaveObservations[event]?.takeIf { it in log } else log.lastOrNull()
@@ -59,7 +59,7 @@ internal class GoAutomationTrace(
     }.trimEnd()
 
     private companion object {
-        val NAME_SAVE_ACTIONS = setOf("NAME_OK_NODE", "NAME_OK_TOUCH", "NAME_OK_GESTURE", "NAME_SAVED", "NAME_EDIT_RECOVERY")
+        val RETAINED_EVENTS = setOf("PENCIL_DETECTION", "NAME_OK_NODE", "NAME_OK_TOUCH", "NAME_OK_GESTURE", "NAME_SAVED", "NAME_EDIT_RECOVERY")
         val NAME_SAVE_OBSERVATIONS = setOf("OBSERVED", "BUTTON_RECOGNITION", "NAME_SAVE_EVIDENCE")
     }
 }
