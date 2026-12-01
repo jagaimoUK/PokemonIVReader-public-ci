@@ -862,8 +862,6 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         automationTrace?.add(SystemClock.elapsedRealtime(), tracePhase(), event, evidence)
     }
     private val cardTaps by lazy { GoCardTapStore(this) }
-    private data class DetailProof(val search: String, val name: String, val cp: Int, val width: Int, val height: Int, val at: Long)
-    private var detailProof: DetailProof? = null
     private val appraisalTemplates by lazy {
         try { GoButtonTemplateStore.decode(assets.open("go_buttons/appraisal.json").bufferedReader().use{it.readText()}) }
         catch(_:Exception){emptyList()}
@@ -2232,10 +2230,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             override fun taggingEnabled() = !finishAfterName
             override fun reserveKeepTag() = reserveKeepTag.invoke()
             override fun requireMutationProof() = !finishAfterName && item.nickname.isNotBlank()
-            override fun searchStillActive(scene: GoWorkflowPolicy.Scene): Boolean =
-                cleanupSearchNode(item.search) != null || GoWorkflowPolicy.showsIndividualSearch(scene, item.search)
-            override fun dismissTagPicker(): Boolean =
-                gameInForeground() && !keyboardVisible() && performGlobalAction(GLOBAL_ACTION_BACK)
+            override fun searchStillActive(scene: GoWorkflowPolicy.Scene): Boolean {
+                val query = GoHoldSearch.exclude(item.search)
+                return cleanupSearchNode(query) != null || GoWorkflowPolicy.showsIndividualSearch(scene, query)
+            }
             override fun chainName() = true
             override fun finishAfterName() = finishAfterName
             override fun skipUnreadableCp() = skipUnreadableCp
@@ -2255,8 +2253,6 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 return gameInForeground() && !keyboardVisible() &&
                     tap(GoWorkflowPolicy.Box(box.left, box.top, box.right, box.bottom))
             }
-            override fun closeAppraisal(scene: GoWorkflowPolicy.Scene): Boolean =
-                gameInForeground() && !keyboardVisible() && performGlobalAction(GLOBAL_ACTION_BACK)
             override fun nameKeyboardVisible() = cleanupImeVisibility()
             override fun closeNameKeyboard() = nicknameKeyboard.step(nameKeyboardPort)
             override fun verifiedNameEditor() = hasVerifiedNameEditor()
@@ -2267,11 +2263,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             override fun hideInterruptedNameKeyboard(): Boolean =
                 canRecoverNameEdit() && pressKeyboardControl(search = false, hideOnly = true)
-            override fun recoverNameEdit(cancel: GoWorkflowPolicy.Box?): Boolean {
+            override fun recoverNameEdit(cancel: GoWorkflowPolicy.Box): Boolean {
                 if (!canRecoverNameEdit()) return false
-                val sent = if (cancel != null) tap(cancel)
-                    else !keyboardVisible() && performGlobalAction(GLOBAL_ACTION_BACK)
-                traceEvent("NAME_EDIT_RECOVERY", "method=${if (cancel != null) "cancel_button" else "back"} accepted=$sent")
+                val sent = tap(cancel)
+                traceEvent("NAME_EDIT_RECOVERY", "method=cancel_button accepted=$sent")
                 return sent
             }
             override fun nameEditClosed() { interruptedNameEdit = null }
@@ -2307,27 +2302,15 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             override fun tap(box: GoWorkflowPolicy.Box) =
                 tapDetectedLabel(Rect(box.left, box.top, box.right, box.bottom), true)
-            override fun backFromDetail(): Boolean {
-                val accepted = gameInForeground() && !keyboardVisible() && performGlobalAction(GLOBAL_ACTION_BACK)
-                traceEvent("DETAIL_RETURN_BACK", "accepted=$accepted")
-                return accepted
+            override fun tapGoExit(box: GoWorkflowPolicy.Box): Boolean {
+                val sent = tapDetectedLabel(Rect(box.left, box.top, box.right, box.bottom))
+                traceEvent("GO_EXIT_TAP", "accepted=$sent")
+                return sent
             }
             override fun tapResult(box: GoWorkflowPolicy.Box) = tapDetectedLabel(Rect(box.left,box.top,box.right,box.bottom),true)
             override fun choose(scene: GoWorkflowPolicy.Scene, result: (GoWorkflowPolicy.Choice?) -> Unit) =
                 chooseResult(scene, checkNotNull(GoWorkflowPolicy.expectedCp(item.search)), result)
             override fun dismissChoice() { resultSelection?.close(); resultSelection = null }
-            override fun trustedDetail(scene: GoWorkflowPolicy.Scene): Boolean {
-                val proof = detailProof ?: return false
-                return proof.search == item.search && proof.cp == scene.cp && scene.detail && !scene.keyboard &&
-                    proof.width == scene.width && proof.height == scene.height &&
-                    SystemClock.elapsedRealtime() - proof.at < 120_000L &&
-                    GoWorkflowPolicy.nameOnDetail(scene) == proof.name
-            }
-            override fun rememberDetail(scene: GoWorkflowPolicy.Scene) {
-                detailProof = GoWorkflowPolicy.nameOnDetail(scene)?.let { name ->
-                    scene.cp?.let { DetailProof(item.search, name, it, scene.width, scene.height, SystemClock.elapsedRealtime()) }
-                }
-            }
             override fun cardTap(card: GoWorkflowPolicy.Card, choice: GoWorkflowPolicy.Choice?, scene: GoWorkflowPolicy.Scene) = cardTaps.point(card, choice, scene)
             override fun fastResult(scene: GoWorkflowPolicy.Scene): Boolean =
                 GoWorkflowPolicy.fastLabelEligible(item.search,scene) && cardTaps.fast(scene)
@@ -2435,7 +2418,6 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             if (replacement != null) replacement?.wake() else verification?.wake() ?: inputPump?.wake()
             if (!gameInForeground()) {
-                detailProof = null
                 interruptedNameEdit = null
                 nameEditorEpoch++
             }
@@ -3801,8 +3783,11 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             val menuBox = menu?.let { b -> val r = bitmap.width.toFloat() / detailGray!!.width
                 GoWorkflowPolicy.Box((b.left*r).roundToInt(),(b.top*r).roundToInt(),(b.right*r).roundToInt(),(b.bottom*r).roundToInt())
             }
-            val close = if (needsClose && base.detail && !tagged.tagList)
-                match(GoLearningTarget.DETAIL_CLOSE, .28f, .78f, .72f, 1f) else null
+            val close = if (needsClose && base.detail && !tagged.tagList) {
+                val labels = GoWorkflowPolicy.detailCloseLabels(base)
+                if (labels.isEmpty()) match(GoLearningTarget.DETAIL_CLOSE, .28f, .78f, .72f, 1f)
+                else labels.singleOrNull()
+            } else null
             main.post {
                 if (requestId != generation || !gameInForeground() || !frameCurrent(frame) ||
                     SystemClock.elapsedRealtime()-frame.capturedAt > 4_000L) {
@@ -3833,6 +3818,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                             keyboardBounds().none { ime -> Rect.intersects(ime,Rect(card.box.left,card.box.top,card.box.right,card.box.bottom)) }
                         },
                         close=close?.let(::map),
+                        tagCancel=if (individualStage != null) GoWorkflowPolicy.tagPickerCancel(tagged)?.let(::map) else null,
                         ok=nameOkNode?.let { GoWorkflowPolicy.Box(it.left, it.top, it.right, it.bottom) }
                             ?: (base.ok ?: nameOkImage)?.let(::map),
                         width=resources.displayMetrics.widthPixels,height=resources.displayMetrics.heightPixels,
