@@ -22,7 +22,8 @@ internal object GoWorkflowPolicy {
         val appraisal: Box? = null, val menu: Box? = null, val tag: Box? = null, val tagList: Boolean = false,
         val selectAll: Box? = null, val bulkTag: Box? = null, val selectedCount: Int? = null,
         val prev: Box? = null, val prevSelected: Boolean? = null, val tagDone: Box? = null,
-        val tagPickerCount: Int? = null, val observedIvs: String? = null
+        val tagPickerCount: Int? = null, val observedIvs: String? = null,
+        val nicknameHint: GoNicknameTrigger.Hint? = null
     )
     data class Card(val cp: Int?, val box: Box, val label: String = "", val anchor: Box = box)
     data class Choice(val index: Int, val x: Float = .5f, val y: Float = .5f)
@@ -273,10 +274,25 @@ internal object GoWorkflowPolicy {
     fun progress(scene: Scene): String = "一覧:${if (scene.list) "検出" else "未検出"} / 件数:${scene.count ?: "不明"}" +
         " / カード:${scene.cards.size} / CP読取:${scene.cards.count { it.cp != null }} / HPバー:${scene.visualCount} / キーボード:${if (scene.keyboard) "開" else "閉"}"
 
-    fun nameOnDetail(s: Scene): String? = s.lines.filter { it.box.cy in
+    fun nameOnDetail(s: Scene): String? = detailNameLine(s)?.text
+
+    fun detailNameLine(s: Scene): Line? = s.lines.filter { it.box.cy in
         (s.height * .25f).toInt()..(s.height * .46f).toInt() && it.text.isNotBlank() &&
             !hpLabel.containsMatchIn(it.text) && cpValue(it.text) == null && it.text.any { c -> c.isLetter() } }
-        .singleOrNull()?.text
+        .singleOrNull()
+
+    fun matchesDetailNickname(scene: Scene, nickname: String): Boolean {
+        if (scene.width <= 0 || scene.height <= 0 || nickname.isBlank()) return false
+        val boxes = scene.lines.filter {
+            it.text == nickname && it.box.cy in (scene.height * .25f).toInt()..(scene.height * .46f).toInt() &&
+                it.box.cx in (scene.width * .25f).toInt()..(scene.width * .75f).toInt()
+        }.map { it.box }.distinct()
+        val first = boxes.firstOrNull() ?: return false
+        return boxes.all { box ->
+            first.cx in box.left until box.right && first.cy in box.top until box.bottom &&
+                box.cx in first.left until first.right && box.cy in first.top until first.bottom
+        }
+    }
 
     fun saved(scene: Scene, expectedCp: Int?, nickname: String): Boolean =
         scene.detail && !scene.rename && !scene.keyboard && (expectedCp == null || scene.cp == expectedCp) &&
@@ -388,13 +404,17 @@ internal class GoIndividualWorkflow(
         fun observationIssue(): String = "画面取得またはOCRの結果がありません"
         fun observe(result: (GoWorkflowPolicy.Scene?) -> Unit)
         fun enter(target: GoTextInputAccessibilityService.Target, text: String, result: (Boolean, String) -> Unit)
-        fun dismissNameKeyboard() {}
+        fun enterName(text: String, hint: GoNicknameTrigger.Hint?, result: (Boolean, String) -> Unit) =
+            enter(GoTextInputAccessibilityService.Target.NICKNAME, text, result)
+        fun nameKeyboardVisible(): Boolean?
+        fun closeNameKeyboard() {}
         fun verifiedNameEditor(): Boolean = false
         fun canRecoverNameEdit(): Boolean = false
         fun hideInterruptedNameKeyboard(): Boolean = false
         fun recoverNameEdit(cancel: GoWorkflowPolicy.Box?): Boolean = false
         fun nameEditClosed() {}
         fun nameSaved() {}
+        fun nameSaveEvidence(cpMatches: Boolean?, nicknameMatches: Boolean) {}
         fun tapNameOk(box: GoWorkflowPolicy.Box, allowNode: Boolean, completed: (Boolean) -> Unit): NameOkAction =
             if (tap(box)) NameOkAction.TOUCH else NameOkAction.REJECTED
         fun finishAfterName(): Boolean = false
@@ -450,6 +470,7 @@ internal class GoIndividualWorkflow(
     private var tagVerified = false
     private var keepTagReserved = false
     private var namePhase = false
+    private var nameKeyboardClosed = false
     private var nameOkAttempts = 0
     private var nameOkCompleted: Boolean? = null
     private var nameOkCompletedAt: Long? = null
@@ -483,12 +504,15 @@ internal class GoIndividualWorkflow(
     private fun now() = activeClock.now()
     fun needsResultGeometry(): Boolean = target == GoTextInputAccessibilityService.Target.SEARCH &&
         stage in setOf(Stage.PREPARE, Stage.RESULTS, Stage.DETAIL)
+    fun mayCloseNameKeyboard(): Boolean =
+        !closed && stage == Stage.NAME_CONFIRM && !nameKeyboardClosed && now() < deadline
+
     fun needsResultRecovery(): Boolean = needsResultGeometry() || stage == Stage.RETURN
     fun precisionCp(): Int? = cp
     fun needsTextPrecision(s: GoWorkflowPolicy.Scene): Boolean = when(stage) {
         Stage.PREPARE -> !s.rename || needsInterruptedNamePrecision(s)
-        Stage.NAME_CONFIRM, Stage.SAVE -> !GoWorkflowPolicy.saved(s,null,item.nickname) &&
-            !(s.rename && s.ok!=null && s.lines.any { it.text==item.nickname })
+        Stage.NAME_CONFIRM, Stage.SAVE -> !savedName(s) &&
+            !(s.ok != null && matchesSaveDialog(s))
         Stage.TAG_RETURN -> !(GoWorkflowPolicy.saved(s,null,item.nickname) && s.lines.any { GoWorkflowPolicy.normalized(it.text)==tagName })
         else -> true
     }
@@ -553,13 +577,13 @@ internal class GoIndividualWorkflow(
             }
         }
     }
-    private fun enterName() {
+    private fun enterName(hint: GoNicknameTrigger.Hint? = null) {
         namePhase=true
         if(!GoWorkflowPolicy.validNickname(item.nickname)){finish(false,"名前は12文字以内で指定してください");return}
         stage = Stage.NAME_INPUT
         port.hint("名前欄を確認・置換しています")
-        port.enter(GoTextInputAccessibilityService.Target.NICKNAME, item.nickname) { ok, message ->
-            if (closed) return@enter
+        port.enterName(item.nickname, hint) { ok, message ->
+            if (closed) return@enterName
             if (!ok) finish(false, message) else {
                 stage = Stage.NAME_CONFIRM; repeats = 0; deadline = now() + 25_000L
                 port.hint("名前を照合しました。ゲーム側OKを確認中"); pump.wake()
@@ -577,6 +601,21 @@ internal class GoIndividualWorkflow(
         }
         if (stage == Stage.PREPARE && target == GoTextInputAccessibilityService.Target.NICKNAME) { enterName(); return }
         if (stage == Stage.CHOICE) { pump.schedule(250); return }
+        if (stage == Stage.NAME_CONFIRM || stage == Stage.SAVE) {
+            val keyboard = port.nameKeyboardVisible()
+            if (keyboard != false) {
+                previousNameOk = null
+                if (keyboard == true) {
+                    lastScene = GoWorkflowPolicy.Scene(keyboard = true)
+                    if (mayCloseNameKeyboard()) port.closeNameKeyboard()
+                }
+                blocked(if (keyboard == true) "名前入力後のキーボードが閉じるのを確認中"
+                    else "名前入力後のキーボードの状態を確認中")
+                pump.schedule(220)
+                return
+            }
+            nameKeyboardClosed = true
+        }
         val remaining = lastObservationAt?.let { OBSERVATION_INTERVAL_MS - (now() - it) } ?: 0L
         if (remaining > 0) { pump.schedule(remaining); return }
         lastObservationAt = now(); busy = true
@@ -853,9 +892,13 @@ internal class GoIndividualWorkflow(
                 } else if (verifyMutation && GoWorkflowPolicy.nameOnDetail(s)?.let(GoWorkflowPolicy::normalized) ==
                     GoWorkflowPolicy.normalized(item.nickname)) {
                     blocked("現在の名前と設定した名前の表記を確認中")
-                } else enterName()
+                } else enterName(s.nicknameHint)
             }
             Stage.NAME_CONFIRM, Stage.SAVE -> {
+                if (s.keyboard || port.nameKeyboardVisible() != false) {
+                    previousNameOk = null
+                    return
+                }
                 if (savedName(s)) {
                     port.nameSaved()
                     closeSavedDetail(s)
@@ -933,8 +976,8 @@ internal class GoIndividualWorkflow(
     }
 
     private fun savedName(scene: GoWorkflowPolicy.Scene): Boolean =
-        if (verifyMutation) !scene.list && !scene.tagList && GoWorkflowPolicy.saved(scene, cp, item.nickname) &&
-            GoWorkflowPolicy.nameOnDetail(scene) == item.nickname
+        if (verifyMutation) scene.detail && !scene.list && !scene.tagList && !scene.rename && !scene.keyboard &&
+            cp != null && scene.cp == cp && GoWorkflowPolicy.matchesDetailNickname(scene, item.nickname)
         else GoWorkflowPolicy.saved(scene, null, item.nickname)
 
     private fun safePicker(scene: GoWorkflowPolicy.Scene): Boolean {
@@ -984,6 +1027,23 @@ internal class GoIndividualWorkflow(
         scene.rename && (scene.lines.any { it.text == item.nickname } ||
             (scene.keyboard && port.verifiedNameEditor()))
 
+    private fun matchesSaveDialog(scene: GoWorkflowPolicy.Scene): Boolean {
+        if (!scene.rename || scene.keyboard) return false
+        val maxNameBottom = scene.ok?.top ?: (scene.height * .55f).toInt()
+        val titles = scene.lines.filter { GoInputLabels.isRenameDialog(it.text) }
+        return scene.lines.any { name ->
+            val box = name.box
+            name.text == item.nickname && box.bottom <= maxNameBottom &&
+                box.cx in scene.width / 8 until scene.width * 7 / 8 &&
+                (titles.isEmpty() || titles.any { it.box.bottom <= box.top }) &&
+                scene.lines.none { other ->
+                    other.text != name.text && box.cx in other.box.left until other.box.right &&
+                        box.cy in other.box.top until other.box.bottom &&
+                        other.box.right - other.box.left > box.right - box.left
+                }
+        }
+    }
+
     private fun recoverInterruptedName(scene: GoWorkflowPolicy.Scene) {
         if (!verifyMutation || !port.canRecoverNameEdit()) {
             finish(false, "Pokémon GOの名前変更画面が中断した操作と一致するか確認できません。ポケモン一覧に戻って再開してください")
@@ -1012,7 +1072,15 @@ internal class GoIndividualWorkflow(
     }
 
     private fun verifyNameSave(scene: GoWorkflowPolicy.Scene) {
-        val ok = scene.ok?.takeIf { matchesNameDialog(scene) }
+        if (verifyMutation && scene.detail && !scene.keyboard && !scene.rename) {
+            val cpMatches = scene.cp?.let { it == cp }
+            val nicknameMatches = GoWorkflowPolicy.matchesDetailNickname(scene, item.nickname)
+            port.nameSaveEvidence(cpMatches, nicknameMatches)
+            blocked(if (cpMatches != true) "名前変更後の個体詳細で対象CPを確認中"
+                else "対象CPが一致しました。個体詳細で変更後の名前を確認中")
+            return
+        }
+        val ok = scene.ok?.takeIf { matchesSaveDialog(scene) }
         val observedAt = lastObservationAt ?: return
         val completedAt = nameOkCompletedAt
         val freshAfterAction = if (nameOkAction == NameOkAction.NODE) observedAt >= nameOkSentAt
@@ -1034,16 +1102,16 @@ internal class GoIndividualWorkflow(
                 return
             }
         }
-        if (scene.keyboard && !scene.rename) port.dismissNameKeyboard()
         blocked(if (scene.rename) "OK送信後も名前変更画面が閉じていません"
             else "Pokémon GOで名前変更の保存を確認中")
     }
 
     private fun confirmName(
         scene: GoWorkflowPolicy.Scene,
-        allowNode: Boolean = !verifyMutation || scene.keyboard,
+        allowNode: Boolean = !verifyMutation,
     ) {
-        val textMatches = matchesNameDialog(scene)
+        if (scene.keyboard || port.nameKeyboardVisible() != false) return
+        val textMatches = matchesSaveDialog(scene)
         val ok = scene.ok
         if (textMatches && ok != null) {
             val attempt = nameOkAttempts + 1
@@ -1069,19 +1137,14 @@ internal class GoIndividualWorkflow(
                     else "Pokémon GOに名前変更のOKを送りました。保存を確認中")
                 return
             }
-            if (retry && verifyMutation && !scene.keyboard) {
+            if (retry && verifyMutation) {
                 finish(false, "名前変更のOKを再送できず、Pokémon GOでの保存を確認できませんでした")
                 return
             }
-            if (!scene.keyboard) {
-                blocked("ゲーム側OKのタップを送信できません。画面を再確認中")
-                return
-            }
+            blocked("ゲーム側OKのタップを送信できません。画面を再確認中")
+            return
         }
-        if (scene.keyboard) {
-            port.dismissNameKeyboard()
-            blocked("キーボードの重なりとゲーム側OKの表示を確認中")
-        } else if (!scene.rename) {
+        if (!scene.rename) {
             blocked("名前変更ダイアログを確認中")
         } else if (!textMatches) {
             blocked("名前変更ダイアログの入力内容を確認中")

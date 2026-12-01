@@ -14,6 +14,7 @@ import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.PointF
 import android.graphics.Rect
+import android.graphics.RectF
 import android.view.Display
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
@@ -207,7 +208,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
 
     private val main = Handler(Looper.getMainLooper())
     private val screenshotScheduler = GoScreenshotScheduler(main)
-    private var generation = 0
+    @Volatile private var generation = 0
     private val visionWorker = Executors.newSingleThreadExecutor()
     private var learning: GoButtonLearningOverlay? = null
     private var learningNameDialog: android.app.AlertDialog? = null
@@ -236,6 +237,15 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             emptyList(), selected.second, frozen = true)
         return true
     }
+    private sealed interface NameEditorSource {
+        data class Connection(val info: EditorInfo) : NameEditorSource
+        data class Node(val editor: AccessibilityNodeInfo) : NameEditorSource
+    }
+    private data class NameEditorProof(
+        val generation: Int, val epoch: Int, val source: NameEditorSource,
+        val nativeEditor: AccessibilityNodeInfo?,
+    )
+    private var nameEditorEpoch = 0
     private var verifiedEditorInfo: EditorInfo? = null
     private var verifiedEditorTarget: Target? = null
     private data class SearchSubmission(
@@ -309,8 +319,16 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         readerCancelled = cancelled
         val lease = ++readerLease
         fun current() = readerLease == lease && readerCancelled != null
-        fun gesture(path: Path, duration: Long, result: (Boolean) -> Unit):Boolean {
+        fun gesture(path: Path, duration: Long, result: (Boolean) -> Unit, tapBounds: Rect? = null):Boolean {
             if (!current() || !gameInForeground()) { result(false); return false }
+            val route = RectF()
+            @Suppress("DEPRECATION")
+            path.computeBounds(route, true)
+            if (foreignPipOverlaps(tapBounds ?: Rect().also { route.roundOut(it); it.inset(-1, -1) })) {
+                traceEvent("TAP_BLOCKED", "reason=foreign_pip")
+                result(false)
+                return false
+            }
             var delivered = false
             fun finish(ok: Boolean) {
                 if (!delivered) { delivered = true; result(ok && current() && gameInForeground()) }
@@ -326,6 +344,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 return accepted
             } catch (_: Exception) { finish(false);return false }
         }
+        fun tapReaderPoint(x: Float, y: Float, result: (Boolean) -> Unit): Boolean =
+            gesture(Path().apply { moveTo(x, y) }, 60L, result, Rect(x.toInt(), y.toInt(), x.toInt() + 1, y.toInt() + 1))
         fun readerGameBounds(): Rect? {
             val window = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
                 (it.isFocused || it.isActive) && it.root?.packageName?.toString() == GO_PACKAGE } ?: return null
@@ -359,7 +379,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     if (box == null || OverlayCopyQueueController.isCovered(Rect(box.left, box.top, box.right, box.bottom))) {
                         result(false); return@observeScene
                     }
-                    gesture(Path().apply { moveTo(box.cx.toFloat(), box.cy.toFloat()) }, 60L, result)
+                    tapReaderPoint(box.cx.toFloat(), box.cy.toFloat(), result)
                 }
             }
             override fun holdCurrent(expectedCp: Int?, appraisalVisible: (Long) -> Boolean?, result: (GoHoldWorkflow.Result) -> Unit) {
@@ -405,7 +425,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     override fun tap(box: GoWorkflowPolicy.Box, result: (Boolean) -> Unit): Boolean {
                         if (!foreground() || keyboardVisible() ||
                             OverlayCopyQueueController.isCovered(Rect(box.left, box.top, box.right, box.bottom))) return false
-                        return gesture(Path().apply { moveTo(box.cx.toFloat(), box.cy.toFloat()) }, 60L, result)
+                        return tapReaderPoint(box.cx.toFloat(), box.cy.toFloat(), result)
                     }
                     override fun exitPicker() = foreground() && !keyboardVisible() && performGlobalAction(GLOBAL_ACTION_BACK)
                     override fun event(stage: GoHoldWorkflow.Stage, event: GoHoldWorkflow.Event, success: Boolean) {
@@ -465,7 +485,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 if (!foreground()) { result(false); return }
                 val r = Rect((x - 8).toInt(), (y - 8).toInt(), (x + 8).toInt(), (y + 8).toInt())
                 if (OverlayCopyQueueController.isCovered(r)) { result(false); return }
-                gesture(Path().apply { moveTo(x, y) }, 60L, result)
+                tapReaderPoint(x, y, result)
             }
             override fun close() {
                 if (!current()) return
@@ -980,7 +1000,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                                 method == GoCleanupKeyboard.Method.ANDROID -> completed(
                                     if (current()) requestCleanupKeyboardAndroid(control, expected) else Outcome.CHANGED
                                 )
-                                else -> requestCleanupKeyboardVisual(control, method, ::inScope, ::current, completed)
+                                else -> requestCleanupKeyboardVisual(control, method, ::inScope, ::current, result = completed)
                             }
                         }, { event, evidence ->
                             if (requestId == generation && sendWorkflow === run) traceEvent(event, evidence)
@@ -1475,7 +1495,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                                 method == GoCleanupKeyboard.Method.ANDROID -> completed(
                                     if (current()) requestCleanupKeyboardAndroid(control, expected) else Outcome.CHANGED
                                 )
-                                else -> requestCleanupKeyboardVisual(control, method, ::inScope, ::current, completed)
+                                else -> requestCleanupKeyboardVisual(control, method, ::inScope, ::current, result = completed)
                             }
                         }, { event, evidence ->
                             if (requestId == generation && bulkWorkflow === run) traceEvent(event, evidence)
@@ -1815,6 +1835,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         method: GoCleanupKeyboard.Method,
         inScope: () -> Boolean,
         current: () -> Boolean,
+        maxFrameAgeMs: Long? = null,
         result: (Outcome) -> Unit,
     ) {
         val learned = if (method == GoCleanupKeyboard.Method.LEARNED)
@@ -1848,12 +1869,13 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 result(Outcome.UNAVAILABLE)
                 return@captureGameScreen
             }
+            fun fresh() = maxFrameAgeMs == null || SystemClock.elapsedRealtime() - frame.capturedAt < maxFrameAgeMs
             visionWorker.execute {
-                val found = runCatching { matchCleanupKeyboard(frame, control, areas, learned) }
+                val found = runCatching { if (fresh()) matchCleanupKeyboard(frame, control, areas, learned) else null }
                 main.post {
                     val changed = interruption() ?: when {
                         cleanupImeVisibility() != true -> Outcome.UNAVAILABLE
-                        !frameCurrent(frame) -> Outcome.CHANGED
+                        !fresh() || !frameCurrent(frame) -> Outcome.CHANGED
                         else -> null
                     }
                     frame.bitmap.recycle()
@@ -2090,26 +2112,101 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     } == true
             }.getOrDefault(false)
         }
-        val nicknameKeyboard = GoKeyboardDismissal(allowEditorAction = true)
-        fun dismissNicknameKeyboard() {
-            nicknameKeyboard.dismiss(SystemClock.elapsedRealtime(), object : GoKeyboardDismissal.Port {
-                override fun ready() = gameInForeground() && keyboardVisible()
-                override fun pressImeDone() =
-                    pressKeyboardControl(search = false, hideOnly = true) || pressKeyboardControl(search = false)
-                override fun editorDone(): Boolean {
-                    if (Build.VERSION.SDK_INT < 33 || !hasVerifiedNameEditor()) return false
-                    return runCatching {
-                        val connection = inputMethod?.currentInputConnection ?: return@runCatching false
-                        connection.performEditorAction(EditorInfo.IME_ACTION_DONE)
-                        true
-                    }.getOrDefault(false)
-                }
-            })
-        }
+        var nameProof: NameEditorProof? = null
+        var nativeOkUsed: AccessibilityNodeInfo? = null
+        lateinit var run: GoIndividualWorkflow
         var offerNameOkRecovery = false
         var nameKeyboardBlocked = false
         fun rememberNameEdit() {
             if (!finishAfterName) interruptedNameEdit = gameRoot()?.let { InterruptedNameEdit(item, it.windowId) }
+        }
+        fun nameKeyboardInScope(): Boolean {
+            val proof = nameProof ?: return false
+            return workflow === run && run.mayCloseNameKeyboard() && proof.generation == generation &&
+                proof.epoch == nameEditorEpoch && gameInForeground()
+        }
+        fun currentNameEditor(): Boolean {
+            val proof = nameProof ?: return false
+            if (!nameKeyboardInScope() || cleanupImeVisibility() != true) return false
+            if (Build.VERSION.SDK_INT >= 33 && !runCatching {
+                    val ime = inputMethod
+                    val info = ime?.currentInputEditorInfo
+                    ime?.currentInputStarted != true || (info?.packageName == GO_PACKAGE &&
+                        info.imeOptions and EditorInfo.IME_MASK_ACTION != EditorInfo.IME_ACTION_SEARCH)
+                }.getOrDefault(false)) return false
+            return when (val source = proof.source) {
+                is NameEditorSource.Connection -> verifiedEditorInfo === source.info && hasVerifiedNameEditor()
+                is NameEditorSource.Node -> runCatching {
+                    val editor = source.editor
+                    editor.refresh() && matchesNativeNameEditor(editor, item.nickname) &&
+                        windows.any {
+                            it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.id == editor.windowId &&
+                                it.root?.packageName?.toString() == GO_PACKAGE
+                        }
+                }.getOrDefault(false)
+            }
+        }
+        val nicknameKeyboard = GoNameKeyboard<AccessibilityNodeInfo>(SystemClock::elapsedRealtime)
+        val nameKeyboardPort = object : GoNameKeyboard.Port<AccessibilityNodeInfo> {
+            override fun ready() = currentNameEditor()
+            override fun findBar(): GoNameKeyboard.Bar<AccessibilityNodeInfo>? {
+                val proof = nameProof ?: return null
+                val bar = nativeNameControls(item.nickname)?.let { (editors, buttons) ->
+                    GoNameKeyboard.bars(editors, buttons).singleOrNull()
+                } ?: return null
+                val editor = bar.editor.node
+                return bar.takeIf {
+                    when (proof.source) {
+                        is NameEditorSource.Node -> editor == proof.nativeEditor
+                        is NameEditorSource.Connection -> editor.isFocused &&
+                            (proof.nativeEditor == null || editor == proof.nativeEditor)
+                    }
+                }
+            }
+            override fun click(bar: GoNameKeyboard.Bar<AccessibilityNodeInfo>): Boolean {
+                nativeOkUsed = bar.ok.node
+                rememberNameEdit()
+                val b = bar.ok.box
+                val bounds = Rect(b.left, b.top, b.right, b.bottom)
+                val accepted = currentNameEditor() && keyboardBounds().none { Rect.intersects(it, bounds) } &&
+                    runCatching { bar.ok.node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+                traceEvent("NAME_IME_OK", "method=node accepted=$accepted")
+                return accepted
+            }
+            override fun tap(bar: GoNameKeyboard.Bar<AccessibilityNodeInfo>, completed: (Boolean) -> Unit): Boolean {
+                val b = bar.ok.box
+                val accepted = currentNameEditor() &&
+                    tapDetectedLabel(Rect(b.left, b.top, b.right, b.bottom), allowKeyboard = true, finished = completed)
+                traceEvent("NAME_IME_OK", "method=touch accepted=$accepted")
+                return accepted
+            }
+            override fun fallback(method: GoNameKeyboard.Fallback, completed: (Boolean) -> Unit) {
+                fun finish(accepted: Boolean) {
+                    traceEvent("NAME_IME_DISMISS", "method=${method.name.lowercase()} accepted=$accepted")
+                    completed(accepted)
+                }
+                if (!currentNameEditor()) { finish(false); return }
+                // Generic IME controls apply only to the verified editor that owns the keyboard.
+                val source = nameProof?.source
+                if (source is NameEditorSource.Node && !source.editor.isFocused) { finish(false); return }
+                when (method) {
+                    GoNameKeyboard.Fallback.LEARNED_HIDE, GoNameKeyboard.Fallback.VISUAL_HIDE ->
+                        requestCleanupKeyboardVisual(GoCleanupKeyboard.Control.DISMISS,
+                            if (method == GoNameKeyboard.Fallback.LEARNED_HIDE) GoCleanupKeyboard.Method.LEARNED
+                            else GoCleanupKeyboard.Method.VISUAL,
+                            inScope = ::nameKeyboardInScope, current = ::currentNameEditor,
+                            maxFrameAgeMs = GoNicknameTrigger.FRAME_MAX_AGE_MS,
+                        ) { outcome -> finish(outcome == Outcome.REQUESTED) }
+                    GoNameKeyboard.Fallback.ANDROID_HIDE -> finish(pressKeyboardControl(search = false, hideOnly = true))
+                    GoNameKeyboard.Fallback.IME_DONE -> finish(pressKeyboardControl(search = false))
+                    GoNameKeyboard.Fallback.EDITOR_DONE -> finish(Build.VERSION.SDK_INT >= 33 &&
+                        source is NameEditorSource.Connection && runCatching {
+                            val connection = inputMethod?.currentInputConnection ?: return@runCatching false
+                            connection.performEditorAction(EditorInfo.IME_ACTION_DONE)
+                            true
+                        }.getOrDefault(false))
+                }
+            }
         }
         val port = object : GoIndividualWorkflow.Port {
             override fun stopped(stage: GoIndividualWorkflow.Stage, reason: String, scene: GoWorkflowPolicy.Scene?) {
@@ -2119,8 +2216,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     (scene.lines.any { it.text == item.nickname } || hasVerifiedNameEditor())) {
                     rememberNameEdit()
                 }
-                offerNameOkRecovery = inNameSave && !reason.startsWith(USER_STOP) && scene?.rename == true && scene.ok == null
-                nameKeyboardBlocked = offerNameOkRecovery && scene?.keyboard == true
+                nameKeyboardBlocked = scene?.keyboard == true && nameProof?.epoch == nameEditorEpoch
+                offerNameOkRecovery = inNameSave && !reason.startsWith(USER_STOP) &&
+                    (nameKeyboardBlocked || scene?.rename == true && scene.ok == null)
                 metrics.recordStop(target.name, stage.name, GoAutomationMetrics.failureEvent(reason),
                     scene, trace, GoAutomationMetrics.failureDetail(reason))
             }
@@ -2146,6 +2244,11 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             override fun observe(result: (GoWorkflowPolicy.Scene?) -> Unit) = observeScene(result)
             override fun enter(target: Target, text: String, result: (Boolean, String) -> Unit) =
                 beginRequest(target,text,result)
+            override fun enterName(text: String, hint: GoNicknameTrigger.Hint?, result: (Boolean, String) -> Unit) =
+                beginRequest(Target.NICKNAME, text, hint, onNameVerified = { proof ->
+                    nameProof = proof
+                    rememberNameEdit()
+                }, result = result)
             override fun submitSearch() = submitVerifiedSearch()
             override fun openAppraisal(scene: GoWorkflowPolicy.Scene): Boolean {
                 val box = scene.appraisal ?: scene.menu ?: return false
@@ -2154,7 +2257,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             override fun closeAppraisal(scene: GoWorkflowPolicy.Scene): Boolean =
                 gameInForeground() && !keyboardVisible() && performGlobalAction(GLOBAL_ACTION_BACK)
-            override fun dismissNameKeyboard() = dismissNicknameKeyboard()
+            override fun nameKeyboardVisible() = cleanupImeVisibility()
+            override fun closeNameKeyboard() = nicknameKeyboard.step(nameKeyboardPort)
             override fun verifiedNameEditor() = hasVerifiedNameEditor()
             override fun canRecoverNameEdit(): Boolean {
                 val edit = interruptedNameEdit ?: return false
@@ -2175,14 +2279,23 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 interruptedNameEdit = null
                 traceEvent("NAME_SAVED", "detail_confirmed=true")
             }
+            override fun nameSaveEvidence(cpMatches: Boolean?, nicknameMatches: Boolean) =
+                traceEvent("NAME_SAVE_EVIDENCE", "cpMatch=${cpMatches ?: "unknown"} nicknameMatch=$nicknameMatches")
             override fun tapNameOk(box: GoWorkflowPolicy.Box, allowNode: Boolean,
                                    completed: (Boolean) -> Unit): GoIndividualWorkflow.NameOkAction {
+                if (workflow !== run || !gameInForeground() || cleanupImeVisibility() != false)
+                    return GoIndividualWorkflow.NameOkAction.REJECTED
+                val (editors, buttons) = nativeNameControls(item.nickname)
+                    ?: return GoIndividualWorkflow.NameOkAction.REJECTED
+                val nativeButtons = buttons.filter { it.node == nativeOkUsed }.map { it.box } +
+                    GoNameKeyboard.bars(editors, buttons).map { it.ok.box }
+                if (!GoWorkflowPolicy.exposed(box, nativeButtons)) return GoIndividualWorkflow.NameOkAction.REJECTED
                 rememberNameEdit()
                 val bounds = Rect(box.left, box.top, box.right, box.bottom)
                 if (allowNode && clickNameOkNode(bounds)) return GoIndividualWorkflow.NameOkAction.NODE
                 val phase = tracePhase()
                 val retry = workflow?.stage == GoIndividualWorkflow.Stage.SAVE
-                val sent = tapDetectedLabel(bounds, allowKeyboard = true, finished = { delivered ->
+                val sent = tapDetectedLabel(bounds, finished = { delivered ->
                     trace.add(SystemClock.elapsedRealtime(), phase, "NAME_OK_GESTURE", "android_completed=$delivered")
                     completed(delivered)
                 })
@@ -2227,7 +2340,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 OverlayCopyQueueController.showWorkflowHint(message, confirm)
             }
         }
-        val run = GoIndividualWorkflow(main, item, target, port) { ok, message ->
+        run = GoIndividualWorkflow(main, item, target, port) { ok, message ->
             metrics.record("workflow_${target.name}", SystemClock.elapsedRealtime()-startedAt, ok)
             if(!ok)metrics.record(GoAutomationMetrics.failureEvent(message),0,false)
             endTrace(trace)
@@ -2249,6 +2362,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         val imeBounds: List<Rect> = emptyList(),
         val capturedAt: Long = SystemClock.elapsedRealtime()) {
         val source: String get() = if (windowId == null) "DISPLAY" else "GO_WINDOW"
+        fun nicknameFrame() = GoNicknameTrigger.Frame(windowId,
+            GoWorkflowPolicy.Box(displayBounds.left, displayBounds.top, displayBounds.right, displayBounds.bottom),
+            bitmap.width, bitmap.height, capturedAt)
         fun toDisplay(pixelBounds: Rect): Rect {
             val scaleX = displayBounds.width().toFloat() / bitmap.width
             val scaleY = displayBounds.height().toFloat() / bitmap.height
@@ -2321,6 +2437,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             if (!gameInForeground()) {
                 detailProof = null
                 interruptedNameEdit = null
+                nameEditorEpoch++
             }
             pendingLocalePump?.wake(); automationEntry?.wake();workflow?.wake();bulkWorkflow?.wake();sendWorkflow?.wake()
         }
@@ -2339,6 +2456,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         // Android interrupts accessibility feedback independently of service lifetime.
         // Keep the explicit request; onDestroy and the stop button still cancel it.
         clearVerifiedEditor()
+        nameEditorEpoch++
         pendingLocalePump?.wake(); replacement?.wake(); verification?.wake(); inputPump?.wake(); automationEntry?.wake();workflow?.wake();bulkWorkflow?.wake();sendWorkflow?.wake()
     }
 
@@ -2355,7 +2473,13 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    private fun beginRequest(target: Target, rawValue: String, result: (Boolean, String) -> Unit) {
+    private fun beginRequest(target: Target, rawValue: String, result: (Boolean, String) -> Unit) =
+        beginRequest(target, rawValue, null, result = result)
+
+    private fun beginRequest(
+        target: Target, rawValue: String, nicknameHint: GoNicknameTrigger.Hint?,
+        onNameVerified: ((NameEditorProof) -> Unit)? = null, result: (Boolean, String) -> Unit,
+    ) {
         val value=if(target==Target.SEARCH)GoHoldSearch.exclude(rawValue)else rawValue
         val standalone = workflow == null && bulkWorkflow == null && sendWorkflow == null
         if (learning != null || learningPending) {
@@ -2386,6 +2510,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         }
         inputEvent("BEGIN", "ime=$keyboardAtStart")
         var waitingForGame = false
+        var inputScreenEpoch = 0
         var editorOpenedLogged = false
         fun awaitGame(): Boolean {
             if (gameInForeground()) {
@@ -2394,13 +2519,16 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 inputClock.resume()
                 return false
             }
-            if (!waitingForGame) inputEvent("WAITING_FOR_GO")
+            if (!waitingForGame) {
+                inputEvent("WAITING_FOR_GO")
+                inputScreenEpoch++
+            }
             waitingForGame = true
             inputClock.pause(); clearVerifiedEditor(); resumeGame()
             return true
         }
 
-        fun finish(ok: Boolean, message: String) {
+        fun finish(ok: Boolean, message: String, nameSource: NameEditorSource? = null) {
             if (requestId == generation) {
                 val detail = if (ok) "verified" else GoAutomationMetrics.failureDetail(message)
                 inputEvent("END", "ok=$ok detail=$detail activeMs=${inputClock.now() - startedAt}")
@@ -2410,6 +2538,14 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     endTrace(trace)
                 }
                 ++generation
+                if (ok && nameSource != null && onNameVerified != null) {
+                    val nativeEditor = when (nameSource) {
+                        is NameEditorSource.Node -> nameSource.editor
+                        is NameEditorSource.Connection -> nativeNameControls(value)?.first
+                            ?.singleOrNull { it.node.isFocused }?.node
+                    }
+                    onNameVerified(NameEditorProof(generation, nameEditorEpoch, nameSource, nativeEditor))
+                }
                 pendingFinish = null
                 searchSubmission = if (ok && checkedSearchEditor)
                     SearchSubmission(value, generation, SystemClock.elapsedRealtime()) else null
@@ -2459,7 +2595,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             return false
         }
 
-        pendingFinish = ::finish
+        pendingFinish = { ok, message -> finish(ok, message) }
 
         fun poll() {
             if (requestId != generation || writing) return
@@ -2493,9 +2629,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
 
             if (!gameForeground) {
-                if (!waitingForGame) inputEvent("WAITING_FOR_GO")
-                waitingForGame = true
-                inputClock.pause(); resumeGame(); inputPump?.schedule(250)
+                awaitGame()
+                inputPump?.schedule(250)
                 return
             }
             inputEvent("EDITOR_CHECK", "root=${root != null} ime=$keyboardShown goEditor=$gameEditor" +
@@ -2558,7 +2693,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                             verifiedEditorInfo = info; verifiedEditorTarget = target
                             checkedSearchEditor = target == Target.SEARCH
                             finish(true, if (target == Target.SEARCH) "検索式の入力を確認しました"
-                                else "名前の置換を確認しました。ゲーム側OKで保存してください")
+                                else "名前の置換を確認しました。ゲーム側OKで保存してください",
+                                if (target == Target.NICKNAME && info != null) NameEditorSource.Connection(info) else null)
                         } else if (editorInterrupted) {
                             // Android may recreate the InputConnection on task return.
                             // Discard the old editor and reselect/read back the current one.
@@ -2634,10 +2770,13 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                             val currentRoot = gameRoot()
                             val current = if (currentRoot?.packageName?.toString() == GO_PACKAGE)
                                 findEditor(walk(currentRoot), target) else null
-                            requestId == generation && gameInForeground() && current != null && current.text?.toString() == value
+                            requestId == generation && gameInForeground() && current != null &&
+                                current.text?.toString() == value &&
+                                (target != Target.NICKNAME || current == editor && !current.isShowingHintText)
                         }, ::awaitGame) { verified ->
                             finish(verified, if (verified) "入力を確認しました。名前の保存はゲーム内で確認してください"
-                                else "入力の反映を確認できませんでした。チェックは付けていません")
+                                else "入力の反映を確認できませんでした。チェックは付けていません",
+                                if (verified && target == Target.NICKNAME) NameEditorSource.Node(editor) else null)
                         }.also { it.start() }
                     } else if (awaitGame()) {
                         inputPump?.schedule(250)
@@ -2667,9 +2806,19 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             if (!screenshotPending && gameForeground && Build.VERSION.SDK_INT >= 30 &&
                 triggerRetry.begin(SystemClock.elapsedRealtime(),keyboardShown)) {
                 screenshotPending = true
-                detectVisualTrigger(target, requestId) { bounds ->
+                val epoch = inputScreenEpoch
+                val deadline = SystemClock.elapsedRealtime() + INPUT_WAIT_MS - (inputClock.now() - startedAt)
+                val requestCapture = if (target == Target.NICKNAME) {
+                    { callback: (Rect?) -> Unit ->
+                        detectNicknameTrigger(requestId, deadline, nicknameHint,
+                            { !writing && inputScreenEpoch == epoch }, callback)
+                    }
+                } else {
+                    { callback: (Rect?) -> Unit -> detectSearchTrigger(requestId, callback) }
+                }
+                requestCapture trigger@{ bounds ->
                     screenshotPending = false
-                    if (requestId != generation) return@detectVisualTrigger
+                    if (requestId != generation) return@trigger
                     inputEvent("VISUAL_TRIGGER", "found=${bounds != null}")
                     if (bounds != null && gameInForeground() && !keyboardVisible() &&
                         inputClock.now() - startedAt < INPUT_WAIT_MS) {
@@ -2681,7 +2830,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                                 inputPump?.wake()
                             }
                         })
-                        if (clicked) return@detectVisualTrigger
+                        if (clicked) return@trigger
                     }
                     triggerRetry.complete(SystemClock.elapsedRealtime())
                     inputPump?.wake()
@@ -3107,7 +3256,74 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     }
 
     @android.annotation.TargetApi(30)
-    private fun detectVisualTrigger(target: Target, requestId: Int, result: (Rect?) -> Unit) {
+    private fun detectNicknameTrigger(
+        requestId: Int, deadline: Long, hint: GoNicknameTrigger.Hint?, inScope: () -> Boolean,
+        result: (Rect?) -> Unit,
+    ) {
+        val startedAt = SystemClock.elapsedRealtime()
+        val trace = automationTrace
+        fun report(status: String, capture: Long, queued: Long = 0, match: Long = 0, usedHint: Boolean = false) {
+            val now = SystemClock.elapsedRealtime()
+            trace?.add(now, "INPUT_NICKNAME", "PENCIL_DETECTION",
+                "status=$status captureMs=$capture workerWaitMs=$queued matchMs=$match totalMs=${now - startedAt} hint=$usedHint")
+        }
+        captureGameScreen { frame ->
+            val receivedAt = SystemClock.elapsedRealtime()
+            val captureMs = receivedAt - startedAt
+            fun screenCurrent() = requestId == generation && inScope() && gameInForeground() &&
+                !keyboardVisible() && frame?.let(::frameCurrent) != false
+            if (frame == null || !screenCurrent() || visionWorker.isShutdown) {
+                frame?.bitmap?.recycle()
+                val status = when {
+                    !screenCurrent() -> "screen_changed"
+                    receivedAt >= deadline -> "input_deadline"
+                    else -> "capture_unavailable"
+                }
+                report(status, captureMs)
+                result(null)
+                return@captureGameScreen
+            }
+            val bitmap = frame.bitmap
+            val name = hint?.forFrame(frame.nicknameFrame())
+            fun expiredAt(now: Long) = GoNicknameTrigger.invalid(now, frame.capturedAt, deadline,
+                requestId == generation)
+            try {
+                visionWorker.execute {
+                    val workerAt = SystemClock.elapsedRealtime()
+                    val initial = expiredAt(workerAt)
+                    val match = if (initial != null) null else runCatching {
+                        val templates = buttonTemplates.load(GoLearningTarget.NICKNAME)
+                        val gray = GoButtonTemplateStore.gray(bitmap)
+                        GoButtonMatcher.detectPencil(gray, templates, name) {
+                            expiredAt(SystemClock.elapsedRealtime()) != null
+                        }?.box?.let { b ->
+                            val sx = bitmap.width.toFloat() / gray.width
+                            val sy = bitmap.height.toFloat() / gray.height
+                            frame.toDisplay(Rect((b.left * sx).roundToInt(), (b.top * sy).roundToInt(),
+                                (b.right * sx).roundToInt(), (b.bottom * sy).roundToInt()))
+                        }
+                    }.getOrNull()
+                    val matchedAt = SystemClock.elapsedRealtime()
+                    main.post {
+                        val invalid = GoNicknameTrigger.invalid(SystemClock.elapsedRealtime(),
+                            frame.capturedAt, deadline, screenCurrent())
+                        bitmap.recycle()
+                        val status = invalid?.name?.lowercase() ?: if (match != null) "found" else "no_unique_match"
+                        report(status, captureMs, workerAt - receivedAt,
+                            if (initial == null) matchedAt - workerAt else 0, name != null)
+                        result(match.takeIf { invalid == null })
+                    }
+                }
+            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                bitmap.recycle()
+                report("worker_unavailable", captureMs)
+                result(null)
+            }
+        }
+    }
+
+    @android.annotation.TargetApi(30)
+    private fun detectSearchTrigger(requestId: Int, result: (Rect?) -> Unit) {
         val capturedAt = SystemClock.elapsedRealtime()
         captureGameScreen { frame ->
             val bitmap = frame?.bitmap
@@ -3117,18 +3333,13 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             visionWorker.execute {
                 val match = try {
-                    val templates = buttonTemplates.load(GoLearningTarget.valueOf(target.name))
+                    val templates = buttonTemplates.load(GoLearningTarget.SEARCH)
                     val image = GoButtonTemplateStore.gray(bitmap)
                     val ratio = image.width.toFloat() / bitmap.width
-                    val region = if (target == Target.SEARCH)
-                        GoButtonMatcher.Box(0, 0, image.width, (image.height * .32f).toInt()) else null
-                    val detected = region?.let {
-                        GoButtonMatcher.detect(image, templates, region = it, minScore = .88f)
-                    } ?: GoButtonMatcher.detect(image, templates,
-                        contrastInvariant = target == Target.NICKNAME, dense = true, minScore = .82f)
-                        ?: if (target == Target.SEARCH)
-                            GoButtonMatcher.detect(image, templates, contrastInvariant = true, dense = true, minScore = .82f)
-                        else null
+                    val region = GoButtonMatcher.Box(0, 0, image.width, (image.height * .32f).toInt())
+                    val detected = GoButtonMatcher.detect(image, templates, region = region, minScore = .88f)
+                        ?: GoButtonMatcher.detect(image, templates, dense = true, minScore = .82f)
+                        ?: GoButtonMatcher.detect(image, templates, contrastInvariant = true, dense = true, minScore = .82f)
                     detected?.box?.let { b ->
                         Rect((b.left / ratio).toInt(), (b.top / ratio).toInt(),
                             (b.right / ratio).toInt(), (b.bottom / ratio).toInt())
@@ -3144,14 +3355,14 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         bitmap.recycle(); result(displayMatch)
                     } else {
                         // OCR receives unobstructed GO pixels as well.
-                        detectOcrTrigger(frame, target, requestId, capturedAt, result)
+                        detectOcrSearchTrigger(frame, requestId, capturedAt, result)
                     }
                 }
             }
         }
     }
 
-    private fun detectOcrTrigger(frame: CapturedFrame, target: Target, requestId: Int,
+    private fun detectOcrSearchTrigger(frame: CapturedFrame, requestId: Int,
         capturedAt: Long, result: (Rect?) -> Unit) {
         val bitmap = frame.bitmap
         try {
@@ -3165,9 +3376,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     val matches = lines.filter { line ->
                         val b = line.boundingBox
                         b != null && b.width() > 0 && b.height() > 0 && !dialog &&
-                            if (target == Target.SEARCH)
-                                GoInputLabels.isSearch(line.text) && b.centerY() < bitmap.height * .4f
-                            else GoInputLabels.isRename(line.text)
+                            GoInputLabels.isSearch(line.text) && b.centerY() < bitmap.height * .4f
                     }
                     result(matches.singleOrNull()?.boundingBox?.let(frame::toDisplay))
                 }
@@ -3389,7 +3598,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         val holdStage = holdWorkflow?.stage
         val holdTarget = holdWorkflow?.target
         val readerActive = readerCancelled != null
-        val needsNameOk = base.rename && individualStage in setOf(GoIndividualWorkflow.Stage.NAME_CONFIRM, GoIndividualWorkflow.Stage.SAVE)
+        val needsNameOk = !keyboard && base.rename && individualStage in setOf(GoIndividualWorkflow.Stage.NAME_CONFIRM, GoIndividualWorkflow.Stage.SAVE)
         val visibleBottom = frame.imeBounds.minOfOrNull {
             ((it.top - frame.displayBounds.top).toFloat() * bitmap.height / frame.displayBounds.height()).toInt()
         } ?: bitmap.height
@@ -3605,7 +3814,12 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         selectAllImage != null -> "template"
                         else -> "none"
                     })
-                    val mapped = sendEvidence.scene.copy(appraisal=appraisal?.let(::map),menu=menuBox?.let(::map),tag=tagged.tag?.let(::map),prev=tagged.prev?.let(::map),tagDone=tagged.tagDone?.let(::map),selectAll=selectAll,bulkTag=tagged.bulkTag?.let(::map),lines=base.lines.map { it.copy(box=map(it.box)) },
+                    val nicknameHint = if (individualStage == GoIndividualWorkflow.Stage.DETAIL &&
+                        base.detail && !base.rename && !keyboard) GoWorkflowPolicy.detailNameLine(base)?.box?.let {
+                        GoNicknameTrigger.Hint(frame.nicknameFrame(),
+                            GoButtonMatcher.Box(it.left, it.top, it.right, it.bottom))
+                    } else null
+                    val mapped = sendEvidence.scene.copy(nicknameHint=nicknameHint,appraisal=appraisal?.let(::map),menu=menuBox?.let(::map),tag=tagged.tag?.let(::map),prev=tagged.prev?.let(::map),tagDone=tagged.tagDone?.let(::map),selectAll=selectAll,bulkTag=tagged.bulkTag?.let(::map),lines=base.lines.map { it.copy(box=map(it.box)) },
                         cards=base.cards.map { it.copy(box=map(it.box),anchor=map(it.anchor)) }.filter { card ->
                             keyboardBounds().none { ime -> Rect.intersects(ime,Rect(card.box.left,card.box.top,card.box.right,card.box.bottom)) }
                         },
@@ -3705,6 +3919,38 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             .mapNotNull { window -> Rect().also { window.getBoundsInScreen(it) }.takeUnless { it.isEmpty } }
     } catch (_: Exception) { emptyList() }
 
+    private fun matchesNativeNameEditor(node: AccessibilityNodeInfo, nickname: String): Boolean =
+        node.isVisibleToUser && node.isEnabled && node.isEditable &&
+            node.className?.toString()?.endsWith("EditText") == true && !node.isShowingHintText &&
+            node.packageName?.toString() == GO_PACKAGE && GoNameKeyboard.matchesNameText(
+                node.text?.toString(), nickname, node.hintText?.toString(), node.contentDescription?.toString())
+
+    private fun nativeNameControls(nickname: String): Pair<List<GoNameKeyboard.Control<AccessibilityNodeInfo>>,
+        List<GoNameKeyboard.Control<AccessibilityNodeInfo>>>? = runCatching {
+        val display = if (Build.VERSION.SDK_INT >= 30)
+            getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds else null
+        val editors = mutableListOf<GoNameKeyboard.Control<AccessibilityNodeInfo>>()
+        val buttons = mutableListOf<GoNameKeyboard.Control<AccessibilityNodeInfo>>()
+        for (window in windows) {
+            if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            val root = window.root?.takeIf { it.packageName?.toString() == GO_PACKAGE } ?: continue
+            val windowBounds = Rect().also(window::getBoundsInScreen)
+            for (node in walk(root)) {
+                val editor = matchesNativeNameEditor(node, nickname)
+                val button = node.isVisibleToUser && node.isEnabled && !node.isEditable && node.isClickable &&
+                    node.packageName?.toString() == GO_PACKAGE && node.className?.toString()?.endsWith("Button") == true &&
+                    nodeLabels(node).any { GoInputLabels.isImeSubmit(it, search = false) }
+                if (!editor && !button) continue
+                val bounds = Rect().also(node::getBoundsInScreen)
+                if (bounds.isEmpty || !windowBounds.contains(bounds) || display?.contains(bounds) == false) continue
+                val control = GoNameKeyboard.Control(node, window.id,
+                    GoWorkflowPolicy.Box(bounds.left, bounds.top, bounds.right, bounds.bottom))
+                if (editor) editors += control else buttons += control
+            }
+        }
+        editors.distinct() to buttons.distinct()
+    }.getOrNull()
+
     private fun nameOkNode(accept: (Rect) -> Boolean): Pair<AccessibilityNodeInfo, Rect>? = runCatching {
         gameRoot()?.let(::walk).orEmpty().mapNotNull { node ->
             if (!node.isVisibleToUser || !node.isEnabled || !node.isClickable || node.isEditable ||
@@ -3715,9 +3961,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     }.getOrNull()
 
     private fun clickNameOkNode(bounds: Rect): Boolean {
-        if (!gameInForeground() || keyboardBounds().any { Rect.intersects(it, bounds) }) return false
+        if (!gameInForeground() || cleanupImeVisibility() != false) return false
         val (node, _) = nameOkNode { it.contains(bounds.centerX(), bounds.centerY()) } ?: return false
-        val clicked = gameInForeground() && keyboardBounds().none { Rect.intersects(it, bounds) } &&
+        val clicked = gameInForeground() && cleanupImeVisibility() == false &&
             runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
         traceEvent("NAME_OK_NODE", "retry=${workflow?.stage == GoIndividualWorkflow.Stage.SAVE} accepted=$clicked")
         return clicked
@@ -3736,8 +3982,22 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         return false
     }
 
+    private fun foreignPipOverlaps(bounds: Rect): Boolean = runCatching {
+        windows.any { window ->
+            window.type == AccessibilityWindowInfo.TYPE_APPLICATION && window.isInPictureInPictureMode &&
+                window.root?.packageName?.toString() != GO_PACKAGE &&
+                Rect.intersects(bounds, Rect().also(window::getBoundsInScreen))
+        }
+    }.getOrDefault(false)
+
     private fun dispatchDetectedTap(bounds: Rect, duration: Long = 50L, finished: ((Boolean) -> Unit)? = null): Boolean {
         if(!gameInForeground()) return false
+        val x = bounds.centerX()
+        val y = bounds.centerY()
+        if (foreignPipOverlaps(Rect(x, y, x + 1, y + 1))) {
+            traceEvent("TAP_BLOCKED", "reason=foreign_pip")
+            return false
+        }
         val firstHide = holdVisualOverlay()
         if(automationEntry==null && workflow==null && bulkWorkflow==null && sendWorkflow==null && pendingFinish==null) return false
         val path = Path().apply { moveTo(bounds.exactCenterX(), bounds.exactCenterY()) }

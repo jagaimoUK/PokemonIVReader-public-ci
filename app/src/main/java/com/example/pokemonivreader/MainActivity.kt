@@ -4,7 +4,6 @@ import android.content.Context
 import com.example.pokemonivreader.catchassist.CatchTrialActivity
 import android.Manifest
 import android.content.pm.PackageManager
-import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import java.io.File
@@ -257,12 +256,6 @@ internal fun IvReaderScreen(ivRevision: Int, refreshOnOpen: Boolean = true) {
     val projectionManager = remember(context) {
         context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
     }
-    fun projectionConsentIntent(): Intent = if (Build.VERSION.SDK_INT >= 34) {
-        // Full-display mode, because the user will switch from our app to Pokémon GO.
-        projectionManager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-    } else {
-        projectionManager.createScreenCaptureIntent()
-    }
     val captureConsent = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result: ActivityResult ->
@@ -291,7 +284,7 @@ internal fun IvReaderScreen(ivRevision: Int, refreshOnOpen: Boolean = true) {
                 })
                 captureIssue=null
             } catch(e:Exception) { captureIssue="再表示できません: ${e.javaClass.simpleName}" }
-        } else captureConsent.launch(projectionConsentIntent())
+        } else captureConsent.launch(projectionManager.createScreenCaptureIntent())
     }
     val notificationsPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -530,6 +523,10 @@ internal fun IvReaderScreen(ivRevision: Int, refreshOnOpen: Boolean = true) {
                     Text("個体値読み取り", style = MaterialTheme.typography.headlineSmall)
                     Text("GOの評価画面から個体値・CPを読み取り、履歴に保存します。開始後はGOを開き、読み取りフロートを操作してください。",
                         style = MaterialTheme.typography.bodySmall)
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        Text("YouTubeなどの小窓を表示する場合は、Androidの画面共有で「1つのアプリ」を選び、Pokémon GOを指定してください。",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
             Button(
                 onClick = {
                     val text = AutoIvRecords.prompt(autoRecords)
