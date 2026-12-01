@@ -3440,7 +3440,13 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         else "画面取得エラー:$errorCode。ユーザー補助・画面取得権限を確認してください")
                     result(null)
                 }
-                override fun onSuccess(screenshot: ScreenshotResult) { result(extractBitmap(screenshot, mask)) }
+                override fun onSuccess(screenshot: ScreenshotResult) {
+                    if (mask != stopControl.targetPopupBounds()) {
+                        screenshot.hardwareBuffer.close()
+                        observationStatus("停止ポップアップの位置または大きさが変わったため画像を再取得します")
+                        result(null)
+                    } else result(extractBitmap(screenshot, mask))
+                }
             })
           } catch (_: Exception) { result(null) }
         }
