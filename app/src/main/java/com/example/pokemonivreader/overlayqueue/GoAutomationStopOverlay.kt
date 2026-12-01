@@ -3,6 +3,7 @@ package com.example.pokemonivreader.overlayqueue
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.WindowManager
@@ -12,11 +13,28 @@ import android.widget.Button
 internal class GoAutomationStopOverlay(private val context: Context, private val stop: () -> Unit) {
     private val manager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var view: Button? = null
+    private val content = GoStopPopupContent()
+
+    fun showIndividual(search: String): Boolean {
+        content.beginIndividual(search)
+        view?.text = content.text()
+        return show()
+    }
+
+    fun targetPopupBounds(): Rect? {
+        val button = view ?: return null
+        if (!content.hasTargetCp || !button.isShown || button.width <= 0 || button.height <= 0) return null
+        val location = IntArray(2)
+        button.getLocationOnScreen(location)
+        return Rect(location[0], location[1], location[0] + button.width, location[1] + button.height)
+    }
     fun show(): Boolean {
         if (view != null) return true
         val density = context.resources.displayMetrics.density
         val button = Button(context).apply {
-            text = "⏹ 停止"
+            text = content.text()
+            stateListAnimator = null
+            elevation = 0f
             textSize = 11.5f
             isAllCaps = false
             maxLines = 1
@@ -34,7 +52,9 @@ internal class GoAutomationStopOverlay(private val context: Context, private val
             contentDescription = "自動操作を停止"
             setOnClickListener { stop() }
         }
-        val maxWidth = (context.resources.displayMetrics.widthPixels * 0.72f).toInt().coerceAtLeast((140 * density).toInt())
+        val widthFraction = if (content.hasTargetCp) .42f else .72f
+        val maxWidth = (context.resources.displayMetrics.widthPixels * widthFraction).toInt()
+            .coerceAtLeast((140 * density).toInt())
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -46,13 +66,42 @@ internal class GoAutomationStopOverlay(private val context: Context, private val
             x = (10 * density).toInt()
             y = (28 * density).toInt()
         }
-        button.maxWidth = maxWidth
+        // Allow the fixed stop/CP label to fit even with a large system font.
+        val prefixWidth = kotlin.math.ceil(button.paint.measureText(content.prefix())).toInt()
+        button.maxWidth = maxOf(maxWidth, prefixWidth + button.paddingLeft + button.paddingRight)
         return try { manager.addView(button, params); view = button; true } catch (_: Exception) { false }
     }
     fun update(status: String) {
-        val b = view ?: return
-        val compact = status.trim().takeIf { it.isNotBlank() }
-        b.text = if (compact == null) "⏹ 停止" else "⏹ 停止 | $compact"
+        content.update(status)
+        view?.text = content.text()
     }
-    fun close() { view?.let { try { manager.removeViewImmediate(it) } catch (_: Exception) {} }; view = null }
+
+    fun close() {
+        view?.let { try { manager.removeViewImmediate(it) } catch (_: Exception) {} }
+        view = null
+        content.clear()
+    }
+}
+
+/** Presentation only. This value is never passed to the recognizer or workflow. */
+internal class GoStopPopupContent {
+    private var targetCp: Int? = null
+    private var status = ""
+    val hasTargetCp: Boolean get() = targetCp != null
+
+    fun beginIndividual(search: String) {
+        targetCp = GoWorkflowPolicy.expectedCp(OverlayGoSearch.normalize(search))
+        status = ""
+    }
+
+    fun update(message: String) { status = message.trim() }
+
+    fun clear() {
+        targetCp = null
+        status = ""
+    }
+
+    fun prefix(): String = targetCp?.let { "⏹ 停止 | 処理対象 CP $it" } ?: "⏹ 停止"
+
+    fun text(): String = if (status.isBlank()) prefix() else "${prefix()} | $status"
 }

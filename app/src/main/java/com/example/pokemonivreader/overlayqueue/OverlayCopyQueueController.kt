@@ -1598,8 +1598,12 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             finished(false, "保護予約を保存できなかったため、手動操作への引き渡しを見送りました")
             return
         }
-        val accepted = if (search) inputRequester(GoTextInputAccessibilityService.Target.SEARCH, manualSearch!!, finished)
-            else individualRequester(item, GoTextInputAccessibilityService.Target.NICKNAME, finished)
+        val accepted = when {
+            !search -> individualRequester(item, GoTextInputAccessibilityService.Target.NICKNAME, finished)
+            inputRequester === defaultInputRequester ->
+                GoTextInputAccessibilityService.requestManualIndividualSearch(manualSearch!!, finished)
+            else -> inputRequester(GoTextInputAccessibilityService.Target.SEARCH, manualSearch!!, finished)
+        }
         if (!accepted) finished(false, "自動入力にはAndroidのユーザー補助「厳選テキスト入力」の有効化が必要です")
     }
 

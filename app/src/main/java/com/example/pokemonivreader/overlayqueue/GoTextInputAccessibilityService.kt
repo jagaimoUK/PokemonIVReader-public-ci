@@ -183,6 +183,24 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             return true
         }
 
+        internal fun requestManualIndividualSearch(value: String, onResult: (Boolean, String) -> Unit): Boolean {
+            val service = active ?: return false
+            if (value.isBlank() || value.length > 1024) {
+                service.metrics.recordStop(Target.SEARCH.name, "INPUT", "reason_input", detail = "invalid_input")
+                onResult(false, "入力文字列が空、または長すぎます")
+                return true
+            }
+            service.cancelRequest("新しい個体操作に切り替えました")
+            if (!service.stopControl.showIndividual(value)) {
+                service.stopControl.close()
+                onResult(false, "停止ボタンを表示できないため中止しました")
+            } else service.beginSearchRequest(value) { ok, message ->
+                service.releaseVisualOverlay()
+                onResult(ok, message)
+            }
+            return true
+        }
+
         fun request(target: Target, value: String, onResult: (Boolean, String) -> Unit): Boolean {
             val service = active ?: return false
             if (target == Target.NICKNAME) {
@@ -862,8 +880,6 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         automationTrace?.add(SystemClock.elapsedRealtime(), tracePhase(), event, evidence)
     }
     private val cardTaps by lazy { GoCardTapStore(this) }
-    private data class DetailProof(val search: String, val name: String, val cp: Int, val width: Int, val height: Int, val at: Long)
-    private var detailProof: DetailProof? = null
     private val appraisalTemplates by lazy {
         try { GoButtonTemplateStore.decode(assets.open("go_buttons/appraisal.json").bufferedReader().use{it.readText()}) }
         catch(_:Exception){emptyList()}
@@ -2000,18 +2016,25 @@ class GoTextInputAccessibilityService : AccessibilityService() {
 
     private fun startIndividual(
         sourceItem: OverlayQueueStore.Item, requestedTarget: Target, continuingSequence: Boolean, finishAfterName: Boolean,
-        skipUnreadableCp: Boolean, reserveKeepTag: () -> Boolean, result: (Boolean, String) -> Unit,
+        skipUnreadableCp: Boolean, reserveKeepTag: () -> Boolean, onResult: (Boolean, String) -> Unit,
     ) {
-        // Automatic writes always reacquire the individual. Only the explicit
-        // manual handoff may type into an editor opened by the user.
+        // Automatic writes require a verified individual. The manual handoff can use an editor opened by the user.
         val target = if (!finishAfterName && sourceItem.nickname.isNotBlank()) Target.SEARCH else requestedTarget
         // Defense in depth: reject a prev-reset expression at the service boundary,
         // even if a future UI accidentally calls the individual SEARCH route.
         if (target == Target.SEARCH && !GoSearchIntent.isIndividualQuery(sourceItem.search)) {
-            result(false, "prev / subprev解除式を個体検索へ渡すことはできません")
+            onResult(false, "prev / subprev解除式を個体検索へ渡すことはできません")
             return
         }
         cancelRequest("新しい個体操作に切り替えました")
+        fun result(ok: Boolean, message: String) {
+            releaseVisualOverlay()
+            onResult(ok, message)
+        }
+        if (!stopControl.showIndividual(sourceItem.search)) {
+            result(false, "停止ボタンを表示できないため中止しました")
+            return
+        }
         val catalog = com.example.pokemonivreader.PokemonCatalog.get(this)
         val normalized = OverlayGoSearch.normalize(sourceItem.search)
         if (!OverlayGoSearch.hasNumericSpecies(normalized)) {
@@ -2026,7 +2049,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 GoWorkflowPolicy.expectedCp(item.search))
             traceEvent("START", "target=${target.name}")
             launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp,
-                SystemClock.elapsedRealtime(), trace, reserveKeepTag, result)
+                SystemClock.elapsedRealtime(), trace, reserveKeepTag, ::result)
             return
         }
         val token = normalized.substringBefore('&').trim()
@@ -2048,7 +2071,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 GoWorkflowPolicy.expectedCp(item.search))
             traceEvent("START", "target=${target.name}")
             launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp,
-                SystemClock.elapsedRealtime(), trace, reserveKeepTag, result)
+                SystemClock.elapsedRealtime(), trace, reserveKeepTag, ::result)
             return
         }
         if (target == Target.NICKNAME) {
@@ -2058,7 +2081,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 GoWorkflowPolicy.expectedCp(item.search))
             traceEvent("START", "target=${target.name}")
             launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp,
-                SystemClock.elapsedRealtime(), trace, reserveKeepTag, result)
+                SystemClock.elapsedRealtime(), trace, reserveKeepTag, ::result)
             return
         }
         val startedAt = SystemClock.elapsedRealtime()
@@ -2091,7 +2114,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             val item = sourceItem.copy(search = namedQuery)
             launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp,
-                startedAt, trace, reserveKeepTag, result)
+                startedAt, trace, reserveKeepTag, ::result)
         }
     }
 
@@ -2232,10 +2255,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             override fun taggingEnabled() = !finishAfterName
             override fun reserveKeepTag() = reserveKeepTag.invoke()
             override fun requireMutationProof() = !finishAfterName && item.nickname.isNotBlank()
-            override fun searchStillActive(scene: GoWorkflowPolicy.Scene): Boolean =
-                cleanupSearchNode(item.search) != null || GoWorkflowPolicy.showsIndividualSearch(scene, item.search)
-            override fun dismissTagPicker(): Boolean =
-                gameInForeground() && !keyboardVisible() && performGlobalAction(GLOBAL_ACTION_BACK)
+            override fun searchStillActive(scene: GoWorkflowPolicy.Scene): Boolean {
+                val query = GoHoldSearch.exclude(item.search)
+                return cleanupSearchNode(query) != null || GoWorkflowPolicy.showsIndividualSearch(scene, query)
+            }
             override fun chainName() = true
             override fun finishAfterName() = finishAfterName
             override fun skipUnreadableCp() = skipUnreadableCp
@@ -2255,8 +2278,6 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 return gameInForeground() && !keyboardVisible() &&
                     tap(GoWorkflowPolicy.Box(box.left, box.top, box.right, box.bottom))
             }
-            override fun closeAppraisal(scene: GoWorkflowPolicy.Scene): Boolean =
-                gameInForeground() && !keyboardVisible() && performGlobalAction(GLOBAL_ACTION_BACK)
             override fun nameKeyboardVisible() = cleanupImeVisibility()
             override fun closeNameKeyboard() = nicknameKeyboard.step(nameKeyboardPort)
             override fun verifiedNameEditor() = hasVerifiedNameEditor()
@@ -2267,11 +2288,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             override fun hideInterruptedNameKeyboard(): Boolean =
                 canRecoverNameEdit() && pressKeyboardControl(search = false, hideOnly = true)
-            override fun recoverNameEdit(cancel: GoWorkflowPolicy.Box?): Boolean {
+            override fun recoverNameEdit(cancel: GoWorkflowPolicy.Box): Boolean {
                 if (!canRecoverNameEdit()) return false
-                val sent = if (cancel != null) tap(cancel)
-                    else !keyboardVisible() && performGlobalAction(GLOBAL_ACTION_BACK)
-                traceEvent("NAME_EDIT_RECOVERY", "method=${if (cancel != null) "cancel_button" else "back"} accepted=$sent")
+                val sent = tap(cancel)
+                traceEvent("NAME_EDIT_RECOVERY", "method=cancel_button accepted=$sent")
                 return sent
             }
             override fun nameEditClosed() { interruptedNameEdit = null }
@@ -2307,27 +2327,15 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             override fun tap(box: GoWorkflowPolicy.Box) =
                 tapDetectedLabel(Rect(box.left, box.top, box.right, box.bottom), true)
-            override fun backFromDetail(): Boolean {
-                val accepted = gameInForeground() && !keyboardVisible() && performGlobalAction(GLOBAL_ACTION_BACK)
-                traceEvent("DETAIL_RETURN_BACK", "accepted=$accepted")
-                return accepted
+            override fun tapGoExit(box: GoWorkflowPolicy.Box): Boolean {
+                val sent = tapDetectedLabel(Rect(box.left, box.top, box.right, box.bottom))
+                traceEvent("GO_EXIT_TAP", "accepted=$sent")
+                return sent
             }
             override fun tapResult(box: GoWorkflowPolicy.Box) = tapDetectedLabel(Rect(box.left,box.top,box.right,box.bottom),true)
             override fun choose(scene: GoWorkflowPolicy.Scene, result: (GoWorkflowPolicy.Choice?) -> Unit) =
                 chooseResult(scene, checkNotNull(GoWorkflowPolicy.expectedCp(item.search)), result)
             override fun dismissChoice() { resultSelection?.close(); resultSelection = null }
-            override fun trustedDetail(scene: GoWorkflowPolicy.Scene): Boolean {
-                val proof = detailProof ?: return false
-                return proof.search == item.search && proof.cp == scene.cp && scene.detail && !scene.keyboard &&
-                    proof.width == scene.width && proof.height == scene.height &&
-                    SystemClock.elapsedRealtime() - proof.at < 120_000L &&
-                    GoWorkflowPolicy.nameOnDetail(scene) == proof.name
-            }
-            override fun rememberDetail(scene: GoWorkflowPolicy.Scene) {
-                detailProof = GoWorkflowPolicy.nameOnDetail(scene)?.let { name ->
-                    scene.cp?.let { DetailProof(item.search, name, it, scene.width, scene.height, SystemClock.elapsedRealtime()) }
-                }
-            }
             override fun cardTap(card: GoWorkflowPolicy.Card, choice: GoWorkflowPolicy.Choice?, scene: GoWorkflowPolicy.Scene) = cardTaps.point(card, choice, scene)
             override fun fastResult(scene: GoWorkflowPolicy.Scene): Boolean =
                 GoWorkflowPolicy.fastLabelEligible(item.search,scene) && cardTaps.fast(scene)
@@ -2435,7 +2443,6 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             if (replacement != null) replacement?.wake() else verification?.wake() ?: inputPump?.wake()
             if (!gameInForeground()) {
-                detailProof = null
                 interruptedNameEdit = null
                 nameEditorEpoch++
             }
@@ -3180,11 +3187,15 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         }, if(first) 96L else 0L)
     }
 
-    private fun extractBitmap(screenshot: ScreenshotResult): Bitmap? {
+    private fun extractBitmap(screenshot: ScreenshotResult, mask: Rect? = null): Bitmap? {
         val buffer = screenshot.hardwareBuffer
         return try {
             Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)?.let { hardware ->
-                try { hardware.copy(Bitmap.Config.ARGB_8888, false) }
+                try {
+                    hardware.copy(Bitmap.Config.ARGB_8888, mask != null)?.also { bitmap ->
+                        if (mask != null) Canvas(bitmap).drawRect(mask, Paint().apply { color = Color.BLACK })
+                    }
+                }
                 finally { hardware.recycle() }
             }
         } catch (_: Exception) { null } finally { buffer.close() }
@@ -3195,6 +3206,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         screenshotScheduler.schedule {
           try {
             if (!gameInForeground()) { result(null); return@schedule }
+            // The GO-window screenshot omits our popup. Remove its pixels from
+            // display screenshots so the displayed target CP is never OCR evidence.
+            val mask = stopControl.targetPopupBounds()
             takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
                 override fun onFailure(errorCode: Int) {
                     traceEvent("DISPLAY_CAPTURE_ERROR", "code=$errorCode")
@@ -3203,7 +3217,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         else "画面取得エラー:$errorCode。ユーザー補助・画面取得権限を確認してください")
                     result(null)
                 }
-                override fun onSuccess(screenshot: ScreenshotResult) { result(extractBitmap(screenshot)) }
+                override fun onSuccess(screenshot: ScreenshotResult) { result(extractBitmap(screenshot, mask)) }
             })
           } catch (_: Exception) { result(null) }
         }
@@ -3262,10 +3276,12 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     ) {
         val startedAt = SystemClock.elapsedRealtime()
         val trace = automationTrace
-        fun report(status: String, capture: Long, queued: Long = 0, match: Long = 0, usedHint: Boolean = false) {
+        fun report(status: String, capture: Long, queued: Long = 0, match: Long = 0, usedHint: Boolean = false,
+            diagnostics: GoButtonMatcher.PencilDiagnostics = GoButtonMatcher.PencilDiagnostics(),
+        ) {
             val now = SystemClock.elapsedRealtime()
             trace?.add(now, "INPUT_NICKNAME", "PENCIL_DETECTION",
-                "status=$status captureMs=$capture workerWaitMs=$queued matchMs=$match totalMs=${now - startedAt} hint=$usedHint")
+                "status=$status captureMs=$capture workerWaitMs=$queued matchMs=$match totalMs=${now - startedAt} hint=$usedHint " + diagnostics.evidence())
         }
         captureGameScreen { frame ->
             val receivedAt = SystemClock.elapsedRealtime()
@@ -3277,6 +3293,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 val status = when {
                     !screenCurrent() -> "screen_changed"
                     receivedAt >= deadline -> "input_deadline"
+                    visionWorker.isShutdown -> "worker_unavailable"
                     else -> "capture_unavailable"
                 }
                 report(status, captureMs)
@@ -3291,10 +3308,15 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 visionWorker.execute {
                     val workerAt = SystemClock.elapsedRealtime()
                     val initial = expiredAt(workerAt)
+                    val diagnostics = GoButtonMatcher.PencilDiagnostics()
+                    var failure = "template_load_error"
                     val match = if (initial != null) null else runCatching {
                         val templates = buttonTemplates.load(GoLearningTarget.NICKNAME)
+                        diagnostics.templateCount = templates.size
+                        failure = "image_conversion_error"
                         val gray = GoButtonTemplateStore.gray(bitmap)
-                        GoButtonMatcher.detectPencil(gray, templates, name) {
+                        failure = "matcher_error"
+                        GoButtonMatcher.detectPencil(gray, templates, name, diagnostics) {
                             expiredAt(SystemClock.elapsedRealtime()) != null
                         }?.box?.let { b ->
                             val sx = bitmap.width.toFloat() / gray.width
@@ -3302,15 +3324,16 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                             frame.toDisplay(Rect((b.left * sx).roundToInt(), (b.top * sy).roundToInt(),
                                 (b.right * sx).roundToInt(), (b.bottom * sy).roundToInt()))
                         }
-                    }.getOrNull()
+                    }.onFailure { diagnostics.reason = failure }.getOrNull()
                     val matchedAt = SystemClock.elapsedRealtime()
                     main.post {
                         val invalid = GoNicknameTrigger.invalid(SystemClock.elapsedRealtime(),
                             frame.capturedAt, deadline, screenCurrent())
                         bitmap.recycle()
-                        val status = invalid?.name?.lowercase() ?: if (match != null) "found" else "no_unique_match"
+                        val status = invalid?.name?.lowercase() ?: initial?.name?.lowercase()
+                            ?: if (match != null) "found" else diagnostics.reason
                         report(status, captureMs, workerAt - receivedAt,
-                            if (initial == null) matchedAt - workerAt else 0, name != null)
+                            if (initial == null) matchedAt - workerAt else 0, name != null, diagnostics)
                         result(match.takeIf { invalid == null })
                     }
                 }
@@ -3792,8 +3815,11 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             val menuBox = menu?.let { b -> val r = bitmap.width.toFloat() / detailGray!!.width
                 GoWorkflowPolicy.Box((b.left*r).roundToInt(),(b.top*r).roundToInt(),(b.right*r).roundToInt(),(b.bottom*r).roundToInt())
             }
-            val close = if (needsClose && base.detail && !tagged.tagList)
-                match(GoLearningTarget.DETAIL_CLOSE, .28f, .78f, .72f, 1f) else null
+            val close = if (needsClose && base.detail && !tagged.tagList) {
+                val labels = GoWorkflowPolicy.detailCloseLabels(base)
+                if (labels.isEmpty()) match(GoLearningTarget.DETAIL_CLOSE, .28f, .78f, .72f, 1f)
+                else labels.singleOrNull()
+            } else null
             main.post {
                 if (requestId != generation || !gameInForeground() || !frameCurrent(frame) ||
                     SystemClock.elapsedRealtime()-frame.capturedAt > 4_000L) {
@@ -3824,6 +3850,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                             keyboardBounds().none { ime -> Rect.intersects(ime,Rect(card.box.left,card.box.top,card.box.right,card.box.bottom)) }
                         },
                         close=close?.let(::map),
+                        tagCancel=if (individualStage != null) GoWorkflowPolicy.tagPickerCancel(tagged)?.let(::map) else null,
                         ok=nameOkNode?.let { GoWorkflowPolicy.Box(it.left, it.top, it.right, it.bottom) }
                             ?: (base.ok ?: nameOkImage)?.let(::map),
                         width=resources.displayMetrics.widthPixels,height=resources.displayMetrics.heightPixels,
@@ -3994,6 +4021,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         if(!gameInForeground()) return false
         val x = bounds.centerX()
         val y = bounds.centerY()
+        if (stopControl.targetPopupBounds()?.contains(x, y) == true) {
+            traceEvent("TAP_BLOCKED", "reason=stop_popup")
+            return false
+        }
         if (foreignPipOverlaps(Rect(x, y, x + 1, y + 1))) {
             traceEvent("TAP_BLOCKED", "reason=foreign_pip")
             return false

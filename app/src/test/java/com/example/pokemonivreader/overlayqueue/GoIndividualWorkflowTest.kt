@@ -40,11 +40,9 @@ class GoIndividualWorkflowTest {
   override fun taggingEnabled()=tagging
   var strictMutation = false
   var activeQuery = ""
-  var pickerBacks = 0
   override fun requireMutationProof() = strictMutation
   override fun searchStillActive(scene: GoWorkflowPolicy.Scene) =
    GoWorkflowPolicy.showsIndividualSearch(scene, activeQuery)
-  override fun dismissTagPicker(): Boolean { pickerBacks++; return true }
   var allowKeepTagReservation = true
   var keepTagReservations = 0
   override fun reserveKeepTag(): Boolean {
@@ -55,8 +53,6 @@ class GoIndividualWorkflowTest {
   var select:((GoWorkflowPolicy.Choice?)->Unit)?=null
   var afterTap:((GoWorkflowPolicy.Box)->Unit)?=null
   var loseFocusOnTap=false
-  var returnBacks = 0
-  override fun backFromDetail(): Boolean { returnBacks++; return true }
   val entered=mutableListOf<Pair<GoTextInputAccessibilityService.Target,String>>()
   val taps=mutableListOf<GoWorkflowPolicy.Box>();val hints=mutableListOf<String>()
   override fun foreground()=foreground
@@ -80,7 +76,7 @@ class GoIndividualWorkflowTest {
   val recoveredNameEdits = mutableListOf<GoWorkflowPolicy.Box?>()
   var savedNames = 0
   override fun canRecoverNameEdit() = interruptedNameEdit
-  override fun recoverNameEdit(cancel: GoWorkflowPolicy.Box?): Boolean {
+  override fun recoverNameEdit(cancel: GoWorkflowPolicy.Box): Boolean {
    recoveredNameEdits += cancel
    return true
   }
@@ -102,8 +98,7 @@ class GoIndividualWorkflowTest {
   override fun fastResult(scene:GoWorkflowPolicy.Scene)=fast
  override fun verifiedResult(scene:GoWorkflowPolicy.Scene){learned++}
  override fun failedResult(scene:GoWorkflowPolicy.Scene){failed++}
- override fun trustedDetail(scene:GoWorkflowPolicy.Scene)=false
-  override fun rememberDetail(scene:GoWorkflowPolicy.Scene){}
+  override fun openAppraisal(scene: GoWorkflowPolicy.Scene) = (scene.appraisal ?: scene.menu)?.let(::tap) == true
   override fun hint(message:String,confirm:(()->Unit)?){assertNull(confirm);hints+=message}
  }
  private fun tick(n:Int=1){repeat(n){shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(286))}}
@@ -112,6 +107,7 @@ class GoIndividualWorkflowTest {
  private val detailMenu = GoWorkflowPolicy.Box(980,2480,1140,2640)
  private val menuTag = GoWorkflowPolicy.Box(800,1600,1000,1720)
  private val prevRow = GoWorkflowPolicy.Box(180,1820,330,1890)
+ private val tagCancel = GoWorkflowPolicy.Box(90,2260,270,2410)
  private val tagDone = GoWorkflowPolicy.Box(300,2260,930,2410)
  private val prevChip = GoWorkflowPolicy.Line("prev",GoWorkflowPolicy.Box(500,1320,700,1400))
 
@@ -122,11 +118,11 @@ class GoIndividualWorkflowTest {
   }
 
  private fun picker(checked: Boolean, count: Int = 1) = GoWorkflowPolicy.Scene(
-  tagList=true, tagPickerCount=count, prev=prevRow, prevSelected=checked, tagDone=tagDone,
+  tagList=true, tagPickerCount=count, prev=prevRow, prevSelected=checked, tagDone=tagDone, tagCancel=tagCancel,
   lines=listOf(GoWorkflowPolicy.Line("prev",prevRow)))
 
  private fun strictPort(scene: GoWorkflowPolicy.Scene) = Port(scene).apply {
-  strictMutation=true; activeQuery=item.search; chained=true; tagging=true; sequence=true
+  strictMutation=true; chained=true; tagging=true; sequence=true
  }
 
  @Test fun onlyAutomaticNameEntryReceivesTheVerifiedDetailHint() {
@@ -254,7 +250,7 @@ class GoIndividualWorkflowTest {
   assertFalse(port.taps.contains(ok))
   port.scene = detail(nick = "Stunky")
   tick()
-  assertTrue(port.returnBacks > 0 || port.taps.contains(close))
+  assertTrue(port.taps.contains(close))
   port.scene = scopedList()
   tick(3)
   port.scene = detail(nick = "Stunky")
@@ -300,7 +296,7 @@ class GoIndividualWorkflowTest {
    if (!chipVisible) {
     after.scene=GoWorkflowPolicy.Scene(tag=menuTag);tick()
     after.scene=picker(true);tick(2)
-    assertEquals(1,after.pickerBacks)
+    assertEquals(1,after.taps.count { it == tagCancel })
     after.scene=saved;tick()
    } else assertFalse(after.taps.contains(detailMenu))
    after.scene=list();tick()
@@ -343,11 +339,16 @@ class GoIndividualWorkflowTest {
   val ivRun = GoIndividualWorkflow(Handler(Looper.getMainLooper()), ivItem, search, multiWithIvs) { _, _ -> }.also { it.start() }
   tick(3)
   assertEquals(listOf(card), multiWithIvs.taps)
-  multiWithIvs.scene = detail().copy(observedIvs = "1/1/1")
-  tick(2)
+  val appraisalClose = close.copy(top = close.top - 200, bottom = close.bottom - 200)
+  multiWithIvs.scene = detail().copy(observedIvs = "1/1/1", close = appraisalClose)
+  tick(4)
+  assertEquals(listOf(card, appraisalClose), multiWithIvs.taps)
+  multiWithIvs.scene = detail()
+  tick(4)
+  assertEquals(listOf(card, appraisalClose, close), multiWithIvs.taps)
   multiWithIvs.scene = scopedList(count=2).copy(cards = twoCards)
   tick(3)
-  assertEquals(listOf(card, secondCard), multiWithIvs.taps)
+  assertEquals(listOf(card, appraisalClose, close, secondCard), multiWithIvs.taps)
   ivRun.cancel()
  }
 
@@ -416,7 +417,7 @@ class GoIndividualWorkflowTest {
   p.scene=list();tick()
   assertEquals(listOf(true),result)
  }
- @Test fun sequenceAfterPrevUsesBackOnceIfCloseIsMissingAndCpIsIntermittent() {
+ @Test fun sequenceAfterPrevWaitsForVisibleCloseOrManualReturn() {
   val menu=GoWorkflowPolicy.Box(980,2480,1140,2640);val tag=GoWorkflowPolicy.Box(800,1600,1000,1720)
   val prev=GoWorkflowPolicy.Box(180,1820,330,1890);val done=GoWorkflowPolicy.Box(300,2260,930,2410)
   val p=Port(list()).apply { sequence=true; chained=true; tagging=true }
@@ -433,29 +434,26 @@ class GoIndividualWorkflowTest {
   assertEquals(GoIndividualWorkflow.Stage.RETURN,w.stage)
   assertEquals(listOf(card,ok,menu,tag,done),p.taps)
   p.scene=savedDetail.copy(cp=null);tick(3)
-  assertEquals(0,p.returnBacks)
   p.scene=savedDetail;tick(3)
-  assertEquals(1,p.returnBacks)
   assertTrue(result.isEmpty())
   p.scene=list().copy(tagList=true);tick(3)
   assertTrue(result.isEmpty())
   p.scene=savedDetail;tick(8)
-  assertEquals(1,p.returnBacks)
   p.scene=list();tick()
   assertEquals(listOf(true),result)
   assertFalse(p.taps.contains(close))
  }
 
- @Test fun backFallbackRejectsDifferentCpAndNonDetailModes() {
+ @Test fun returnRejectsDifferentCpAndNonDetailModes() {
   val p=Port(dialog())
   val w=run(p,name);tick()
   p.scene=detail().copy(close=null);tick()
   assertEquals(GoIndividualWorkflow.Stage.RETURN,w.stage)
   for(scene in listOf(detail(cp=999),detail(nick="Other"),detail().copy(keyboard=true),detail().copy(tagList=true),
    detail().copy(selectAll=card),detail().copy(searchSuggestions=true))){
-   p.scene=scene.copy(close=null);tick(4)
-   assertEquals(0,p.returnBacks)
-  }
+   p.scene=scene;tick(4)
+   assertEquals(listOf(ok),p.taps)
+   }
   assertEquals(listOf(ok),p.taps)
   w.cancel()
  }
@@ -579,9 +577,12 @@ class GoIndividualWorkflowTest {
    assertEquals(listOf(name to item.nickname),p.entered);assertEquals(0,p.submits);w.cancel()
   }
  }
- @Test fun searchFromDetailNeverUsesReturnButton(){
-  val p=Port(detail());val r=mutableListOf<Boolean>();run(p,search,r);tick()
-  assertEquals(listOf(false),r);assertTrue(p.taps.isEmpty());assertTrue(p.entered.isEmpty())
+ @Test fun directSearchFromDetailUsesOneGoCloseBeforeTyping(){
+  val p=Port(detail());val r=mutableListOf<Boolean>();val run=run(p,search,r);tick(4)
+  assertEquals(listOf(close),p.taps);assertTrue(p.entered.isEmpty())
+  p.scene=list();tick()
+  assertEquals(listOf(search to item.search),p.entered)
+  run.cancel()
  }
  @Test fun wrongDialogTextAndMissingOkCannotSave(){
   val p=Port(detail(nick="Old"));val w=run(p,name);tick(2);p.scene=dialog(nick="Wrong");tick(3)
@@ -819,12 +820,12 @@ class GoIndividualWorkflowTest {
   p.select!!(GoWorkflowPolicy.Choice(1));p.scene=list();tick(3)
   assertEquals(listOf(false),r);assertTrue(p.taps.isEmpty())
  }
- @Test fun keyboardAndLayoutChangesAfterTapReacquireFreshCoordinates(){
+ @Test fun keyboardAndLayoutChangesDoNotRepeatAnAcceptedCardTap(){
   val p=Port(list().copy(keyboard=true));val r=mutableListOf<Boolean>();run(p,search,r);tick(2)
   assertEquals(listOf(card),p.taps)
   val moved=GoWorkflowPolicy.Box(65,470,285,810)
   p.scene=list().copy(width=1080,height=2400,cards=listOf(GoWorkflowPolicy.Card(131,moved)))
-  tick(3);assertTrue(r.isEmpty());assertEquals(moved,p.taps.last());assertEquals(2,p.taps.size)
+  tick(3);assertTrue(r.isEmpty());assertEquals(listOf(card),p.taps)
   p.scene=detail();tick(2);assertEquals(listOf(true),r)
  }
  @Test fun transientMissingCpAfterTapDoesNotStopAndLateDetailContinues(){
@@ -833,28 +834,29 @@ class GoIndividualWorkflowTest {
   assertTrue(r.isEmpty());assertEquals(1,p.taps.size)
   p.scene=detail();tick(2);assertEquals(listOf(true),r)
  }
- @Test fun uniquelyNamedSelectedCardCanMoveToAnotherIndexAfterTap(){
+ @Test fun selectedCardMovingAfterTapDoesNotSendAnotherTap(){
   val first=GoWorkflowPolicy.Card(131,card,"First")
   val second=GoWorkflowPolicy.Card(131,card.copy(left=450,right=670),"Second")
   val p=Port(list(2).copy(cards=listOf(first,second)));val r=mutableListOf<Boolean>();run(p,search,r);tick(3)
   p.select!!(GoWorkflowPolicy.Choice(1));tick(2);assertEquals(second.box,p.taps.single())
   val moved=second.copy(box=card.copy(top=700,bottom=1050),anchor=card.copy(top=700,bottom=1050))
   p.scene=list(2).copy(keyboard=true,cards=listOf(moved,first));tick(3)
-  assertTrue(r.isEmpty());assertEquals(moved.box,p.taps.last())
+  assertTrue(r.isEmpty());assertEquals(listOf(second.box),p.taps)
   p.scene=detail();tick(2);assertEquals(listOf(true),r)
  }
- @Test fun ambiguousCandidatesAfterTapAreChosenAgainInsteadOfStopping(){
+ @Test fun ambiguousCandidatesAfterAcceptedTapRemainInTransitionWait(){
   val p=Port(list(2));val r=mutableListOf<Boolean>();val w=run(p,search,r);tick(3)
   p.select!!(GoWorkflowPolicy.Choice(1));tick(2)
   p.scene=list(2).copy(keyboard=true,cards=list(2).cards.map{it.copy(box=it.box.copy(top=800,bottom=1150),anchor=it.anchor.copy(top=800,bottom=1150))});tick(3)
-  assertTrue(r.isEmpty());assertEquals(GoIndividualWorkflow.Stage.CHOICE,w.stage)
-  p.select!!(GoWorkflowPolicy.Choice(0));tick(2);p.scene=detail();tick(2);assertEquals(listOf(true),r)
+  assertTrue(r.isEmpty());assertEquals(GoIndividualWorkflow.Stage.DETAIL,w.stage)
+  assertEquals(1,p.taps.size)
+  w.cancel()
  }
  @Test fun keyboardFlagAloneKeepsExplicitChoiceEvenForIdenticalCandidates(){
   val p=Port(list(2));val r=mutableListOf<Boolean>();run(p,search,r);tick(3)
   p.select!!(GoWorkflowPolicy.Choice(1));tick(2)
   p.scene=list(2).copy(keyboard=true);tick(3)
-  assertTrue(r.isEmpty());assertEquals(2,p.taps.size);assertEquals(450,p.taps.last().left)
+  assertTrue(r.isEmpty());assertEquals(1,p.taps.size);assertEquals(450,p.taps.last().left)
   p.scene=detail();tick(2);assertEquals(listOf(true),r)
  }
  @Test fun conflictingCpAfterLayoutChangeCannotBeRetapped(){
@@ -863,9 +865,9 @@ class GoIndividualWorkflowTest {
   assertTrue(r.isEmpty());assertEquals(1,p.taps.size)
   w.cancel();tick(2);assertEquals(listOf(false),r);assertEquals(1,p.taps.size)
  }
- @Test fun ignoredGestureRetriesAreBounded(){
-  val p=Port(list());val r=mutableListOf<Boolean>();run(p,search,r);tick(12)
-  assertEquals(3,p.taps.size);assertEquals(listOf(false),r);assertEquals(0,p.submits)
+ @Test fun acceptedCardTapThatDoesNotChangeScreensTimesOutWithoutRepeating(){
+  val p=Port(list());val r=mutableListOf<Boolean>();run(p,search,r);tick(95)
+  assertEquals(listOf(card),p.taps);assertEquals(listOf(false),r);assertEquals(0,p.submits)
  }
  @Test fun stableVisibleSearchResultNeedsAtMost572MsOfScheduledWaiting(){
   val p=Port(list().copy(keyboard=true));val w=run(p,search);tick(2)
@@ -933,19 +935,68 @@ class GoIndividualWorkflowTest {
  @Test fun continuousSearchWaitsThroughThePreviousDetailTransition() {
   val p=Port(detail(cp=999));p.sequence=true
   val r=mutableListOf<Boolean>();val w=run(p,search,r);tick(3)
-  assertTrue(r.isEmpty());assertTrue(p.entered.isEmpty());assertTrue(p.taps.all { it == close })
+  assertTrue(r.isEmpty());assertTrue(p.entered.isEmpty());assertEquals(listOf(close),p.taps)
   p.scene=list();tick(3)
   assertEquals(listOf(search to item.search),p.entered);assertTrue(p.taps.contains(card))
   w.cancel()
  }
 
- @Test fun searchOnlySequenceWaitsForListAndRetriesAnIgnoredClose() {
+ @Test fun previousDetailWithNoCloseStopsWithoutWritingOrGuessing() {
+  val p = strictPort(detail(cp = 999).copy(close = null))
+  val result = mutableListOf<Boolean>()
+  run(p, search, result); tick(33)
+  assertEquals(listOf(false), result)
+  assertTrue(p.entered.isEmpty())
+  assertTrue(p.taps.isEmpty())
+  assertTrue(p.hints.any { it.contains("詳細画面の×") })
+ }
+
+ @Test fun anUnverifiedDetailWithTheExpectedCpDoesNotAuthorizeRename() {
+  val p = strictPort(detail(nick = "Other"))
+  val run = run(p, search); tick(3)
+  assertEquals(listOf(close), p.taps)
+  assertTrue(p.entered.isEmpty())
+  run.cancel()
+ }
+
+ @Test fun stableExactSingletonSearchIsReusedBeforeAutomaticNameInput() {
+  val p = strictPort(scopedList()).apply { activeQuery = item.search }
+  val run = run(p, search); tick(3)
+  assertEquals(listOf(card), p.taps)
+  assertTrue(p.entered.isEmpty())
+  p.scene = detail(nick = "Stunky"); tick(3)
+  assertEquals(listOf(name to item.nickname), p.entered)
+  run.cancel()
+ }
+
+ @Test fun changedQueryBeforeReusingAResultRequiresFreshSearch() {
+  val p = strictPort(scopedList()).apply { activeQuery = item.search }
+  val run = run(p, search)
+  shadowOf(Looper.getMainLooper()).idle()
+  assertEquals(GoIndividualWorkflow.Stage.RESULTS, run.stage)
+  p.scene = scopedList(query = "Other&cp131"); tick()
+  assertTrue(p.taps.isEmpty())
+  assertEquals(listOf(search to item.search), p.entered)
+  run.cancel()
+ }
+
+ @Test fun pickerCancelRequiresOneExplicitControlOnARecognizedPicker() {
+  val cancel = GoWorkflowPolicy.Line("キャンセル", tagCancel)
+  val s = picker(true).copy(lines = listOf(cancel), height = 2712)
+  assertEquals(tagCancel, GoWorkflowPolicy.tagPickerCancel(s))
+  assertNull(GoWorkflowPolicy.tagPickerCancel(s.copy(tagList = false)))
+  assertNull(GoWorkflowPolicy.tagPickerCancel(s.copy(keyboard = true)))
+  val other = GoWorkflowPolicy.Line("×", tagCancel.copy(top = 10, bottom = 60))
+  assertNull(GoWorkflowPolicy.tagPickerCancel(s.copy(lines = listOf(cancel, other))))
+ }
+
+ @Test fun searchOnlySequenceWaitsForListWithoutRepeatingTheClose() {
   val p=Port(list());p.sequence=true;p.chained=true
   val r=mutableListOf<Boolean>()
   val w=GoIndividualWorkflow(Handler(Looper.getMainLooper()),item.copy(nickname=""),search,p){ok,_->r+=ok}
   w.start();tick(2);p.scene=detail();tick(2)
   assertEquals(listOf(card,close),p.taps);assertTrue(r.isEmpty())
-  tick(2);assertEquals(listOf(card,close,close),p.taps)
+  tick(2);assertEquals(listOf(card,close),p.taps)
   p.scene=list().copy(keyboard=true);tick()
   assertEquals(listOf(true),r)
  }

@@ -43,6 +43,7 @@ class ReaderIndividualQueueHandoffTest {
     private val detailMenu = GoWorkflowPolicy.Box(980, 2480, 1140, 2640)
     private val menuTag = GoWorkflowPolicy.Box(800, 1600, 1000, 1720)
     private val prevRow = GoWorkflowPolicy.Box(180, 1820, 330, 1890)
+    private val tagCancel = GoWorkflowPolicy.Box(90, 2260, 270, 2410)
     private val tagDone = GoWorkflowPolicy.Box(300, 2260, 930, 2410)
     private val prevChip = GoWorkflowPolicy.Line("prev", GoWorkflowPolicy.Box(500, 1320, 700, 1400))
 
@@ -166,6 +167,7 @@ class ReaderIndividualQueueHandoffTest {
         prev = prevRow,
         prevSelected = checked,
         tagDone = tagDone,
+        tagCancel = tagCancel,
         lines = listOf(GoWorkflowPolicy.Line("prev", prevRow)),
     )
 
@@ -176,7 +178,6 @@ class ReaderIndividualQueueHandoffTest {
     ) : GoIndividualWorkflow.Port {
         val entered = mutableListOf<Pair<GoTextInputAccessibilityService.Target, String>>()
         val taps = mutableListOf<GoWorkflowPolicy.Box>()
-        var pickerBacks = 0
         var keepTagReservations = 0
 
         override fun foreground() = true
@@ -187,11 +188,6 @@ class ReaderIndividualQueueHandoffTest {
         override fun requireMutationProof() = true
         override fun searchStillActive(scene: GoWorkflowPolicy.Scene) =
             GoWorkflowPolicy.showsIndividualSearch(scene, activeQuery)
-
-        override fun dismissTagPicker(): Boolean {
-            pickerBacks++
-            return true
-        }
 
         override fun reserveKeepTag(): Boolean {
             keepTagReservations++
@@ -218,8 +214,6 @@ class ReaderIndividualQueueHandoffTest {
             error("Strict automatic mutation must never open manual candidate chooser")
         }
 
-        override fun trustedDetail(scene: GoWorkflowPolicy.Scene) = false
-        override fun rememberDetail(scene: GoWorkflowPolicy.Scene) {}
         override fun hint(message: String, confirm: (() -> Unit)?) {}
     }
 
@@ -544,7 +538,7 @@ class ReaderIndividualQueueHandoffTest {
         tick(2)
         run1Port.scene = dialog(1498, "GLQuag01")
         tick(3)
-        assertEquals(listOf(searchTarget to item.search, GoTextInputAccessibilityService.Target.NICKNAME to "GLQuag01"), run1Port.entered)
+        assertEquals(listOf(GoTextInputAccessibilityService.Target.NICKNAME to "GLQuag01"), run1Port.entered)
         assertEquals(1, run1Port.taps.count { it == okBox })
         run1.cancel() // Interrupted after GO saved the name, before tag or queue completion.
         assertFalse(queueStore.workflowVerified(item.id, true))
@@ -572,7 +566,7 @@ class ReaderIndividualQueueHandoffTest {
         tick(3)
         run2Port.scene = detail(1498, "GLQuag01").copy(menu = detailMenu)
         tick(2)
-        assertEquals(listOf(searchTarget to item.search), run2Port.entered)
+        assertTrue(run2Port.entered.isEmpty())
         assertFalse(run2Port.taps.contains(okBox))
         assertEquals(1, run2Port.taps.count { it == detailMenu })
         run2Port.scene = GoWorkflowPolicy.Scene(tag = menuTag)
@@ -589,7 +583,7 @@ class ReaderIndividualQueueHandoffTest {
         assertTrue(queueStore.keepTagReserved(item.id, sessionId))
 
         // Step G: Run 3 resumes after BOTH name and tag are already reflected in GO.
-        // Verify both visible detail chip and hidden detail chip (1-item picker Back without Done)
+        // Verify both visible detail chip and hidden detail chip (1-item picker Cancel without Done)
         // never re-send name OK, prevRow, or tagDone.
         for (chipVisible in listOf(false, true)) {
             val run3Port = StrictWorkflowPort(
@@ -609,7 +603,7 @@ class ReaderIndividualQueueHandoffTest {
                 tick()
                 run3Port.scene = picker(checked = true)
                 tick(2)
-                assertEquals(1, run3Port.pickerBacks)
+                assertEquals(1, run3Port.taps.count { it == tagCancel })
                 run3Port.scene = savedDetail
                 tick()
             } else {
@@ -618,7 +612,7 @@ class ReaderIndividualQueueHandoffTest {
             run3Port.scene = scopedList(item.search, 1498, "GLQuag01")
             tick()
             assertEquals(listOf(true), outcome)
-            assertEquals(listOf(searchTarget to item.search), run3Port.entered)
+            assertTrue(run3Port.entered.isEmpty())
             assertTrue(run3Port.taps.none { it in listOf(okBox, prevRow, tagDone) })
         }
 

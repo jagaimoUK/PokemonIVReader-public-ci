@@ -42,6 +42,23 @@ class GoNicknameTriggerTest {
         assertNull(detect(frame(), row))
     }
 
+    @Test fun diagnosticsDistinguishMissingTemplatesFromCompetingPencils() {
+        val missing = GoButtonMatcher.PencilDiagnostics()
+        assertNull(GoButtonMatcher.detectPencil(frame(), emptyList(), null, missing) { false })
+        assertEquals("no_templates", missing.reason)
+        assertEquals(0, missing.templateCount ?: -1)
+
+        val competing = GoButtonMatcher.PencilDiagnostics()
+        val image = frame(215 to 220, 46 to 243, dim = true)
+        assertNull(GoButtonMatcher.detectPencil(image, listOf(template), row, competing) { false })
+        assertEquals("competing_candidate", competing.reason)
+        assertEquals(1, competing.validTemplateCount ?: -1)
+        assertTrue(competing.candidateCount >= 2)
+        assertNotNull(competing.bestScore)
+        assertNotNull(competing.nextScore)
+        assertTrue(competing.evidence().contains("contrastBounds=0,"))
+    }
+
     @Test fun frameAgeUsesTheCapturedFrameAndRespectsTheInputDeadlineAndCancellation() {
         assertNull(GoNicknameTrigger.invalid(5_000, 4_900, 8_000, true))
         assertEquals(GoNicknameTrigger.Status.FRAME_EXPIRED,
