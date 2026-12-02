@@ -999,11 +999,12 @@ internal class GoIndividualWorkflow(
                 if (guardTagSelection && !safePicker(s)) return
                 if (!s.tagList || s.prev == null || s.prevSelected == null) { blocked("${tagName}の行とチェック状態を確認中。未作成の場合はタグを作成してください"); return }
                 if (s.prevSelected && guardTagSelection) {
-                    // The check predated this run. Leave the picker through GO's Cancel control.
+                    // The check predated this run. Prefer Cancel, or close/Done when Cancel is an icon.
                     if (reserveKeepTag()) {
                         stage = Stage.TAG_EXISTING_RETURN
                         deadline = now() + 15_000L
-                        requestExit(Exit.TAG_PICKER, s.tagCancel, "タグ画面のキャンセル")
+                        val (exitBox, control) = tagPickerExit(s)
+                        requestExit(Exit.TAG_PICKER, exitBox, control)
                     }
                 } else if (s.prevSelected) finishTagSelection(s)
                 else if (reserveKeepTag() && port.tap(s.prev)) stage=Stage.TAG_VERIFY
@@ -1021,7 +1022,8 @@ internal class GoIndividualWorkflow(
                     tagVerified = true
                     closeSavedDetail(s)
                 } else if (stage == Stage.TAG_EXISTING_RETURN && s.tagList && s.tagPickerCount == 1) {
-                    requestExit(Exit.TAG_PICKER, s.tagCancel, "タグ画面のキャンセル")
+                    val (exitBox, control) = tagPickerExit(s)
+                    requestExit(Exit.TAG_PICKER, exitBox, control)
                 } else blocked("タグ確認後に同じ個体の詳細画面へ戻るのを待っています")
             }
             Stage.RETURN -> {
@@ -1380,6 +1382,13 @@ internal class GoIndividualWorkflow(
             repeats = 0
         }
         return true
+    }
+
+    private fun tagPickerExit(scene: GoWorkflowPolicy.Scene): Pair<GoWorkflowPolicy.Box?, String> = when {
+        scene.tagCancel != null -> scene.tagCancel to "タグ画面のキャンセル"
+        scene.close != null -> scene.close to "タグ画面の×"
+        scene.prevSelected == true && scene.tagDone != null -> scene.tagDone to "タグ画面の完了"
+        else -> null to "タグ画面のキャンセル"
     }
 
     private fun requestExit(exit: Exit, box: GoWorkflowPolicy.Box?, control: String) {
