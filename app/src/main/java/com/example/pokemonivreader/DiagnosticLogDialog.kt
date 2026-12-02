@@ -159,22 +159,16 @@ internal object DiagnosticLogDialog {
             .setNegativeButton("閉じる", null)
             .setNeutralButton("停止ログ一覧を開く") { _, _ -> onOpenLogs() }
         if (!starredBundleReport.isNullOrEmpty()) {
-            builder.setPositiveButton("★ 解決に必要なログをすべてコピー", null)
-        }
-        val dialog = builder.create()
-        dialog.setOnShowListener {
-            if (!starredBundleReport.isNullOrEmpty()) {
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
-                    ClipboardCopy.write(context, "★ 最新エラー解決ログ", starredBundleReport)
-                    android.widget.Toast.makeText(
-                        context,
-                        "★ 解決に必要なログをすべてコピーしました",
-                        android.widget.Toast.LENGTH_SHORT,
-                    ).show()
-                }
+            builder.setPositiveButton("★ 解決に必要なログをすべてコピー") { _, _ ->
+                ClipboardCopy.write(context, "★ 最新エラー解決ログ", starredBundleReport)
+                android.widget.Toast.makeText(
+                    context,
+                    "★ 解決に必要なログをすべてコピーしました",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
             }
         }
-        return dialog
+        return builder.create()
     }
 
     private fun buildEntryList(
