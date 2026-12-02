@@ -13,6 +13,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ALLOWED_WORKFLOWS = {'.github/workflows/android-reader-build.yml', '.github/workflows/android-signed-release.yml'}
+ALLOWED_DOCS = {'docs/automation-check-policy.md'}
 REQUIRED_NOTICES = {
     'LICENSES/PVPOKE-MIT.txt',
     'LICENSES/POKEAPI-BSD-3-Clause.txt',
@@ -40,8 +41,9 @@ def check() -> int:
         findings.append(f'Missing attribution: {required}')
     for path in files:
         name = path.as_posix()
-        if (name.startswith(('.idea/', 'docs/')) or name == '.git'
+        if (name.startswith('.idea/') or name == '.git'
             or name.startswith('.git/') or name.startswith('config/')
+            or name.startswith('docs/') and name not in ALLOWED_DOCS
             or name.startswith('.github/workflows/') and name not in ALLOWED_WORKFLOWS
             or path.suffix.lower() in BLOCKED_SUFFIXES
             or path.name in BLOCKED_NAMES):
