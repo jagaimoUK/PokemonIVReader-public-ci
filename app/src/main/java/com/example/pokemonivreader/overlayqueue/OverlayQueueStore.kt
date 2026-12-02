@@ -75,9 +75,32 @@ class OverlayQueueStore(context: Context) :
         }.distinct().map { (session, id) -> session to item(id, session) }
     }
 
-    fun workflowVerified(id: Long, search: Boolean): Boolean = prefs.getBoolean(verifiedKey(id, search), false)
+    private fun completionKey(id: Long, search: Boolean) = verifiedKey(id, search) + "_preset_completion"
+    private fun manualCheckpointKey(session: Long, id: Long) = "manual_name_stage_v1_${session}_$id"
+
+    internal fun pendingManualTag(id: Long, session: Long = currentSessionId): Boolean =
+        prefs.getBoolean(manualCheckpointKey(session, id), false)
+
+    internal fun checkpointManualName(id: Long, session: Long): Boolean =
+        currentSessionId == session && item(id, session) != null &&
+            prefs.edit().putBoolean(manualCheckpointKey(session, id), true).commit()
+
+    internal fun clearManualCheckpoint(id: Long, session: Long): Boolean =
+        prefs.edit().remove(manualCheckpointKey(session, id)).commit()
+
+    /** Includes successful operations under a preset; the evidence is not an exact match. */
+    fun workflowVerified(id: Long, search: Boolean): Boolean =
+        prefs.getBoolean(verifiedKey(id, search), false) || prefs.contains(completionKey(id, search))
+
+    internal fun recordPresetCompletion(id: Long, search: Boolean, checks: GoIndividualChecks) {
+        check(prefs.edit().putString(completionKey(id, search), checks.name).commit()) {
+            "操作の完了を記録できませんでした"
+        }
+    }
     fun setWorkflowVerified(id: Long, search: Boolean, verified: Boolean) {
-        check(prefs.edit().putBoolean(verifiedKey(id, search), verified).commit()) { "確認結果を記録できませんでした" }
+        val edit = prefs.edit().putBoolean(verifiedKey(id, search), verified)
+        if (!verified) edit.remove(completionKey(id, search))
+        check(edit.commit()) { "確認結果を記録できませんでした" }
     }
 
     override fun onCreate(db: SQLiteDatabase) {

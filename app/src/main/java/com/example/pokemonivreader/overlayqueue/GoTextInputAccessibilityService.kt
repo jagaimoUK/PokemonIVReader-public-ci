@@ -120,12 +120,14 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             skipUnreadableCp: Boolean = false,
             windowPilot: Boolean = false,
             checks: GoIndividualChecks? = null,
+            manualTagging: Boolean = false, resumeSavedName: Boolean = false,
+            checkpointNameSaved: () -> Boolean = { true },
             reserveKeepTag: () -> Boolean,
             result: (Boolean, String) -> Unit,
         ): Boolean {
             val service = active ?: return false
             service.startIndividual(item, target, continuingSequence, finishAfterName, skipUnreadableCp,
-                windowPilot, checks, reserveKeepTag, result)
+                windowPilot, checks, manualTagging, resumeSavedName, checkpointNameSaved, reserveKeepTag, result)
             return true
         }
 
@@ -2052,10 +2054,11 @@ class GoTextInputAccessibilityService : AccessibilityService() {
 
     private fun startIndividual(
         sourceItem: OverlayQueueStore.Item, requestedTarget: Target, continuingSequence: Boolean, finishAfterName: Boolean,
-        skipUnreadableCp: Boolean, windowPilot: Boolean, checks: GoIndividualChecks?, reserveKeepTag: () -> Boolean, onResult: (Boolean, String) -> Unit,
+        skipUnreadableCp: Boolean, windowPilot: Boolean, checks: GoIndividualChecks?,
+        manualTagging: Boolean, resumeSavedName: Boolean, checkpointNameSaved: () -> Boolean, reserveKeepTag: () -> Boolean, onResult: (Boolean, String) -> Unit,
     ) {
         // Automatic writes require a verified individual. The manual handoff can use an editor opened by the user.
-        val target = if (!finishAfterName && sourceItem.nickname.isNotBlank()) Target.SEARCH else requestedTarget
+        val target = if (!finishAfterName && !manualTagging && sourceItem.nickname.isNotBlank()) Target.SEARCH else requestedTarget
         // Defense in depth: reject a prev-reset expression at the service boundary,
         // even if a future UI accidentally calls the individual SEARCH route.
         if (target == Target.SEARCH && !GoSearchIntent.isIndividualQuery(sourceItem.search)) {
@@ -2086,7 +2089,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             val trace = startTrace(if (continuingSequence) "INDIVIDUAL_SEQUENCE" else "INDIVIDUAL",
                 GoWorkflowPolicy.expectedCp(item.search))
             traceEvent("START", "target=${target.name}")
-            launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp, checks,
+            launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp, checks, manualTagging, resumeSavedName, checkpointNameSaved,
                 SystemClock.elapsedRealtime(), trace, reserveKeepTag, ::result)
             return
         }
@@ -2108,7 +2111,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             val trace = startTrace(if (continuingSequence) "INDIVIDUAL_SEQUENCE" else "INDIVIDUAL",
                 GoWorkflowPolicy.expectedCp(item.search))
             traceEvent("START", "target=${target.name}")
-            launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp, checks,
+            launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp, checks, manualTagging, resumeSavedName, checkpointNameSaved,
                 SystemClock.elapsedRealtime(), trace, reserveKeepTag, ::result)
             return
         }
@@ -2118,7 +2121,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             val trace = startTrace(if (continuingSequence) "INDIVIDUAL_SEQUENCE" else "INDIVIDUAL",
                 GoWorkflowPolicy.expectedCp(item.search))
             traceEvent("START", "target=${target.name}")
-            launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp, checks,
+            launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp, checks, manualTagging, resumeSavedName, checkpointNameSaved,
                 SystemClock.elapsedRealtime(), trace, reserveKeepTag, ::result)
             return
         }
@@ -2151,14 +2154,16 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 return@resolveGoLocale
             }
             val item = sourceItem.copy(search = namedQuery)
-            launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp, checks,
+            launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp, checks, manualTagging, resumeSavedName, checkpointNameSaved,
                 startedAt, trace, reserveKeepTag, ::result)
         }
     }
 
     private fun launchIndividualWorkflow(
         item: OverlayQueueStore.Item, target: Target, continuingSequence: Boolean, finishAfterName: Boolean,
-        skipUnreadableCp: Boolean, checks: GoIndividualChecks?, startedAt: Long, trace: GoAutomationTrace,
+        skipUnreadableCp: Boolean, checks: GoIndividualChecks?,
+        manualTagging: Boolean, resumeSavedName: Boolean, checkpointNameSaved: () -> Boolean,
+        startedAt: Long, trace: GoAutomationTrace,
         reserveKeepTag: () -> Boolean, result: (Boolean, String) -> Unit,
     ) {
         val editorText = item.nickname.takeIf { checks == null }
@@ -2304,7 +2309,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             override fun individualChecks() = checks
             override fun taggingEnabled() = !finishAfterName
             override fun reserveKeepTag() = reserveKeepTag.invoke()
-            override fun requireMutationProof() = !finishAfterName && item.nickname.isNotBlank()
+            override fun requireMutationProof() = !finishAfterName && !manualTagging && item.nickname.isNotBlank()
+            override fun manualTagging() = manualTagging
+            override fun resumeSavedName() = resumeSavedName
+            override fun checkpointNameSaved() = checkpointNameSaved.invoke()
             override fun searchStillActive(scene: GoWorkflowPolicy.Scene): Boolean {
                 if (checks != null) return false
                 val query = GoHoldSearch.exclude(item.search)

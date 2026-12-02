@@ -434,6 +434,9 @@ internal class GoIndividualWorkflow(
         fun recoverNameEdit(cancel: GoWorkflowPolicy.Box): Boolean = false
         fun nameEditClosed() {}
         fun nameSaved() {}
+        fun manualTagging(): Boolean = false
+        fun resumeSavedName(): Boolean = false
+        fun checkpointNameSaved(): Boolean = true
         fun nameSaveEvidence(cpMatches: Boolean?, nicknameMatches: Boolean) {}
         fun tapNameOk(box: GoWorkflowPolicy.Box, allowNode: Boolean, completed: (Boolean) -> Unit): NameOkAction =
             if (tap(box)) NameOkAction.TOUCH else NameOkAction.REJECTED
@@ -491,6 +494,7 @@ internal class GoIndividualWorkflow(
     private var selectedCandidate = -1
     private var originalCandidates: GoWorkflowPolicy.Scene? = null
     private val verifyMutation = port.requireMutationProof()
+    private val guardTagSelection = verifyMutation || (checks != null && port.taggingEnabled())
     private var tagVerified = false
     private var keepTagReserved = false
     private var namePhase = false
@@ -549,6 +553,7 @@ internal class GoIndividualWorkflow(
             (!matchesNameDialog(s) || interruptedNameCancel(s) == null)
     fun needsMenu(): Boolean = port.taggingEnabled() && !tagVerified &&
         (stage in setOf(Stage.NAME_CONFIRM, Stage.SAVE) || (verifyMutation && stage == Stage.DETAIL)) ||
+        port.resumeSavedName() && stage == Stage.PREPARE ||
         checks != null && ((stage == Stage.DETAIL && multiCandidate) ||
             (stage == Stage.PREPARE && target == GoTextInputAccessibilityService.Target.NICKNAME &&
                 checks == GoIndividualChecks.STRICT))
@@ -557,9 +562,10 @@ internal class GoIndividualWorkflow(
         Stage.DETAIL -> opened && plainDetail(scene) &&
             (multiCandidate || (port.continuingSequence() && item.nickname.isBlank()))
         Stage.RETURN -> sameDetailToClose(scene)
-        Stage.TAG_RETURN, Stage.TAG_EXISTING_RETURN -> savedName(scene)
-        Stage.NAME_CONFIRM, Stage.SAVE -> GoWorkflowPolicy.saved(scene, null, item.nickname) &&
-            (!port.taggingEnabled() || hasDetailPrevTag(scene))
+        Stage.TAG_RETURN, Stage.TAG_EXISTING_RETURN -> if (checks == null) savedName(scene) else plainDetail(scene)
+        Stage.NAME_CONFIRM, Stage.SAVE -> if (checks != null) plainDetail(scene)
+            else GoWorkflowPolicy.saved(scene, null, item.nickname) &&
+                (!port.taggingEnabled() || hasDetailPrevTag(scene))
         else -> false
     }
     fun start() {
@@ -576,7 +582,7 @@ internal class GoIndividualWorkflow(
             12_000L else 60_000L
         deadline = now() + preparationBudget
         if (target == GoTextInputAccessibilityService.Target.NICKNAME && port.foreground() &&
-            checks != GoIndividualChecks.STRICT) enterName() else pump.wake()
+            checks != GoIndividualChecks.STRICT && !port.resumeSavedName()) enterName() else pump.wake()
     }
     fun cancel(message: String = "停止しました。チェックは付けていません。再試行できます") = finish(false, message)
     fun wake() {
@@ -634,7 +640,7 @@ internal class GoIndividualWorkflow(
             return
         }
         if (stage == Stage.PREPARE && target == GoTextInputAccessibilityService.Target.NICKNAME &&
-            checks != GoIndividualChecks.STRICT) { enterName(); return }
+            checks != GoIndividualChecks.STRICT && !port.resumeSavedName()) { enterName(); return }
         if (stage == Stage.CHOICE) { pump.schedule(250); return }
         if (stage == Stage.NAME_CONFIRM || stage == Stage.SAVE) {
             val keyboard = port.nameKeyboardVisible()
@@ -727,6 +733,12 @@ internal class GoIndividualWorkflow(
                     } else {
                         finish(false,"検索入力はポケモン一覧で開始してください。画面を戻す操作は行いません")
                     }
+                } else if (port.resumeSavedName()) {
+                    if (plainDetail(s)) {
+                        namePhase = true
+                        resultVerified = true
+                        closeSavedDetail(s)
+                    } else blocked("Pokémon GOで名前を保存した対象個体の詳細を開いてください")
                 } else if (checks != GoIndividualChecks.STRICT) enterName()
                 else if (!plainDetail(s)) blocked("Pokémon GOで対象個体の詳細を開いてください")
                 else if (item.ivs.isNullOrBlank()) finish(false, "厳しめ設定で必要な対象個体値がありません")
@@ -948,6 +960,10 @@ internal class GoIndividualWorkflow(
                     val observedName = GoWorkflowPolicy.nameOnDetail(s)
                     if (savedName(s)) {
                         port.nameSaved()
+                        if (!port.checkpointNameSaved()) {
+                            finish(false, "名前の保存後に再開位置を記録できませんでした")
+                            return
+                        }
                         closeSavedDetail(s)
                     } else if (checks == GoIndividualChecks.RELAXED && observedName != null) {
                         finish(false, "名前変更画面は閉じましたが、取得済みの名前が一致しません")
@@ -970,9 +986,9 @@ internal class GoIndividualWorkflow(
                 else blocked("TAGメニューの表示待ち")
             }
             Stage.TAG_PICK -> {
-                if (verifyMutation && !safePicker(s)) return
+                if (guardTagSelection && !safePicker(s)) return
                 if (!s.tagList || s.prev == null || s.prevSelected == null) { blocked("${tagName}の行とチェック状態を確認中。未作成の場合はタグを作成してください"); return }
-                if (s.prevSelected && verifyMutation) {
+                if (s.prevSelected && guardTagSelection) {
                     // The check predated this run. Leave the picker through GO's Cancel control.
                     if (reserveKeepTag()) {
                         stage = Stage.TAG_EXISTING_RETURN
@@ -983,7 +999,7 @@ internal class GoIndividualWorkflow(
                 else if (reserveKeepTag() && port.tap(s.prev)) stage=Stage.TAG_VERIFY
             }
             Stage.TAG_VERIFY -> {
-                if (verifyMutation && !safePicker(s)) return
+                if (guardTagSelection && !safePicker(s)) return
                 if (s.tagList && s.prevSelected == true) finishTagSelection(s)
                 else blocked("${tagName}のチェック反映を確認中。二重タップはしません")
             }
@@ -1135,7 +1151,10 @@ internal class GoIndividualWorkflow(
 
     private fun finishTagSelection(s: GoWorkflowPolicy.Scene) {
         val done=s.tagDone ?: return
-        if (reserveKeepTag() && port.tap(done)) { stage=Stage.TAG_RETURN; port.hint("${tagName}を選択済み。タグ保存後に詳細画面を閉じます") }
+        if (reserveKeepTag() && port.tap(done)) {
+            stage=Stage.TAG_RETURN
+            if (port.manualTagging()) { port.hint("タグを確定しました。詳細画面を確認します"); return }
+            port.hint("${tagName}を選択済み。タグ保存後に詳細画面を閉じます") }
     }
     private fun matchesNameDialog(scene: GoWorkflowPolicy.Scene): Boolean =
         scene.rename && (checks != null || scene.lines.any { it.text == item.nickname } ||
@@ -1278,6 +1297,9 @@ internal class GoIndividualWorkflow(
 
     private fun hasDetailPrevTag(s: GoWorkflowPolicy.Scene): Boolean {
         if (!s.detail || s.list || s.rename || s.tagList || s.keyboard) return false
+        if (checks != null) return s.lines.any {
+            GoWorkflowPolicy.normalized(it.text) == tagName && it.box.cy > s.height * .46f && it.box.cy < s.height * .65f
+        }
         val name = s.lines.firstOrNull {
             it.text == item.nickname && it.box.cy in (s.height * .25f).toInt()..(s.height * .53f).toInt()
         } ?: return false
@@ -1293,10 +1315,10 @@ internal class GoIndividualWorkflow(
             return
         }
         if (port.taggingEnabled() && !tagVerified) {
-            if (hasDetailPrevTag(s)) {
+            if ((checks == null || checks == GoIndividualChecks.STRICT) && hasDetailPrevTag(s)) {
                 if (!reserveKeepTag()) return
                 tagVerified = true
-                startReturn(s)
+                finishTagFlow(s)
                 return
             }
             val menu=s.menu
@@ -1304,7 +1326,12 @@ internal class GoIndividualWorkflow(
             else blocked("保存確認済み。右下のメニューを検出中")
             return
         }
-        startReturn(s)
+        finishTagFlow(s)
+    }
+
+    private fun finishTagFlow(s: GoWorkflowPolicy.Scene) {
+        if (port.manualTagging()) finish(true, "名前保存とタグ操作が完了しました")
+        else startReturn(s)
     }
 
     private fun startReturn(scene: GoWorkflowPolicy.Scene) {
