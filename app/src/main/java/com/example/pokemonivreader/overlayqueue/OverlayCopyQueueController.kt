@@ -124,9 +124,9 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     private var handoffModeButton: Button? = null
     private var prevPreparationButton: Button? = null
     // Preference is independent from pending work: ON never resumes a job by itself.
+    private var individualChecks = GoIndividualChecks.fromPreference(placement.getString("individual_checks_v1", null))
     private var windowPilot = placement.getBoolean("individual_window_pilot_v1", false)
     private var manualHandoffs = placement.getBoolean("manual_handoffs_v1", false)
-    private var skipUnreadableCp = placement.getBoolean("skip_unreadable_search_cp", false)
     private var showNavigation = true
     private var continuous = placement.getBoolean("continuous_enabled_v1", true)
     private var sequenceRunning = false
@@ -165,7 +165,10 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         { item, target, result ->
             val session = store.currentSessionId
             GoTextInputAccessibilityService.requestIndividual(item, target, continuingSequence = sequenceRunning,
-                finishAfterName = manualHandoffs, skipUnreadableCp = skipUnreadableCp, windowPilot = windowPilot,
+                manualTagging = manualHandoffs,
+                resumeSavedName = manualHandoffs && store.pendingManualTag(item.id, session),
+                checkpointNameSaved = { !manualHandoffs || store.checkpointManualName(item.id, session) },
+                windowPilot = windowPilot, checks = individualChecks,
                 reserveKeepTag = { keepTagReserver(item.id, session) }, result = result)
         }
     private val defaultPrevResetRequester: (String, (Boolean, String) -> Unit) -> Boolean =
@@ -517,7 +520,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             }
         }
         return olderPending.any(::overlaps) || items.any { item ->
-            (store.keepTagReserved(item.id) || store.keepTagVerified(item.id) || store.workflowVerified(item.id, false)) &&
+            (store.keepTagReserved(item.id) || store.keepTagVerified(item.id) || store.workflowCompleted(item.id, false)) &&
                 overlaps(item)
         }
     }
@@ -1069,7 +1072,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 manualHandoffs = !manualHandoffs
                 placement.edit().putBoolean("manual_handoffs_v1", manualHandoffs).apply()
                 refreshInputControls(notify = false)
-                setInputStatus(if (manualHandoffs) "手動：検索式の入力で操作を返します。タグはGOで操作してください" else "自動：名前とタグ付けまで続けます")
+                setInputStatus(if (manualHandoffs) "手動：Pokémon GOで個体を開いてから名前自動入力を押してください" else "自動：名前とタグ付けまで続けます")
             }
         }.also { header.addView(it, LinearLayout.LayoutParams(dp(46), dp(36)).apply { marginEnd = dp(2) }) }
         val learn = button("学習") {}
@@ -1276,17 +1279,14 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
 
     private fun openAutomationLog() {
         val metrics = GoAutomationMetrics(app)
-        val items = metrics.stopLogItems()
         val exportAction = {
             stopInput()
             app.startActivity(android.content.Intent(app, GoAutomationLogActivity::class.java)
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
         }
-        if (items.isEmpty()) {
-            com.example.pokemonivreader.DiagnosticLogDialog.show(app, "自動入力の停止ログ", metrics.exportReport(), exportAction)
-        } else {
-            com.example.pokemonivreader.DiagnosticLogDialog.showEntries(app, "自動入力の停止ログ", items, metrics.exportReport(), exportAction)
-        }
+        com.example.pokemonivreader.DiagnosticLogDialog.showAutomationTabs(
+            app, metrics.individualRunReport(pilot = false) + "\n\n" + metrics.exportReport(),
+            metrics.individualRunReport(pilot = true), exportAction)
     }
 
     internal fun populateOtherMenu(menu: Menu) {
@@ -1308,6 +1308,17 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             }
         }
         menu.addSubMenu("自動入力").apply {
+            addSubMenu("個体照合：" + individualChecks.label).apply {
+                GoIndividualChecks.entries.forEach { preset ->
+                    action(preset.label, !controlsLocked && !sequenceRunning) {
+                        if (!controlsLocked && !sequenceRunning) {
+                            individualChecks = preset
+                            placement.edit().putString("individual_checks_v1", preset.name).apply()
+                            setInputStatus("個体照合：" + preset.label)
+                        }
+                    }
+                }
+            }
             if (Build.VERSION.SDK_INT >= 34 && !readerCleanupMode) {
                 action(if (windowPilot) "個体撮影：従来方式に戻す" else "個体撮影：GO単体を試す",
                     !controlsLocked && !sequenceRunning) {
@@ -1328,12 +1339,6 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             }
             action("再試行", !controlsLocked && retryAction != null) {
                 if (!controlsLocked) retryAction?.invoke()
-            }
-            action(if (skipUnreadableCp) "CP未読取でも進む ON" else "CP未読取でも進む OFF", !controlsLocked) {
-                if (!controlsLocked) {
-                    skipUnreadableCp = !skipUnreadableCp
-                    placement.edit().putBoolean("skip_unreadable_search_cp", skipUnreadableCp).apply()
-                }
             }
         }
         menu.addSubMenu("整理").apply {
@@ -1359,13 +1364,6 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         }
         menu.addSubMenu("診断・履歴").apply {
             action("自動入力の停止ログ") { openAutomationLog() }
-            if (Build.VERSION.SDK_INT >= 34) action("GO単体撮影の検証ログ") {
-                val dialog = AlertDialog.Builder(app).setTitle("GO単体撮影の検証ログ")
-                    .setMessage(GoTextInputAccessibilityService.windowPilotReport() ?: "この起動中の検証記録はありません")
-                    .setPositiveButton("閉じる", null).create()
-                dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
-                dialog.show()
-            }
             action("自動入力の計測結果") {
                 val metrics = GoAutomationMetrics(app)
                 val dialog = android.app.AlertDialog.Builder(app).setTitle("自動入力の計測結果")
@@ -1563,7 +1561,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         handoffModeButton?.isEnabled = !controlsLocked
         handoffModeButton?.text = if (manualHandoffs) "手動" else "自動"
         handoffModeButton?.contentDescription = if (manualHandoffs)
-            "手動。検索式の入力で操作を返し、タグはGOで操作"
+            "手動。個体を開いた後は名前保存とタグ付けを自動実行"
         else "工程のつなぎ：自動。名前入力とタグ付けまで続ける"
         previousButton?.visibility = if (showNavigation && !running) View.VISIBLE else View.GONE
         nextButton?.visibility = if (showNavigation && !running) View.VISIBLE else View.GONE
@@ -1582,6 +1580,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         stopContinuous()
         val generation = continuousGeneration
         val session = store.currentSessionId
+        val resumeSavedName = !search && store.pendingManualTag(item.id, session)
         retryAction = { requestGoInput(store.item(item.id, session) ?: item, search) }
         inputPending = true
         setInputStatus(if (search) "検索式を入力中" else "名前を入力中")
@@ -1590,7 +1589,20 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             if (generation != continuousGeneration || session != store.currentSessionId) return
             inputPending = false
             if (ok) retryAction = null
-            setInputStatus(if (ok && search) "検索式を入力しました。GOで対象を選んでください" else message)
+            val recorded = if (!ok || search) true else runCatching {
+                val saved = OverlayInputProgress.record(store, flow, session, item.id, false, individualChecks) &&
+                    OverlayInputProgress.record(store, flow, session, item.id, true, individualChecks)
+                if (saved && !resumeSavedName && individualChecks == GoIndividualChecks.STRICT)
+                    store.recordKeepTag(item.id)
+                saved && store.clearManualCheckpoint(item.id, session)
+            }.getOrDefault(false)
+            setInputStatus(when {
+                !recorded -> "ゲーム操作は完了しましたが、読み取りアプリで記録できませんでした"
+                ok && search -> "検索式を入力しました。GOで対象を選んでください"
+                !ok && !search && store.pendingManualTag(item.id, session) ->
+                    "$message。Pokémon GOで同じ個体の詳細を開き、タグ付けを再開してください"
+                else -> message
+            })
             refreshInputControls()
         }
         val goLocale = goLocaleProvider()
@@ -1674,13 +1686,15 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             var recorded = false
             if (session == store.currentSessionId) {
                 if (ok) try {
-                    recorded = OverlayInputProgress.record(store, flow, session, item.id, search)
-                    if(recorded && search && item.nickname.isNotBlank()) recorded = OverlayInputProgress.record(store, flow, session, item.id, false)
-                    if (recorded && item.nickname.isNotBlank()) store.recordKeepTag(item.id)
+                    recorded = OverlayInputProgress.record(store, flow, session, item.id, search, individualChecks)
+                    if (recorded && search && item.nickname.isNotBlank())
+                        recorded = OverlayInputProgress.record(store, flow, session, item.id, false, individualChecks)
+                    if (recorded && item.nickname.isNotBlank() && individualChecks == GoIndividualChecks.STRICT)
+                        store.recordKeepTag(item.id)
                     val updated = store.item(item.id, session)
                     if (updated != null) itemsById[item.id] = updated
-                    val complete = updated != null && store.workflowVerified(item.id, true) &&
-                        (updated.nickname.isBlank() || store.workflowVerified(item.id, false))
+                    val complete = updated != null && store.workflowCompleted(item.id, true) &&
+                        (updated.nickname.isBlank() || store.workflowCompleted(item.id, false))
                     if (complete && (continuous || visibleSteps.firstOrNull()?.item?.id == item.id))
                         cursor.moveTo(itemPositions.getValue(item.id) + 1, steps.size)
                     saveFlow()
@@ -1707,8 +1721,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             val index=cursor.position
             val step=steps[index]
             val item=step.item?.let{itemsById[it.id]}
-            if(item!=null && store.workflowVerified(item.id,true) &&
-                (item.nickname.isBlank() || store.workflowVerified(item.id,false))) {
+            if(item!=null && store.workflowCompleted(item.id,true) &&
+                (item.nickname.isBlank() || store.workflowCompleted(item.id,false))) {
                 cursor.next(steps.size);continue
             }
             if (step.prevSources.isNotEmpty()) {
@@ -1739,7 +1753,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             val generation=continuousGeneration
             panel?.post {
                 if(continuous && sequenceRunning && generation==continuousGeneration && !inputPending && session==store.currentSessionId) {
-                    if (item != null) requestGoInput(item, !store.workflowVerified(item.id, true), directlyStarted = false)
+                    if (item != null) requestGoInput(item, !store.workflowCompleted(item.id, true), directlyStarted = false)
                     else requestCommand(step,index)
                 }
             }
@@ -1910,20 +1924,34 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             h.preview.text = item.search
             h.inputNick.visibility = if (item.nickname.isBlank()) View.GONE else View.VISIBLE
             h.title.contentDescription = "${item.speciesLabel} ${h.title.text}"
+            val session = store.currentSessionId
             for ((b, isSearch) in listOf(h.inputSearch to true, h.inputNick to false)) {
-                val done = store.workflowVerified(item.id, isSearch)
-                b.text = (if (done) "✓ " else "") + if (isSearch) "検索 自動入力" else "名前 自動入力"
+                val done = store.workflowCompleted(item.id, isSearch)
+                val tagPending = !isSearch && store.pendingManualTag(item.id, session)
+                val resumeTag = manualHandoffs && tagPending
+                b.text = if (resumeTag) "タグ付けを再開" else
+                    (if (done) "✓ " else "") + if (isSearch) "検索 自動入力" else "名前 自動入力"
                 b.isEnabled = !controlsLocked
                 b.background = background(if (done) Color.rgb(91, 115, 99) else Color.rgb(79, 96, 88))
-                b.contentDescription = "${b.text}。タップで開始、長押しでチェック解除。名前は保存・一覧復帰の確認後に完了"
+                b.contentDescription = when {
+                    resumeTag -> "タグ付けを再開。Pokémon GOで同じ個体の詳細を開いてからタップ。長押しで再開を解除"
+                    tagPending -> "${b.text}。タップで開始、長押しでタグ付けの再開を解除"
+                    else -> "${b.text}。タップで開始、長押しでチェック解除"
+                }
                 b.setOnClickListener { requestGoInput(item, isSearch) }
                 b.setOnLongClickListener {
-                    if (!controlsLocked && done) {
-                        store.setCopied(item.id, isSearch, false)
-                        store.setWorkflowVerified(item.id, isSearch, false)
-                        flow.markReview(item.id, isSearch, false)
-                        store.item(item.id)?.let { itemsById[item.id] = it }
-                        saveFlow(); refresh(reload = false)
+                    if (!controlsLocked && session == store.currentSessionId) {
+                        if (tagPending) {
+                            val cleared = store.clearManualCheckpoint(item.id, session)
+                            setInputStatus(if (cleared) "タグ付けの再開を解除しました" else "タグ付けの再開を解除できませんでした")
+                            refreshInputControls()
+                        } else if (done) {
+                            store.setCopied(item.id, isSearch, false)
+                            store.setWorkflowVerified(item.id, isSearch, false)
+                            flow.markReview(item.id, isSearch, false)
+                            store.item(item.id)?.let { itemsById[item.id] = it }
+                            saveFlow(); refresh(reload = false)
+                        }
                     }
                     true
                 }

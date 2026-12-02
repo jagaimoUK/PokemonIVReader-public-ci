@@ -77,6 +77,33 @@ internal class GoAutomationMetrics(context: Context) {
         kept.put(entry)
         prefs.edit().putString("stops_v1", kept.toString()).apply()
     }
+    private fun runEntries() = runCatching {
+        JSONArray(prefs.getString("individual_runs_v1", "[]"))
+    }.getOrDefault(JSONArray())
+
+    @Synchronized fun recordIndividualRun(trace: GoAutomationTrace, ok: Boolean, pilot: Boolean) {
+        val old = runEntries()
+        if ((0 until old.length()).any { old.optJSONObject(it)?.optString("id") == trace.operationId }) return
+        val retained = JSONArray()
+        for (index in maxOf(0, old.length() - 19) until old.length()) old.optJSONObject(index)?.let(retained::put)
+        val entry = JSONObject().put("id", trace.operationId).put("time", trace.startedWallTime)
+            .put("version", version).put("ok", ok).put("automation", trace.report())
+        if (pilot) entry.put("window", trace.report(windowOnly = true))
+        retained.put(entry)
+        prefs.edit().putString("individual_runs_v1", retained.toString()).apply()
+    }
+
+    @Synchronized fun individualRunReport(pilot: Boolean): String {
+        val entries = runEntries()
+        val field = if (pilot) "window" else "automation"
+        return (entries.length() - 1 downTo 0).mapNotNull { index ->
+            val entry = entries.optJSONObject(index) ?: return@mapNotNull null
+            val report = entry.optString(field).takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val outcome = if (entry.optBoolean("ok")) "成功" else "停止"
+            "$outcome / app=${entry.optString("version")}\n$report"
+        }.joinToString("\n\n").ifEmpty { "個体操作の記録はありません" }
+    }
+
     @Synchronized fun stopReport(): String {
         val entries = try { JSONArray(prefs.getString("stops_v1", "[]")) } catch (_: Exception) { JSONArray() }
         val format = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.ROOT)
