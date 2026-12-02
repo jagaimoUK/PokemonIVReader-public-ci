@@ -124,6 +124,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     private var handoffModeButton: Button? = null
     private var prevPreparationButton: Button? = null
     // Preference is independent from pending work: ON never resumes a job by itself.
+    private var individualChecks = GoIndividualChecks.fromPreference(placement.getString("individual_checks_v1", null))
     private var windowPilot = placement.getBoolean("individual_window_pilot_v1", false)
     private var manualHandoffs = placement.getBoolean("manual_handoffs_v1", false)
     private var skipUnreadableCp = placement.getBoolean("skip_unreadable_search_cp", false)
@@ -165,7 +166,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         { item, target, result ->
             val session = store.currentSessionId
             GoTextInputAccessibilityService.requestIndividual(item, target, continuingSequence = sequenceRunning,
-                finishAfterName = manualHandoffs, skipUnreadableCp = skipUnreadableCp, windowPilot = windowPilot,
+                finishAfterName = manualHandoffs, skipUnreadableCp = skipUnreadableCp, windowPilot = windowPilot, checks = individualChecks,
                 reserveKeepTag = { keepTagReserver(item.id, session) }, result = result)
         }
     private val defaultPrevResetRequester: (String, (Boolean, String) -> Unit) -> Boolean =
@@ -1308,6 +1309,17 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             }
         }
         menu.addSubMenu("自動入力").apply {
+            addSubMenu("個体照合：" + individualChecks.label).apply {
+                GoIndividualChecks.entries.forEach { preset ->
+                    action(preset.label, !controlsLocked && !sequenceRunning) {
+                        if (!controlsLocked && !sequenceRunning) {
+                            individualChecks = preset
+                            placement.edit().putString("individual_checks_v1", preset.name).apply()
+                            setInputStatus("個体照合：" + preset.label)
+                        }
+                    }
+                }
+            }
             if (Build.VERSION.SDK_INT >= 34 && !readerCleanupMode) {
                 action(if (windowPilot) "個体撮影：従来方式に戻す" else "個体撮影：GO単体を試す",
                     !controlsLocked && !sequenceRunning) {

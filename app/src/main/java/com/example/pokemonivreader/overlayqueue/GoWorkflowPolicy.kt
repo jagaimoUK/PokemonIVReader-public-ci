@@ -416,6 +416,7 @@ internal class GoIndividualWorkflow(
         fun requestForeground() {}
         fun taggingEnabled(): Boolean = false
         fun reserveKeepTag(): Boolean = true
+        fun individualChecks(): GoIndividualChecks? = null
         fun requireMutationProof(): Boolean = false
         fun searchStillActive(scene: GoWorkflowPolicy.Scene): Boolean = false
         fun chainName(): Boolean = false
@@ -484,6 +485,11 @@ internal class GoIndividualWorkflow(
     private var tagPickerDetailFrames = 0
     private var reusingSearch = false
     private var searchRetried = false
+    private val checks = port.individualChecks()
+    private val ivMatches = mutableListOf<Int>()
+    private var appraisalResult: Boolean? = null
+    private var selectedCandidate = -1
+    private var originalCandidates: GoWorkflowPolicy.Scene? = null
     private val verifyMutation = port.requireMutationProof()
     private var tagVerified = false
     private var keepTagReserved = false
@@ -524,21 +530,30 @@ internal class GoIndividualWorkflow(
         !closed && stage == Stage.NAME_CONFIRM && !nameKeyboardClosed && now() < deadline
 
     fun needsResultRecovery(): Boolean = needsResultGeometry() || stage == Stage.RETURN
-    fun precisionCp(): Int? = cp
+    fun precisionCp(): Int? = cp.takeIf { checks == null || (checks == GoIndividualChecks.STRICT && stage == Stage.RESULTS) }
+    fun needsIndividualIvs(): Boolean = checks == null || (stage == Stage.DETAIL && multiCandidate) ||
+        (stage == Stage.PREPARE && target == GoTextInputAccessibilityService.Target.NICKNAME &&
+            checks == GoIndividualChecks.STRICT)
     fun needsTextPrecision(s: GoWorkflowPolicy.Scene): Boolean = when(stage) {
         Stage.PREPARE -> !s.rename || needsInterruptedNamePrecision(s)
-        Stage.NAME_CONFIRM, Stage.SAVE -> !savedName(s) &&
+        Stage.NAME_CONFIRM, Stage.SAVE -> if (checks != null && plainDetail(s))
+            checks == GoIndividualChecks.STRICT && !savedName(s)
+        else !savedName(s) &&
             !(s.ok != null && matchesSaveDialog(s))
-        Stage.TAG_RETURN -> !(GoWorkflowPolicy.saved(s,null,item.nickname) && s.lines.any { GoWorkflowPolicy.normalized(it.text)==tagName })
+        Stage.TAG_RETURN -> if (checks != null && checks != GoIndividualChecks.STRICT) !plainDetail(s)
+            else !(GoWorkflowPolicy.saved(s,null,item.nickname) && s.lines.any { GoWorkflowPolicy.normalized(it.text)==tagName })
         else -> true
     }
     fun needsInterruptedNamePrecision(s: GoWorkflowPolicy.Scene): Boolean =
         stage == Stage.PREPARE && verifyMutation && s.rename && port.canRecoverNameEdit() &&
             (!matchesNameDialog(s) || interruptedNameCancel(s) == null)
     fun needsMenu(): Boolean = port.taggingEnabled() && !tagVerified &&
-        (stage in setOf(Stage.NAME_CONFIRM, Stage.SAVE) || (verifyMutation && stage == Stage.DETAIL))
+        (stage in setOf(Stage.NAME_CONFIRM, Stage.SAVE) || (verifyMutation && stage == Stage.DETAIL)) ||
+        checks != null && ((stage == Stage.DETAIL && multiCandidate) ||
+            (stage == Stage.PREPARE && target == GoTextInputAccessibilityService.Target.NICKNAME &&
+                checks == GoIndividualChecks.STRICT))
     fun needsClose(scene: GoWorkflowPolicy.Scene): Boolean = pendingExit == null && when (stage) {
-        Stage.PREPARE -> target == GoTextInputAccessibilityService.Target.SEARCH && plainDetail(scene)
+        Stage.PREPARE -> plainDetail(scene) && (target == GoTextInputAccessibilityService.Target.SEARCH || checks == GoIndividualChecks.STRICT)
         Stage.DETAIL -> opened && plainDetail(scene) &&
             (multiCandidate || (port.continuingSequence() && item.nickname.isBlank()))
         Stage.RETURN -> sameDetailToClose(scene)
@@ -560,7 +575,8 @@ internal class GoIndividualWorkflow(
         val preparationBudget = if (target == GoTextInputAccessibilityService.Target.SEARCH && port.continuingSequence())
             12_000L else 60_000L
         deadline = now() + preparationBudget
-        if (target == GoTextInputAccessibilityService.Target.NICKNAME && port.foreground()) enterName() else pump.wake()
+        if (target == GoTextInputAccessibilityService.Target.NICKNAME && port.foreground() &&
+            checks != GoIndividualChecks.STRICT) enterName() else pump.wake()
     }
     fun cancel(message: String = "停止しました。チェックは付けていません。再試行できます") = finish(false, message)
     fun wake() {
@@ -617,7 +633,8 @@ internal class GoIndividualWorkflow(
             finish(false, "確認できず停止：$lastBlocker。画面を確認して再試行してください")
             return
         }
-        if (stage == Stage.PREPARE && target == GoTextInputAccessibilityService.Target.NICKNAME) { enterName(); return }
+        if (stage == Stage.PREPARE && target == GoTextInputAccessibilityService.Target.NICKNAME &&
+            checks != GoIndividualChecks.STRICT) { enterName(); return }
         if (stage == Stage.CHOICE) { pump.schedule(250); return }
         if (stage == Stage.NAME_CONFIRM || stage == Stage.SAVE) {
             val keyboard = port.nameKeyboardVisible()
@@ -670,7 +687,7 @@ internal class GoIndividualWorkflow(
         if (!s.list || s.keyboard || s.count != 0 || s.cards.isNotEmpty() || s.visualCount > 0)
             emptyResultsSince = null
         // PREPARE may start on a different Pokémon. Writes require this run's verified result.
-        if (target == GoTextInputAccessibilityService.Target.SEARCH && (!namePhase || verifyMutation) && stage != Stage.PREPARE && (s.detail || s.rename) && s.cp != null && s.cp != cp) {
+        if (checks == null && target == GoTextInputAccessibilityService.Target.SEARCH && (!namePhase || verifyMutation) && stage != Stage.PREPARE && (s.detail || s.rename) && s.cp != null && s.cp != cp) {
             finish(false, "CP不一致：対象CP$cp／画面CP${s.cp}。処理を停止しました"); return
         }
         when (stage) {
@@ -684,7 +701,7 @@ internal class GoIndividualWorkflow(
                         if (pendingExit != null && (!normalList(s) || s.keyboard)) return
                         pendingExit = null
                         port.nameEditClosed()
-                        if (!closingInterruptedNameEdit && reusableSearch(s)) {
+                        if (checks == null && !closingInterruptedNameEdit && reusableSearch(s)) {
                             reusingSearch = true
                             stage = Stage.RESULTS
                             deadline = now() + 25_000L
@@ -710,7 +727,11 @@ internal class GoIndividualWorkflow(
                     } else {
                         finish(false,"検索入力はポケモン一覧で開始してください。画面を戻す操作は行いません")
                     }
-                } else enterName()
+                } else if (checks != GoIndividualChecks.STRICT) enterName()
+                else if (!plainDetail(s)) blocked("Pokémon GOで対象個体の詳細を開いてください")
+                else if (item.ivs.isNullOrBlank()) finish(false, "厳しめ設定で必要な対象個体値がありません")
+                else if (observeIndividualIvs(s) == true) enterName(s.nicknameHint)
+                else if (appraisalResult == false) finish(false, "開いている個体の個体値が対象と異なります")
             }
 
             Stage.RESULTS -> {
@@ -742,6 +763,10 @@ internal class GoIndividualWorkflow(
                 if (!s.list) {
                     previousResults = null
                     blocked(GoWorkflowPolicy.progress(s))
+                    return
+                }
+                if (checks != null) {
+                    acceptIndividualResults(s, checks)
                     return
                 }
                 if (s.count == 0) {
@@ -841,6 +866,10 @@ internal class GoIndividualWorkflow(
                 } else finish(false, "件数とカード位置が一致しません / " + GoWorkflowPolicy.progress(s))
             }
             Stage.DETAIL -> {
+                if (checks != null) {
+                    acceptIndividualDetail(s)
+                    return
+                }
                 if (mismatchReturning) {
                     if (normalList(s) && !s.keyboard) {
                         pendingExit = null
@@ -915,7 +944,15 @@ internal class GoIndividualWorkflow(
                     previousNameOk = null
                     return
                 }
-                if (savedName(s)) {
+                if (checks != null && plainDetail(s) && stage == Stage.SAVE) {
+                    val observedName = GoWorkflowPolicy.nameOnDetail(s)
+                    if (savedName(s)) {
+                        port.nameSaved()
+                        closeSavedDetail(s)
+                    } else if (checks == GoIndividualChecks.RELAXED && observedName != null) {
+                        finish(false, "名前変更画面は閉じましたが、取得済みの名前が一致しません")
+                    } else blocked("厳しめ設定で必要な保存名を確認中")
+                } else if (checks == null && savedName(s)) {
                     port.nameSaved()
                     closeSavedDetail(s)
                 } else if (stage == Stage.NAME_CONFIRM) {
@@ -925,7 +962,7 @@ internal class GoIndividualWorkflow(
                 }
             }
             Stage.TAG_MENU -> {
-                if (verifyMutation && s.detail && !savedName(s)) {
+                if (checks == null && verifyMutation && s.detail && !savedName(s)) {
                     blocked("タグ操作の前に確認した個体と名前を再照合中")
                     return
                 }
@@ -951,7 +988,9 @@ internal class GoIndividualWorkflow(
                 else blocked("${tagName}のチェック反映を確認中。二重タップはしません")
             }
             Stage.TAG_RETURN, Stage.TAG_EXISTING_RETURN -> {
-                if (savedName(s) && (stage == Stage.TAG_EXISTING_RETURN || hasDetailPrevTag(s))) {
+                val returned = if (checks == null) savedName(s) else plainDetail(s)
+                if (returned && (stage == Stage.TAG_EXISTING_RETURN ||
+                        (checks != null && checks != GoIndividualChecks.STRICT) || hasDetailPrevTag(s))) {
                     pendingExit = null
                     tagVerified = true
                     closeSavedDetail(s)
@@ -973,8 +1012,106 @@ internal class GoIndividualWorkflow(
             else -> Unit
         }
     }
+    private fun acceptIndividualResults(scene: GoWorkflowPolicy.Scene, policy: GoIndividualChecks) {
+        if (!normalList(scene) || scene.keyboard) { blocked("Pokémon GOの検索結果一覧を確認中"); return }
+        if (scene.count == 0 && scene.cards.isEmpty() && scene.visualCount == 0) {
+            finish(false, "検索結果が0件です"); return
+        }
+        val count = scene.count ?: maxOf(scene.cards.size, scene.visualCount)
+        if (count <= 0 || count != scene.cards.size || scene.visualCount > count) {
+            blocked("検索結果の候補数と位置を確認中"); return
+        }
+        if (policy == GoIndividualChecks.STRICT && scene.cards.any { it.cp == null }) {
+            blocked("厳しめ設定で必要な一覧CPを確認中"); return
+        }
+        val eligible = scene.cards.indices.filter { policy.eligibleCp(scene.cards[it].cp, cp) }
+        if (eligible.isEmpty()) { finish(false, "検索結果のCPが対象CPと一致しません"); return }
+        if (eligible.size > 1 && (!policy.needsIvs(eligible.size) || item.ivs.isNullOrBlank())) {
+            finish(false, "複数候補を特定できません。Pokémon GOで対象個体を開いて手動設定から実行してください")
+            return
+        }
+        if (originalCandidates?.let { !GoWorkflowPolicy.sameResults(it, scene, compareLabels = false, allowUnknownCount = true) } == true) {
+            finish(false, "個体値確認中に候補一覧が変わりました"); return
+        }
+        val index = if (eligible.size == 1) eligible.single() else eligible.firstOrNull { it >= candidateIndex }
+        if (index == null) {
+            val match = ivMatches.singleOrNull()
+            if (match == null) { finish(false, "個体値が一致する候補を一意に特定できません"); return }
+            multiCandidate = false
+            tapCard(scene.cards[match], scene)
+            return
+        }
+        multiCandidate = policy.needsIvs(eligible.size)
+        if (multiCandidate && item.ivs.isNullOrBlank()) {
+            finish(false, "照合に必要な対象個体値がありません"); return
+        }
+        if (eligible.size > 1 && originalCandidates == null) originalCandidates = scene
+        selectedCandidate = index
+        appraisalResult = null
+        appraisalRequested = false
+        appraisalMenuRequested = false
+        tapCard(scene.cards[index], scene)
+    }
+
+    private fun acceptIndividualDetail(scene: GoWorkflowPolicy.Scene) {
+        if (mismatchReturning && normalList(scene) && !scene.keyboard) {
+            pendingExit = null
+            mismatchReturning = false
+            opened = false
+            candidateIndex = selectedCandidate + 1
+            stage = Stage.RESULTS
+            return
+        }
+        if (!opened || scene.list || scene.rename || scene.tagList) {
+            blocked("選んだ個体の詳細への遷移を確認中"); return
+        }
+        if (multiCandidate && !mismatchReturning) {
+            val matches = observeIndividualIvs(scene) ?: return
+            if (originalCandidates != null) {
+                if (matches) ivMatches += selectedCandidate
+                if (ivMatches.size > 1) { finish(false, "一覧CPと個体値が同じ候補が複数あります"); return }
+                mismatchReturning = true
+            } else if (!matches) {
+                finish(false, "個体値が対象と一致しません"); return
+            }
+        }
+        if (!plainDetail(scene)) { blocked("選んだ個体の詳細を確認中"); return }
+        if (mismatchReturning) { requestExit(Exit.DETAIL, scene.close, "詳細画面の×"); return }
+        resultVerified = true
+        if (!port.chainName() || item.nickname.isBlank()) {
+            if (port.continuingSequence()) startReturn(scene) else finish(true, "対象の詳細画面へ移動しました")
+        } else if (GoWorkflowPolicy.matchesDetailNickname(scene, item.nickname)) {
+            namePhase = true
+            port.nameSaved()
+            closeSavedDetail(scene)
+        } else enterName(scene.nicknameHint)
+    }
+
+    /** The appraisal overlay must be gone before another control on the detail is used. */
+    private fun observeIndividualIvs(scene: GoWorkflowPolicy.Scene): Boolean? {
+        if (scene.keyboard || scene.list || scene.rename || scene.tagList) return null
+        val observed = scene.observedIvs
+        if (observed != null) {
+            appraisalResult = GoWorkflowPolicy.sameIvs(observed, item.ivs)
+            requestExit(Exit.APPRAISAL, scene.close, "評価画面の×")
+            return null
+        }
+        val known = appraisalResult
+        if (known != null && plainDetail(scene)) {
+            pendingExit = null
+            return known
+        }
+        if (scene.appraisal != null && !appraisalRequested) appraisalRequested = port.openAppraisal(scene)
+        else if (scene.menu != null && !appraisalMenuRequested && !appraisalRequested)
+            appraisalMenuRequested = port.openAppraisal(scene)
+        blocked("Pokémon GOの個体値評価を確認中")
+        return null
+    }
+
     private fun savedName(scene: GoWorkflowPolicy.Scene): Boolean =
-        if (verifyMutation) scene.detail && !scene.list && !scene.tagList && !scene.rename && !scene.keyboard &&
+        if (checks != null) plainDetail(scene) && checks.acceptsSavedName(
+            GoWorkflowPolicy.nameOnDetail(scene), GoWorkflowPolicy.matchesDetailNickname(scene, item.nickname))
+        else if (verifyMutation) scene.detail && !scene.list && !scene.tagList && !scene.rename && !scene.keyboard &&
             cp != null && scene.cp == cp && GoWorkflowPolicy.matchesDetailNickname(scene, item.nickname)
         else GoWorkflowPolicy.saved(scene, null, item.nickname)
 
@@ -1001,11 +1138,12 @@ internal class GoIndividualWorkflow(
         if (reserveKeepTag() && port.tap(done)) { stage=Stage.TAG_RETURN; port.hint("${tagName}を選択済み。タグ保存後に詳細画面を閉じます") }
     }
     private fun matchesNameDialog(scene: GoWorkflowPolicy.Scene): Boolean =
-        scene.rename && (scene.lines.any { it.text == item.nickname } ||
+        scene.rename && (checks != null || scene.lines.any { it.text == item.nickname } ||
             (scene.keyboard && port.verifiedNameEditor()))
 
     private fun matchesSaveDialog(scene: GoWorkflowPolicy.Scene): Boolean {
         if (!scene.rename || scene.keyboard) return false
+        if (checks != null) return true
         val maxNameBottom = scene.ok?.top ?: (scene.height * .55f).toInt()
         val titles = scene.lines.filter { GoInputLabels.isRenameDialog(it.text) }
         return scene.lines.any { name ->
@@ -1026,7 +1164,7 @@ internal class GoIndividualWorkflow(
             finish(false, "Pokémon GOの名前変更画面が中断した操作と一致するか確認できません。ポケモン一覧に戻って再開してください")
             return
         }
-        if (scene.cp != null && scene.cp != cp) {
+        if (checks == null && scene.cp != null && scene.cp != cp) {
             finish(false, "CP不一致：中断した名前変更画面を操作せず停止しました")
             return
         }
@@ -1055,6 +1193,10 @@ internal class GoIndividualWorkflow(
     }
 
     private fun verifyNameSave(scene: GoWorkflowPolicy.Scene) {
+        if (checks != null && nameOkCompleted != false) {
+            blocked("Pokémon GOで名前変更画面が閉じるのを確認中")
+            return
+        }
         if (verifyMutation && scene.detail && !scene.keyboard && !scene.rename) {
             val cpMatches = scene.cp?.let { it == cp }
             val nicknameMatches = GoWorkflowPolicy.matchesDetailNickname(scene, item.nickname)
@@ -1185,8 +1327,9 @@ internal class GoIndividualWorkflow(
             !scene.searchSuggestions && scene.selectAll == null && scene.bulkTag == null
 
     private fun sameDetailToClose(scene: GoWorkflowPolicy.Scene): Boolean =
-        plainDetail(scene) && scene.observedIvs == null && (returnCp == null || scene.cp == returnCp) &&
-            (!namePhase || GoWorkflowPolicy.saved(scene, null, item.nickname))
+        plainDetail(scene) && scene.observedIvs == null &&
+            (checks != null || ((returnCp == null || scene.cp == returnCp) &&
+                (!namePhase || GoWorkflowPolicy.saved(scene, null, item.nickname))))
 
     private fun waitForAppraisalClose(scene: GoWorkflowPolicy.Scene): Boolean {
         if (scene.observedIvs != null) {
