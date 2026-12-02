@@ -127,7 +127,6 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     private var individualChecks = GoIndividualChecks.fromPreference(placement.getString("individual_checks_v1", null))
     private var windowPilot = placement.getBoolean("individual_window_pilot_v1", false)
     private var manualHandoffs = placement.getBoolean("manual_handoffs_v1", false)
-    private var skipUnreadableCp = placement.getBoolean("skip_unreadable_search_cp", false)
     private var showNavigation = true
     private var continuous = placement.getBoolean("continuous_enabled_v1", true)
     private var sequenceRunning = false
@@ -169,7 +168,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 manualTagging = manualHandoffs,
                 resumeSavedName = manualHandoffs && store.pendingManualTag(item.id, session),
                 checkpointNameSaved = { !manualHandoffs || store.checkpointManualName(item.id, session) },
-                skipUnreadableCp = skipUnreadableCp, windowPilot = windowPilot, checks = individualChecks,
+                windowPilot = windowPilot, checks = individualChecks,
                 reserveKeepTag = { keepTagReserver(item.id, session) }, result = result)
         }
     private val defaultPrevResetRequester: (String, (Boolean, String) -> Unit) -> Boolean =
@@ -881,8 +880,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 }
 
                 val item = checkNotNull(step.item)
-                if (store.workflowCompleted(item.id, true) &&
-                    (item.nickname.isBlank() || store.workflowCompleted(item.id, false))) {
+                if (store.workflowVerified(item.id, true) &&
+                    (item.nickname.isBlank() || store.workflowVerified(item.id, false))) {
                     nextStep++
                     continue
                 }
@@ -1340,12 +1339,6 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             }
             action("再試行", !controlsLocked && retryAction != null) {
                 if (!controlsLocked) retryAction?.invoke()
-            }
-            action(if (skipUnreadableCp) "CP未読取でも進む ON" else "CP未読取でも進む OFF", !controlsLocked) {
-                if (!controlsLocked) {
-                    skipUnreadableCp = !skipUnreadableCp
-                    placement.edit().putBoolean("skip_unreadable_search_cp", skipUnreadableCp).apply()
-                }
             }
         }
         menu.addSubMenu("整理").apply {
@@ -1931,12 +1924,13 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             h.title.contentDescription = "${item.speciesLabel} ${h.title.text}"
             for ((b, isSearch) in listOf(h.inputSearch to true, h.inputNick to false)) {
                 val done = store.workflowCompleted(item.id, isSearch)
-                b.text = (if (done) "✓ " else "") + if (isSearch) "検索 自動入力" else "名前 自動入力"
+                val resumeTag = !isSearch && manualHandoffs && store.pendingManualTag(item.id)
+                b.text = if (resumeTag) "タグ付けを再開" else
+                    (if (done) "✓ " else "") + if (isSearch) "検索 自動入力" else "名前 自動入力"
                 b.isEnabled = !controlsLocked
                 b.background = background(if (done) Color.rgb(91, 115, 99) else Color.rgb(79, 96, 88))
-                b.contentDescription = "${b.text}。タップで開始、長押しでチェック解除。名前は保存・一覧復帰の確認後に完了"
-                if (!isSearch && manualHandoffs && store.pendingManualTag(item.id))
-                    b.text = "タグ付けを再開"
+                b.contentDescription = if (resumeTag) "タグ付けを再開。Pokémon GOで同じ個体の詳細を開いてからタップ"
+                    else "${b.text}。タップで開始、長押しでチェック解除"
                 b.setOnClickListener { requestGoInput(item, isSearch) }
                 b.setOnLongClickListener {
                     if (!controlsLocked && done) {
