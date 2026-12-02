@@ -90,6 +90,7 @@ class DiagnosticLogDialogTest {
         val dialog = DiagnosticLogDialog.buildStopGuidanceDialog(activity, "時間切れで停止しました", "BUNDLE_TEXT") {}
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         assertEquals("BUNDLE_TEXT", clipboard.primaryClip!!.getItemAt(0).text.toString())
         dialog.dismiss(); activity.finish()
     }
