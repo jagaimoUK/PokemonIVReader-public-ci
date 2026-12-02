@@ -1108,8 +1108,10 @@ class OverlayAutoInputTest {
         assertTrue("Manual transfer search must retain the explicit Paldean scope", manualQueries.single().contains("paldea"))
     }
 
-    @Test fun manualNameAndSearchReserveKeepTagAndResumeAfterSavedName() {
+    @Test fun strictManualResumeAfterSavedNameKeepsTheTagReservationUnverified() {
         val session = store.importPairs(listOf(OverlayPair("Mew&cp500", "AMew")))
+        context.getSharedPreferences("overlay_queue_placement", 0).edit()
+            .putString("individual_checks_v1", "STRICT").commit()
         val item = items().single()
         ShadowSettings.setCanDrawOverlays(true)
         val c = OverlayCopyQueueController.get(context).also { controller = it }
@@ -1158,7 +1160,44 @@ class OverlayAutoInputTest {
         assertFalse(store.pendingManualTag(item.id, session))
         assertTrue(store.workflowCompleted(item.id, false))
         assertFalse(store.workflowVerified(item.id, false))
+        assertFalse(store.keepTagVerified(item.id))
         assertTrue(store.keepTagReserved(item.id, session))
+    }
+
+    @Test fun longPressClearsOnlyManualResumeAndFreshStrictCompletionCanVerifyTag() {
+        val session = store.importPairs(listOf(OverlayPair("Mew&cp500", "AMew")))
+        val item = items().single()
+        context.getSharedPreferences("overlay_queue_placement", 0).edit()
+            .putBoolean("manual_handoffs_v1", true).putString("individual_checks_v1", "STRICT").commit()
+        assertTrue(store.reserveKeepTag(item.id, session))
+        assertTrue(store.checkpointManualName(item.id, session))
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        var inputCount = 0
+        c.individualRequester = { _, _, done ->
+            inputCount++
+            assertFalse(store.pendingManualTag(item.id, session))
+            assertTrue(store.checkpointManualName(item.id, session))
+            done(true, "名前保存とタグ付け完了")
+            true
+        }
+        c.openPanel()
+        val list = c.javaClass.getDeclaredField("list").apply { isAccessible = true }.get(c) as android.widget.ListView
+        fun row() = list.adapter.getView((0 until list.adapter.count).first { index ->
+            (list.adapter.getItem(index) as OverlayQueuePresentation.Step).item != null
+        }, null, list)
+
+        assertTrue(buttons(row()).single { it.text == "タグ付けを再開" }.performLongClick())
+        assertEquals(0, inputCount)
+        assertFalse(store.pendingManualTag(item.id, session))
+        assertFalse(store.workflowCompleted(item.id, false))
+        assertTrue(store.keepTagReserved(item.id, session))
+
+        buttons(row()).single { it.text == "名前 自動入力" }.performClick()
+        assertEquals(1, inputCount)
+        assertFalse(store.pendingManualTag(item.id, session))
+        assertTrue(store.keepTagVerified(item.id))
+        assertFalse(store.keepTagReserved(item.id, session))
     }
 
     @Test fun unresolvedManualReservationSurvivesStopResetRecreationAndOverlappingImport() {

@@ -1580,6 +1580,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         stopContinuous()
         val generation = continuousGeneration
         val session = store.currentSessionId
+        val resumeSavedName = !search && store.pendingManualTag(item.id, session)
         retryAction = { requestGoInput(store.item(item.id, session) ?: item, search) }
         inputPending = true
         setInputStatus(if (search) "検索式を入力中" else "名前を入力中")
@@ -1591,7 +1592,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             val recorded = if (!ok || search) true else runCatching {
                 val saved = OverlayInputProgress.record(store, flow, session, item.id, false, individualChecks) &&
                     OverlayInputProgress.record(store, flow, session, item.id, true, individualChecks)
-                if (saved && individualChecks == GoIndividualChecks.STRICT) store.recordKeepTag(item.id)
+                if (saved && !resumeSavedName && individualChecks == GoIndividualChecks.STRICT)
+                    store.recordKeepTag(item.id)
                 saved && store.clearManualCheckpoint(item.id, session)
             }.getOrDefault(false)
             setInputStatus(when {
@@ -1922,23 +1924,34 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             h.preview.text = item.search
             h.inputNick.visibility = if (item.nickname.isBlank()) View.GONE else View.VISIBLE
             h.title.contentDescription = "${item.speciesLabel} ${h.title.text}"
+            val session = store.currentSessionId
             for ((b, isSearch) in listOf(h.inputSearch to true, h.inputNick to false)) {
                 val done = store.workflowCompleted(item.id, isSearch)
-                val resumeTag = !isSearch && manualHandoffs && store.pendingManualTag(item.id)
+                val tagPending = !isSearch && store.pendingManualTag(item.id, session)
+                val resumeTag = manualHandoffs && tagPending
                 b.text = if (resumeTag) "タグ付けを再開" else
                     (if (done) "✓ " else "") + if (isSearch) "検索 自動入力" else "名前 自動入力"
                 b.isEnabled = !controlsLocked
                 b.background = background(if (done) Color.rgb(91, 115, 99) else Color.rgb(79, 96, 88))
-                b.contentDescription = if (resumeTag) "タグ付けを再開。Pokémon GOで同じ個体の詳細を開いてからタップ"
-                    else "${b.text}。タップで開始、長押しでチェック解除"
+                b.contentDescription = when {
+                    resumeTag -> "タグ付けを再開。Pokémon GOで同じ個体の詳細を開いてからタップ。長押しで再開を解除"
+                    tagPending -> "${b.text}。タップで開始、長押しでタグ付けの再開を解除"
+                    else -> "${b.text}。タップで開始、長押しでチェック解除"
+                }
                 b.setOnClickListener { requestGoInput(item, isSearch) }
                 b.setOnLongClickListener {
-                    if (!controlsLocked && done) {
-                        store.setCopied(item.id, isSearch, false)
-                        store.setWorkflowVerified(item.id, isSearch, false)
-                        flow.markReview(item.id, isSearch, false)
-                        store.item(item.id)?.let { itemsById[item.id] = it }
-                        saveFlow(); refresh(reload = false)
+                    if (!controlsLocked && session == store.currentSessionId) {
+                        if (tagPending) {
+                            val cleared = store.clearManualCheckpoint(item.id, session)
+                            setInputStatus(if (cleared) "タグ付けの再開を解除しました" else "タグ付けの再開を解除できませんでした")
+                            refreshInputControls()
+                        } else if (done) {
+                            store.setCopied(item.id, isSearch, false)
+                            store.setWorkflowVerified(item.id, isSearch, false)
+                            flow.markReview(item.id, isSearch, false)
+                            store.item(item.id)?.let { itemsById[item.id] = it }
+                            saveFlow(); refresh(reload = false)
+                        }
                     }
                     true
                 }
