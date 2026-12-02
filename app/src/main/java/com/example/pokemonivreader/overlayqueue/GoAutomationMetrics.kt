@@ -138,7 +138,96 @@ internal class GoAutomationMetrics(context: Context) {
         val header: String,
         val summary: String,
         val detail: String,
+        val starred: Boolean = false,
     )
+
+    private fun latestErrorOperationId(entries: JSONArray): String? {
+        var fallbackStopId: String? = null
+        for (i in entries.length() - 1 downTo 0) {
+            val entry = entries.optJSONObject(i) ?: continue
+            if (entry.optBoolean("ok")) continue
+            val id = entry.optString("id").takeIf { it.isNotEmpty() } ?: continue
+            if (fallbackStopId == null) fallbackStopId = id
+            val report = entry.optString("automation")
+            if (!report.contains("reason=cancelled")) return id
+        }
+        return fallbackStopId
+    }
+
+    @Synchronized fun individualRunItems(pilot: Boolean, nowMs: Long = System.currentTimeMillis()): List<StopLogItem> {
+        val entries = runEntries()
+        val errorId = latestErrorOperationId(entries)
+        val field = if (pilot) "window" else "automation"
+        val shortFmt = java.text.SimpleDateFormat("MM/dd HH:mm:ss", java.util.Locale.ROOT)
+        val fullFmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.ROOT)
+        val result = ArrayList<StopLogItem>(entries.length())
+        for (i in entries.length() - 1 downTo 0) {
+            val entry = entries.optJSONObject(i) ?: continue
+            val report = entry.optString(field).takeIf { it.isNotEmpty() } ?: continue
+            val timeMs = entry.optLong("time")
+            val relative = formatRelativeTime(timeMs, nowMs)
+            val shortTime = shortFmt.format(java.util.Date(timeMs))
+            val timestamp = fullFmt.format(java.util.Date(timeMs))
+            val ok = entry.optBoolean("ok")
+            val outcome = if (ok) "成功" else "停止"
+            val id = entry.optString("id")
+            val op = report.lines().firstOrNull { it.startsWith("operation=") }
+                ?.substringAfter("operation=")?.substringBefore(" ") ?: "INDIVIDUAL"
+            val lastPhase = report.lines().lastOrNull { it.startsWith("+") }
+                ?.substringAfter(" ")?.substringBefore(" ") ?: ""
+            val headerSuffix = if (lastPhase.isNotEmpty()) "$op / ${stageLabel(lastPhase)}" else op
+            result += StopLogItem(
+                timeMs = timeMs,
+                relativeTime = relative,
+                timestamp = timestamp,
+                header = "$relative（$shortTime） / $outcome / $headerSuffix",
+                summary = "id=${id.take(8)}... / app=${entry.optString("version")}",
+                detail = "$outcome / app=${entry.optString("version")}\n$report",
+                starred = errorId != null && id == errorId,
+            )
+        }
+        return result
+    }
+
+    @Synchronized fun automationTabItems(nowMs: Long = System.currentTimeMillis()): List<StopLogItem> {
+        val runs = individualRunItems(pilot = false, nowMs = nowMs)
+        val stops = stopLogItems(nowMs)
+        val runFailureTimes = runEntries().let { arr ->
+            (0 until arr.length()).mapNotNull { idx ->
+                arr.optJSONObject(idx)?.takeIf { !it.optBoolean("ok") }?.optLong("time")
+            }
+        }
+        val extraStops = stops.filter { stop ->
+            runFailureTimes.none { kotlin.math.abs(it - stop.timeMs) <= 20_000L }
+        }
+        val combined = (runs + extraStops).sortedByDescending { it.timeMs }
+        if (combined.any { it.starred } || extraStops.isEmpty()) return combined
+        val target = combined.firstOrNull { it in extraStops && !it.detail.contains("reason_cancel") }
+            ?: combined.firstOrNull { it in extraStops }
+        return combined.map { if (it === target) it.copy(starred = true) else it }
+    }
+
+    @Synchronized fun latestErrorBundleReport(nowMs: Long = System.currentTimeMillis()): String? {
+        val autoStarred = automationTabItems(nowMs).filter { it.starred }
+        val windowStarred = individualRunItems(pilot = true, nowMs = nowMs).filter { it.starred }
+        if (autoStarred.isEmpty() && windowStarred.isEmpty()) return null
+        return buildString {
+            appendLine("PokemonIVReader 自動入力の診断ログ / schema=2")
+            append("app=$version / Android=${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) / ${Build.MANUFACTURER} ${Build.MODEL}")
+            if (autoStarred.isNotEmpty()) {
+                appendLine()
+                appendLine()
+                appendLine("【★ 自動入力】")
+                append(autoStarred.joinToString("\n\n") { it.detail })
+            }
+            if (windowStarred.isNotEmpty()) {
+                appendLine()
+                appendLine()
+                appendLine("【★ GO単体撮影】")
+                append(windowStarred.joinToString("\n\n") { it.detail })
+            }
+        }
+    }
 
     @Synchronized fun stopLogItems(nowMs: Long = System.currentTimeMillis()): List<StopLogItem> {
         val entries = stopEntries()

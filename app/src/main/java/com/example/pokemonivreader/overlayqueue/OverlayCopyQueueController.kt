@@ -1285,8 +1285,26 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
         }
         com.example.pokemonivreader.DiagnosticLogDialog.showAutomationTabs(
-            app, metrics.individualRunReport(pilot = false) + "\n\n" + metrics.exportReport(),
-            metrics.individualRunReport(pilot = true), exportAction)
+            app,
+            metrics.automationTabItems(),
+            metrics.individualRunItems(pilot = true),
+            metrics.individualRunReport(pilot = false) + "\n\n" + metrics.exportReport(),
+            metrics.individualRunReport(pilot = true),
+            metrics.latestErrorBundleReport(),
+            exportAction,
+        )
+    }
+
+    private fun showStopGuidanceIfError(message: String) {
+        if (panel == null || controlsLocked || recoveryDialog?.isShowing == true) return
+        if (GoAutomationMetrics.failureEvent(message) == "reason_cancel") return
+        if (message.contains("ユーザー補助")) return
+        val metrics = GoAutomationMetrics(app)
+        val bundle = metrics.latestErrorBundleReport() ?: metrics.latestStopReport()
+        val dialog = com.example.pokemonivreader.DiagnosticLogDialog.buildStopGuidanceDialog(
+            app, message, bundle, ::openAutomationLog,
+        )
+        showRecoveryDialog(dialog)
     }
 
     internal fun populateOtherMenu(menu: Menu) {
@@ -1604,6 +1622,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 else -> message
             })
             refreshInputControls()
+            if (!ok) showStopGuidanceIfError(message)
         }
         val goLocale = goLocaleProvider()
         val catalog = com.example.pokemonivreader.PokemonCatalog.get(app)
@@ -1705,7 +1724,10 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             if (!ok || !recorded || session != store.currentSessionId) stopContinuous()
             if (session != store.currentSessionId) refresh()
             else if (ok && recorded && continuous && runGeneration == continuousGeneration) continueWithNextStep(session)
-            else if (ok) refresh(reload = false) else refreshInputControls()
+            else if (ok) refresh(reload = false) else {
+                refreshInputControls()
+                showStopGuidanceIfError(message)
+            }
         }
         if (!accepted) {
             GoAutomationMetrics(app).recordStop(target.name, "SERVICE", "reason_input", detail = "service_unavailable")
