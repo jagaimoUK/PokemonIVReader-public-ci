@@ -54,4 +54,43 @@ class DiagnosticLogDialogTest {
         assertTrue(copied().contains("window sample"))
         dialog.dismiss(); activity.finish()
     }
+
+    @Test fun tabbedCardsShowRelativeTimeMarkAllStarredLogsAndCopyBundle() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val autoStar = com.example.pokemonivreader.overlayqueue.GoAutomationMetrics.StopLogItem(
+            timeMs = 100L, relativeTime = "5分前", timestamp = "2026-12-02 16:30:59 +0900",
+            header = "5分前（12/02 16:30:59） / 停止 / INDIVIDUAL", summary = "id=err1",
+            detail = "AUTO_ERR_DETAIL", starred = true,
+        )
+        val winStar = autoStar.copy(detail = "WIN_ERR_DETAIL", starred = true)
+        val dialog = DiagnosticLogDialog.showAutomationTabs(
+            activity, listOf(autoStar), listOf(winStar), "fallbackA", "fallbackW", "STAR_BUNDLE_ALL",
+        ) {}
+        fun findText(view: android.view.View, predicate: (String) -> Boolean): TextView? = when {
+            view is TextView && predicate(view.text.toString()) -> view
+            view is android.view.ViewGroup ->
+                (0 until view.childCount).firstNotNullOfOrNull { findText(view.getChildAt(it), predicate) }
+            else -> null
+        }
+        val root = dialog.window!!.decorView
+        assertNotNull(findText(root) { it == "自動入力（★1）" })
+        assertNotNull(findText(root) { it == "GO単体撮影（★1）" })
+        val cardHeader = checkNotNull(findText(root) { it.startsWith("▶ ★ 5分前") })
+        (cardHeader.parent as android.view.View).performClick()
+        assertEquals("AUTO_ERR_DETAIL", clipboard.primaryClip!!.getItemAt(0).text.toString())
+        checkNotNull(findText(root) { it == "★ 解決に必要なログをすべてコピー" }).performClick()
+        assertEquals("STAR_BUNDLE_ALL", clipboard.primaryClip!!.getItemAt(0).text.toString())
+        dialog.dismiss(); activity.finish()
+    }
+
+    @Test fun stopGuidanceDialogCopiesStarredBundle() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val dialog = DiagnosticLogDialog.buildStopGuidanceDialog(activity, "時間切れで停止しました", "BUNDLE_TEXT") {}
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        assertEquals("BUNDLE_TEXT", clipboard.primaryClip!!.getItemAt(0).text.toString())
+        dialog.dismiss(); activity.finish()
+    }
 }
