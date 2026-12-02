@@ -41,3 +41,23 @@ This file applies to all AI coding assistants and automation operating in this r
 - For IV recognition, nickname/tag automation, candidate history, Web sync, Mega CP, and relevant selection work, **read sections 2, 3, 5 and 8 of this document** and compare them with the latest code and the target PR's latest [AI-HANDOFF v1] before acting.
 - The canonical design lives in the Web repository; do not copy it and create a second drifting specification in Android. This pointer does **not** change Android repository authority or weaken existing safety gates.
 - Verify whether this pointer exists in Android `main:AGENTS.md` before claiming it is in force. The Web design document may be on `main` or only in Draft PR #131; fetch the actual referenced version. Do not claim it is automatically loaded by unrelated new sessions.
+
+## 操作性を阻害するチェックの事前合意ルール
+
+読み取りアプリと厳選アプリに共通して適用する。
+
+- 操作を停止・遅延させるチェックを独自に追加・厳格化しない。追加撮影、再認識、再試行、待機、確認ダイアログ、追加のユーザー操作を伴うチェックは、実装前に対話で相談し、承認を得る。
+- 有効な取得済み情報は再利用する。二次的情報の欠落だけで正常な処理を停止させない。
+- 相談時は、①確認内容、②防ぐ問題、③実際に発生した問題か理論上のリスクか、④速度・操作性への影響、⑤省略の具体的リスク、⑥廃止・簡略化・既存情報の再利用などの代替案、⑦推奨案と根拠を説明する。未測定の時間・頻度は断定しない。
+- 重要な判断は一問ずつ、関連する軽微な判断はまとめてよい。前提が変わらない限り承認済み仕様の再承認を求めず、廃止済みのチェックを別名・別処理で復活させない。選択肢ごとに精度・速度・使用量節約の3軸で推奨モデル、思考量、実行環境を明記する。
+- 作業対象の未承認チェックは必要性と影響範囲を調査し、維持・簡略化・廃止を相談して決める。理由を確認せず削除せず、無関係な機能を毎回網羅調査しない。
+- 秘密情報の漏洩、データ消失、不可逆操作を防ぐ必須対策は例外とし、必要性と影響を説明する。開発時の単体・回帰テスト、静的検査は承認対象外。
+- 共通ルールは各リポジトリの main:AGENTS.md、承認済みチェックの具体条件は機能別仕様書を正本とし、作業開始時に最新版を確認する。
+
+## 開発AIへの次回指示・引き継ぎ
+
+- 「次にCodexへ送る指示」や他の開発AIへの指示は、原則として一つの文章をコピーするだけで開始できる形式とし、コピーする範囲を明示する。
+- AGENTS.mdへの追加、仕様書の作成、確定仕様、実装条件、検証条件はその文章に含めるか、取得可能な正本URLとGit参照を明記する。追加でコピーが必要なら、その旨と対象を明示する。
+- ユーザーの操作と開発AIの担当作業を区別する。別のAIや新規チャットに過去の会話が自動で渡ると仮定しない。
+
+個体検索・名前入力・タグ自動化の開発前には [個体自動操作の照合仕様](docs/automation-check-policy.md) の最新版を必ず読む。
