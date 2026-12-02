@@ -534,6 +534,8 @@ internal class GoIndividualWorkflow(
         stage in setOf(Stage.PREPARE, Stage.RESULTS, Stage.DETAIL)
     fun mayCloseNameKeyboard(): Boolean =
         !closed && stage == Stage.NAME_CONFIRM && !nameKeyboardClosed && now() < deadline
+    fun observedNameKeyboard(): Boolean =
+        !closed && stage == Stage.NAME_CONFIRM && lastScene?.keyboard == true
 
     fun needsResultRecovery(): Boolean = needsResultGeometry() || stage == Stage.RETURN
     fun allowsResultRecovery(s: GoWorkflowPolicy.Scene): Boolean = checks == null ||
@@ -963,6 +965,12 @@ internal class GoIndividualWorkflow(
             Stage.NAME_CONFIRM, Stage.SAVE -> {
                 if (s.keyboard || port.nameKeyboardVisible() != false) {
                     previousNameOk = null
+                    if (s.keyboard && stage == Stage.NAME_CONFIRM) {
+                        // If the keyboard was not yet in the window list when NAME_CONFIRM started,
+                        // an on-screen keyboard observation clears that premature closed reading.
+                        nameKeyboardClosed = false
+                        if (port.nameKeyboardVisible() == false && mayCloseNameKeyboard()) port.closeNameKeyboard()
+                    }
                     return
                 }
                 if (checks != null && plainDetail(s) && stage == Stage.SAVE) {

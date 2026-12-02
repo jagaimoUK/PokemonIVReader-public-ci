@@ -2197,30 +2197,48 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             return workflow === run && run.mayCloseNameKeyboard() && proof.generation == generation &&
                 proof.epoch == nameEditorEpoch && gameInForeground()
         }
-        fun currentNameEditor(): Boolean {
-            val proof = nameProof ?: return false
-            if (!nameKeyboardInScope() || cleanupImeVisibility() != true) return false
+        // First unmet condition that keeps GO's name editor from being the verified keyboard owner.
+        // Null means every original condition holds. The reason is an anonymous constant only.
+        fun nameEditorBlock(): String? {
+            val proof = nameProof ?: return "no_proof"
+            if (workflow !== run) return "workflow_replaced"
+            if (!run.mayCloseNameKeyboard()) return "stage_or_deadline"
+            if (proof.generation != generation) return "generation_changed"
+            if (proof.epoch != nameEditorEpoch) return "focus_epoch_changed"
+            if (!gameInForeground()) return "go_not_foreground"
+            if (cleanupImeVisibility() != true && !run.observedNameKeyboard()) return "ime_not_visible"
             if (Build.VERSION.SDK_INT >= 33 && !runCatching {
                     val ime = inputMethod
                     val info = ime?.currentInputEditorInfo
                     ime?.currentInputStarted != true || (info?.packageName == GO_PACKAGE &&
                         info.imeOptions and EditorInfo.IME_MASK_ACTION != EditorInfo.IME_ACTION_SEARCH)
-                }.getOrDefault(false)) return false
+                }.getOrDefault(false)) return "ime_editor_mismatch"
             return when (val source = proof.source) {
-                is NameEditorSource.Connection -> verifiedEditorInfo === source.info && hasVerifiedNameEditor()
+                is NameEditorSource.Connection ->
+                    if (verifiedEditorInfo === source.info && hasVerifiedNameEditor()) null else "connection_unverified"
                 is NameEditorSource.Node -> runCatching {
                     val editor = source.editor
-                    editor.refresh() && matchesNativeNameEditor(editor, editorText) &&
-                        windows.any {
+                    when {
+                        !editor.refresh() -> "node_refresh_failed"
+                        !matchesNativeNameEditor(editor, editorText) -> "node_not_name_editor"
+                        !windows.any {
                             it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.id == editor.windowId &&
                                 it.root?.packageName?.toString() == GO_PACKAGE
-                        }
-                }.getOrDefault(false)
+                        } -> "node_window_mismatch"
+                        else -> null
+                    }
+                }.getOrDefault("node_check_failed")
             }
         }
+        fun currentNameEditor(): Boolean = nameEditorBlock() == null
         val nicknameKeyboard = GoNameKeyboard<AccessibilityNodeInfo>(SystemClock::elapsedRealtime)
         val nameKeyboardPort = object : GoNameKeyboard.Port<AccessibilityNodeInfo> {
-            override fun ready() = currentNameEditor()
+            override fun ready(): Boolean {
+                val blocked = nameEditorBlock()
+                // Repeated identical reasons are folded into one counted trace line.
+                if (blocked != null) traceEvent("NAME_IME_BLOCKED", "reason=$blocked")
+                return blocked == null
+            }
             override fun findBar(): GoNameKeyboard.Bar<AccessibilityNodeInfo>? {
                 val proof = nameProof ?: return null
                 val bar = nativeNameControls(editorText)?.let { (editors, buttons) ->
