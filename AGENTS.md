@@ -61,3 +61,15 @@ This file applies to all AI coding assistants and automation operating in this r
 - ユーザーの操作と開発AIの担当作業を区別する。別のAIや新規チャットに過去の会話が自動で渡ると仮定しない。
 
 個体検索・名前入力・タグ自動化の開発前には [個体自動操作の照合仕様](docs/automation-check-policy.md) の最新版を必ず読む。
+
+## 開発指示書の共有保管と進行中リンク管理ルール（2026-12-02 追加）
+
+- 複数工程・複数セッション・複数リポジトリにまたがる開発指示書を作成または受領した場合は、チャット履歴だけに留めず、**必ず GitHub の共有可能な場所（原則 `docs/` 配下）へ配置し、`main:AGENTS.md` にリンクを記載する**（Antigravity / Codex 等の別セッションからも確実に参照できるようにするため）。
+- 対象の開発が完了したと判断した時は、**必ずユーザーに確認したうえで `AGENTS.md` から該当リンクを外す**（指示書ファイル自体は履歴として残す）。
+
+### 進行中の開発指示書（Web 側正本参照）
+
+- **ミミッキュ「ばけのかわ」統合改善（全6工程：Phase 1〜6）**
+  - 指示書正本（Web）：https://github.com/jagaimoUK/pokemoniv/blob/main/docs/mimikyu-disguise-integration-spec.md
+  - 進行状況・関連ブランチの正本：https://github.com/jagaimoUK/pokemoniv/blob/main/AGENTS.md
+  - 読み取りアプリ連携要件は同指示書 第9章 を参照し、Web 側の変更だけで既存契約を満たせる場合は不要な Android 改修を行わない。
