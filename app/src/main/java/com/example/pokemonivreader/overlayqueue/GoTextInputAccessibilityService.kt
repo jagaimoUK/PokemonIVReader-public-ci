@@ -391,17 +391,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     if (!foreground() || scene == null || scene.keyboard || scene.rename || scene.list || scene.tagList) {
                         result(false); return@observeScene
                     }
-                    val labels = scene.lines.filter {
-                        GoWorkflowPolicy.normalized(it.text) in setOf("appraise", "個体値を調べてもらう", "個体値", "評価") &&
-                            it.box.cx > scene.width * .45f && it.box.cy > scene.height * .25f
-                    }.distinctBy { it.box }
-                    // Leader introduction before the bars: tap only a recognized
-                    // appraisal sentence inside the bottom speech bubble.
-                    val introduction = scene.lines.firstOrNull {
-                        it.box.top > scene.height * .76f &&
-                            Regex("(?i)(?:take a look at|shall we|let'?s see|個体値を調べ|ポケモンを調べ|調べよう|調べてみる|見てみよう|強さを調べ)").containsMatchIn(it.text)
-                    }?.box
-                    val box = labels.singleOrNull()?.box ?: introduction ?: scene.appraisal ?: scene.menu
+                    val box = GoAppraisalNavigation.control(scene)?.box
                     if (box == null || OverlayCopyQueueController.isCovered(Rect(box.left, box.top, box.right, box.bottom))) {
                         result(false); return@observeScene
                     }
@@ -2398,8 +2388,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             override fun submitSearch() = submitVerifiedSearch()
             override fun openAppraisal(scene: GoWorkflowPolicy.Scene): Boolean {
                 val box = scene.appraisal ?: scene.menu ?: return false
-                return gameInForeground() && !keyboardVisible() &&
+                val sent = gameInForeground() && !keyboardVisible() &&
                     tap(GoWorkflowPolicy.Box(box.left, box.top, box.right, box.bottom))
+                traceEvent("APPRAISAL_ACTION", "control=" + (if (scene.appraisal != null) "appraisal_or_intro" else "menu") + " accepted=$sent")
+                return sent
             }
             override fun nameKeyboardVisible() = cleanupImeVisibility()
             override fun closeNameKeyboard() = nicknameKeyboard.step(nameKeyboardPort)
@@ -3916,6 +3908,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             sendWorkflow?.needsClose() == true
         val needsMenu = workflow?.needsMenu() == true || readerCancelled != null || sendWorkflow?.needsMenu() == true
         val individualStage = workflow?.stage
+        val individualIvsNeeded = workflow?.needsIndividualIvs() == true
+        val appraisalPanelExpected = workflow?.appraisalPanelExpected() == true
         val sendStage = sendWorkflow?.stage
         val needsFavoriteStar = cleanup && base.detail && !keyboard &&
             sendStage in setOf(GoSendWorkflow.Stage.DETAIL, GoSendWorkflow.Stage.UNFAVORITE, GoSendWorkflow.Stage.CLOSE)
@@ -4085,7 +4079,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     GoWorkflowPolicy.Box((b.left*r).roundToInt(),(b.top*r).roundToInt(),(b.right*r).roundToInt(),(b.bottom*r).roundToInt())
                 }
             } else null
-            val observedIvs = if (base.detail && !keyboard && !tagged.tagList && workflow?.needsIndividualIvs() == true) {
+            val observedIvs = if ((base.detail || appraisalPanelExpected) && !base.list && !base.rename &&
+                !base.searchSuggestions && !keyboard && !tagged.tagList && individualIvsNeeded) {
                 val panel = buttonTemplates.loadAppraisalPanel() ?: doubleArrayOf(0.04, 0.48, 0.72, 0.90)
                 val l = (bitmap.width * panel[0]).roundToInt().coerceIn(0, bitmap.width - 1)
                 val t = (bitmap.height * panel[1]).roundToInt().coerceIn(0, bitmap.height - 1)
@@ -4156,7 +4151,14 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                             ?: (base.ok ?: nameOkImage)?.let(::map),
                         width=resources.displayMetrics.widthPixels,height=resources.displayMetrics.heightPixels,
                         observedIvs=observedIvs,
+                        appraisalDismiss=if (observedIvs != null && appraisalPanelExpected)
+                            GoAppraisalNavigation.dismissBox(bitmap.width, bitmap.height)?.let(::map) else null,
                         diagnostic="画像:${bitmap.width}x${bitmap.height} / OCR:${lines.size} / 再読:$passes")
+                    if (individualIvsNeeded) {
+                        traceEvent("APPRAISAL_OBSERVED",
+                            "control=${GoAppraisalNavigation.control(mapped)?.kind ?: "none"} panelExpected=$appraisalPanelExpected" +
+                                " ivRead=${observedIvs != null} dismiss=${mapped.appraisalDismiss != null || mapped.close != null}")
+                    }
                     holdObservation=GoHoldWorkflow.Observation(mapped,holdRow?.let(::map),holdSelected)
                     val nativeAllSelected = cleanup && selectionVisible && !sendEvidence.allSelected &&
                         goToolbarControl(.60f, .02f, .15f, GoCleanupScreen::allSelectedLabel) != null

@@ -24,7 +24,8 @@ internal object GoWorkflowPolicy {
         val prev: Box? = null, val prevSelected: Boolean? = null, val tagDone: Box? = null,
         val tagPickerCount: Int? = null, val observedIvs: String? = null,
         val nicknameHint: GoNicknameTrigger.Hint? = null,
-        val tagCancel: Box? = null
+        val tagCancel: Box? = null,
+        val appraisalDismiss: Box? = null
     )
     data class Card(val cp: Int?, val box: Box, val label: String = "", val anchor: Box = box)
     data class Choice(val index: Int, val x: Float = .5f, val y: Float = .5f)
@@ -522,6 +523,7 @@ internal class GoIndividualWorkflow(
     private var ivMatched = false
     private var appraisalMenuRequested = false
     private var appraisalRequested = false
+    private val individualAppraisal = GoAppraisalNavigation.Progress()
     private var mismatchReturning = false
     private var lastBlocker = "画面の確認待ち"
     private var lastScene: GoWorkflowPolicy.Scene? = null
@@ -544,6 +546,7 @@ internal class GoIndividualWorkflow(
     fun needsIndividualIvs(): Boolean = checks == null || (stage == Stage.DETAIL && multiCandidate) ||
         (stage == Stage.PREPARE && target == GoTextInputAccessibilityService.Target.NICKNAME &&
             checks == GoIndividualChecks.STRICT)
+    fun appraisalPanelExpected(): Boolean = checks != null && needsIndividualIvs() && individualAppraisal.panelExpected
     fun needsTextPrecision(s: GoWorkflowPolicy.Scene): Boolean = when(stage) {
         Stage.PREPARE -> if (checks == null) !s.rename || needsInterruptedNamePrecision(s) else needsInterruptedNamePrecision(s)
         Stage.DETAIL -> checks == null
@@ -751,10 +754,13 @@ internal class GoIndividualWorkflow(
                         closeSavedDetail(s)
                     } else blocked("Pokémon GOで名前を保存した対象個体の詳細を開いてください")
                 } else if (checks != GoIndividualChecks.STRICT) enterName()
-                else if (!plainDetail(s)) blocked("Pokémon GOで対象個体の詳細を開いてください")
+                else if (!plainDetail(s) && !individualAppraisal.started) blocked("Pokémon GOで対象個体の詳細を開いてください")
                 else if (item.ivs.isNullOrBlank()) finish(false, "厳しめ設定で必要な対象個体値がありません")
-                else if (observeIndividualIvs(s) == true) enterName(s.nicknameHint)
-                else if (appraisalResult == false) finish(false, "開いている個体の個体値が対象と異なります")
+                else when (observeIndividualIvs(s)) {
+                    true -> enterName(s.nicknameHint)
+                    false -> finish(false, "開いている個体の個体値が対象と異なります")
+                    null -> Unit
+                }
             }
 
             Stage.RESULTS -> {
@@ -1086,6 +1092,7 @@ internal class GoIndividualWorkflow(
         appraisalResult = null
         appraisalRequested = false
         appraisalMenuRequested = false
+        individualAppraisal.reset()
         tapCard(scene.cards[index], scene)
     }
 
@@ -1129,17 +1136,26 @@ internal class GoIndividualWorkflow(
         val observed = scene.observedIvs
         if (observed != null) {
             appraisalResult = GoWorkflowPolicy.sameIvs(observed, item.ivs)
-            requestExit(Exit.APPRAISAL, scene.close, "評価画面の×")
+            requestExit(Exit.APPRAISAL, scene.appraisalDismiss ?: scene.close, "評価画面を閉じる操作")
             return null
         }
         val known = appraisalResult
-        if (known != null && plainDetail(scene)) {
-            pendingExit = null
-            return known
+        if (known != null) {
+            if (plainDetail(scene) && GoAppraisalNavigation.control(scene)?.kind != GoAppraisalNavigation.Kind.INTRODUCTION) {
+                pendingExit = null
+                individualAppraisal.reset()
+                return known
+            }
+            blocked("評価画面から個体詳細へ戻るのを確認中")
+            return null
         }
-        if (scene.appraisal != null && !appraisalRequested) appraisalRequested = port.openAppraisal(scene)
-        else if (scene.menu != null && !appraisalMenuRequested && !appraisalRequested)
-            appraisalMenuRequested = port.openAppraisal(scene)
+        val control = individualAppraisal.next(scene)
+        if (control != null) {
+            val navigationScene = if (control.kind == GoAppraisalNavigation.Kind.MENU)
+                scene.copy(appraisal = null, menu = control.box)
+            else scene.copy(appraisal = control.box, menu = null)
+            if (port.openAppraisal(navigationScene)) individualAppraisal.sent(control)
+        }
         blocked("Pokémon GOの個体値評価を確認中")
         return null
     }
@@ -1433,4 +1449,66 @@ internal class GoIndividualWorkflow(
     }
 }
 
+/** Shared recognition of appraisal controls; requests are not proof of transitions. */
+internal object GoAppraisalNavigation {
+    enum class Kind { MENU, APPRAISE, INTRODUCTION }
+    data class Control(val kind: Kind, val box: GoWorkflowPolicy.Box)
 
+    fun control(scene: GoWorkflowPolicy.Scene): Control? {
+        if (scene.keyboard || scene.rename || scene.list || scene.tagList) return null
+        val labels = scene.lines.filter {
+            GoWorkflowPolicy.normalized(it.text) in setOf("appraise", "個体値を調べてもらう", "個体値", "評価") &&
+                it.box.cx > scene.width * .45f && it.box.cy > scene.height * .25f
+        }.distinctBy { it.box }
+        val introduction = scene.lines.firstOrNull {
+            it.box.top > scene.height * .76f &&
+                Regex("(?i)(?:take a look at|shall we|let'?s see|個体値を調べ|ポケモンを調べ|調べよう|調べてみる|見てみよう|強さを調べ)").containsMatchIn(it.text)
+        }?.box
+        return labels.singleOrNull()?.box?.let { Control(Kind.APPRAISE, it) }
+            ?: introduction?.let { Control(Kind.INTRODUCTION, it) }
+            ?: scene.appraisal?.let { Control(Kind.APPRAISE, it) }
+            ?: scene.menu?.let { Control(Kind.MENU, it) }
+    }
+
+    class Progress {
+        private var menuSent = false
+        private var appraisalSent = false
+        private var introductionSent = false
+        val started get() = menuSent || appraisalSent || introductionSent
+        val panelExpected get() = appraisalSent || introductionSent
+
+        fun next(scene: GoWorkflowPolicy.Scene): Control? {
+            if (!started && !scene.detail) return null
+            val found = control(scene) ?: return null
+            return found.takeIf {
+                when (it.kind) {
+                    Kind.MENU -> !started
+                    Kind.APPRAISE -> !appraisalSent && !introductionSent
+                    Kind.INTRODUCTION -> !introductionSent
+                }
+            }
+        }
+
+        fun sent(control: Control) {
+            when (control.kind) {
+                Kind.MENU -> menuSent = true
+                Kind.APPRAISE -> appraisalSent = true
+                Kind.INTRODUCTION -> introductionSent = true
+            }
+        }
+
+        fun reset() {
+            menuSent = false
+            appraisalSent = false
+            introductionSent = false
+        }
+    }
+
+    // Existing ReaderControl closes the confirmed appraisal by tapping the lower speech bubble.
+    fun dismissBox(width: Int, height: Int): GoWorkflowPolicy.Box? {
+        if (width < 2 || height < 2) return null
+        val x = width / 2
+        val y = (height * .925f).toInt().coerceIn(1, height - 1)
+        return GoWorkflowPolicy.Box(x - 1, y - 1, x + 1, y + 1)
+    }
+}
