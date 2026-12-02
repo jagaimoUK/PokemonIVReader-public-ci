@@ -1126,19 +1126,25 @@ class GoIndividualWorkflowTest {
   tick()
   assertTrue(p.checkpointed)
   assertEquals(listOf(ok, detailMenu), p.taps)
+  assertEquals(GoIndividualWorkflow.Stage.TAG_MENU, first.stage)
   first.cancel()
+  assertEquals(GoIndividualWorkflow.Stage.STOPPED, first.stage)
+  assertEquals(GoIndividualWorkflow.Stage.TAG_MENU, first.lastActiveStage)
 
   val resumed = Port(detail(cp = 999).copy(lines = emptyList(), menu = detailMenu)).apply {
    preset = GoIndividualChecks.RELAXED; tagging = true; manualTags = true; resumeTags = true
   }
   val result = mutableListOf<Boolean>()
-  run(resumed, name, result); tick()
+  val second = run(resumed, name, result); tick()
   assertTrue(resumed.entered.isEmpty())
   resumed.scene = GoWorkflowPolicy.Scene(tag = menuTag); tick()
   resumed.scene = picker(false); tick()
   resumed.scene = picker(true); tick()
+  assertEquals(GoIndividualWorkflow.Stage.TAG_RETURN, second.stage)
   resumed.scene = detail(cp = 999).copy(lines = emptyList()); tick()
   assertEquals(listOf(true), result)
+  assertEquals(GoIndividualWorkflow.Stage.DONE, second.stage)
+  assertEquals(GoIndividualWorkflow.Stage.TAG_RETURN, second.lastActiveStage)
   assertEquals(listOf(detailMenu, menuTag, prevRow, tagDone), resumed.taps)
   assertEquals(1, resumed.keepTagReservations)
  }

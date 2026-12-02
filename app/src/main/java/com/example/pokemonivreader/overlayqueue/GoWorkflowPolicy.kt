@@ -474,6 +474,8 @@ internal class GoIndividualWorkflow(
             }
             field = value
         }
+    private var completedFrom: Stage? = null
+    val lastActiveStage: Stage get() = completedFrom ?: stage
     val tagName: String = SelectionTagPolicy.tagForTarget(item.targetName)
     private val cp = GoWorkflowPolicy.expectedCp(item.search)
     private val species = GoWorkflowPolicy.expectedSpecies(item.search)
@@ -606,6 +608,7 @@ internal class GoIndividualWorkflow(
             port.metric("failure_${stage.name}", android.os.SystemClock.elapsedRealtime() - stageStarted, false)
             port.stopped(stage, message, lastScene)
         }
+        completedFrom = stage
         closed = true; stage = if (ok) Stage.DONE else Stage.STOPPED
         if (!ok && !resultVerified && target == GoTextInputAccessibilityService.Target.SEARCH) lastTapResults?.let(port::failedResult)
         pump.close(); port.dismissChoice(); port.hint(message); done(ok, message)

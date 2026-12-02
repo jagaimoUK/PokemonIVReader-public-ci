@@ -2072,8 +2072,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         }
         cancelRequest("新しい個体操作に切り替えました")
         val pilot = beginIndividualWindowPilot(windowPilot)
-        fun result(ok: Boolean, message: String) {
-            val report = finishIndividualWindowPilot(pilot, ok, message)
+        fun result(ok: Boolean, message: String, phase: String = tracePhase()) {
+            val report = finishIndividualWindowPilot(pilot, ok, message, phase)
             releaseVisualOverlay()
             onResult(ok, report)
         }
@@ -2169,7 +2169,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         skipUnreadableCp: Boolean, checks: GoIndividualChecks?,
         manualTagging: Boolean, resumeSavedName: Boolean, checkpointNameSaved: () -> Boolean,
         startedAt: Long, trace: GoAutomationTrace,
-        reserveKeepTag: () -> Boolean, result: (Boolean, String) -> Unit,
+        reserveKeepTag: () -> Boolean, result: (Boolean, String, String) -> Unit,
     ) {
         val editorText = item.nickname.takeIf { checks == null }
         fun hasVerifiedNameEditor(): Boolean {
@@ -2455,6 +2455,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
         }
         run = GoIndividualWorkflow(main, item, target, port) { ok, message ->
+            val completedPhase = run.lastActiveStage.name
             metrics.record("workflow_${target.name}", SystemClock.elapsedRealtime()-startedAt, ok)
             if(!ok)metrics.record(GoAutomationMetrics.failureEvent(message),0,false)
             if (checks != null && pilot == null) {
@@ -2466,7 +2467,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             workflow = null
             releaseVisualOverlay()
             OverlayCopyQueueController.showWorkflowHint(message, null)
-            result(ok, message)
+            result(ok, message, completedPhase)
             if (offerNameOkRecovery && gameInForeground()) {
                 val logExcerpt = trace.report().lines().takeLast(5).joinToString("\n")
                 OverlayCopyQueueController.showNameOkRecovery(message, logExcerpt, nameKeyboardBlocked)
@@ -3251,13 +3252,15 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         return pilot
     }
 
-    private fun finishIndividualWindowPilot(pilot: IndividualWindowPilot?, ok: Boolean, message: String): String {
+    private fun finishIndividualWindowPilot(
+        pilot: IndividualWindowPilot?, ok: Boolean, message: String, phase: String = tracePhase(),
+    ): String {
         if (pilot == null || pilot !== individualWindowPilot) return message
         pilot.foregroundWatchdog?.close()
         individualWindowPilot = null
         val reason = if (ok) "verified" else pilot.captureIssue ?: GoAutomationMetrics.failureDetail(message)
         val trace = pilot.trace ?: GoAutomationTrace("INDIVIDUAL_WINDOW_PILOT", SystemClock.elapsedRealtime())
-        trace.add(SystemClock.elapsedRealtime(), tracePhase(), "WINDOW_PILOT_END", "ok=$ok reason=$reason")
+        trace.add(SystemClock.elapsedRealtime(), phase, "WINDOW_PILOT_END", "ok=$ok reason=$reason")
         metrics.recordIndividualRun(trace, ok, pilot = true)
         if (ok || message.startsWith(USER_STOP)) return message
         return "$message。従来方式に戻すには「その他 → 自動入力 → 個体撮影：従来方式に戻す」を選んでください"
