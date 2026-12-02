@@ -1217,6 +1217,31 @@ class GoIndividualWorkflowTest {
   assertTrue(p.scene!!.lines.isEmpty())
   wf.cancel()
  }
+
+ @Test fun existingPrevPickerFallsBackToCloseOrDoneWhenCancelTextIsMissing() {
+  for (withClose in listOf(true, false)) {
+   val p = Port(detail().copy(menu = detailMenu)).apply {
+    preset = GoIndividualChecks.RELAXED
+    tagging = true
+    manualTags = true
+   }
+   val result = mutableListOf<Boolean>()
+   run(p, name, result); tick()
+   p.scene = GoWorkflowPolicy.Scene(rename = true, ok = ok); tick()
+   p.scene = detail().copy(menu = detailMenu); tick()
+   p.scene = GoWorkflowPolicy.Scene(tag = menuTag); tick()
+   p.scene = picker(true).copy(
+    tagCancel = null,
+    close = if (withClose) close else null,
+    tagDone = tagDone,
+   )
+   tick(2)
+   val expectedExit = if (withClose) close else tagDone
+   assertTrue(p.taps.contains(expectedExit))
+   p.scene = detail().copy(lines = emptyList()); tick()
+   assertEquals(listOf(true), result)
+  }
+ }
 }
 
 

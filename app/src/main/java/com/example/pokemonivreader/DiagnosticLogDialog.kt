@@ -40,22 +40,57 @@ internal object DiagnosticLogDialog {
     }
 
     fun showAutomationTabs(context: Context, automation: String, goWindow: String,
-        export: () -> Unit): AlertDialog {
-        val titles = listOf("自動入力", "GO単体撮影")
-        val reports = listOf(automation, goWindow)
+        export: () -> Unit): AlertDialog = showAutomationTabs(
+        context, emptyList(), emptyList(), automation, goWindow, null, export,
+    )
+
+    fun showAutomationTabs(
+        context: Context,
+        automationItems: List<GoAutomationMetrics.StopLogItem>,
+        windowItems: List<GoAutomationMetrics.StopLogItem>,
+        automationFallback: String,
+        windowFallback: String,
+        starredReport: String?,
+        export: () -> Unit,
+    ): AlertDialog {
+        val autoStars = automationItems.count { it.starred }
+        val winStars = windowItems.count { it.starred }
+        val titles = listOf(
+            if (autoStars > 0) "自動入力（★$autoStars）" else "自動入力",
+            if (winStars > 0) "GO単体撮影（★$winStars）" else "GO単体撮影",
+        )
+        val itemTabs = listOf(automationItems, windowItems)
+        val fullReports = listOf(
+            if (automationItems.isNotEmpty()) automationItems.joinToString("\n\n") { it.detail } else automationFallback,
+            if (windowItems.isNotEmpty()) windowItems.joinToString("\n\n") { it.detail } else windowFallback,
+        )
+        val density = context.resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
         val tabs = LinearLayout(context)
-        val text = TextView(context).apply {
-            textSize = 13f
-            setTextIsSelectable(true)
-            val padding = (12 * resources.displayMetrics.density).toInt()
-            setPadding(padding, padding, padding, padding)
-        }
-        val scroll = ScrollView(context).apply { addView(text) }
+        val contentContainer = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(context).apply { addView(contentContainer) }
         var selected = 0
         val buttons = titles.map { title -> Button(context).apply { this.text = title; isAllCaps = false } }
+        fun renderFallbackText(report: String): TextView = TextView(context).apply {
+            text = report
+            textSize = 13f
+            setTextIsSelectable(true)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
         fun select(index: Int) {
             selected = index
-            text.text = reports[index]
+            contentContainer.removeAllViews()
+            val items = itemTabs[index]
+            if (items.isNotEmpty()) {
+                val hint = if (starredReport != null) {
+                    "★ が付いた行すべてが最新エラーの解決に必要です。上の「★ 解決に必要なログをすべてコピー」で一括コピーするか、各行をタップして1件コピーできます（最新が上）"
+                } else {
+                    "行をタップすると詳細を展開し、その1件分をコピーします（最新が上）"
+                }
+                contentContainer.addView(buildEntryList(context, items, hint))
+            } else {
+                contentContainer.addView(renderFallbackText(fullReports[index]))
+            }
             buttons.forEachIndexed { i, button ->
                 button.isSelected = i == index
                 button.isEnabled = i != index
@@ -76,14 +111,19 @@ internal object DiagnosticLogDialog {
                 android.widget.Toast.makeText(context, "ログをコピーしました", android.widget.Toast.LENGTH_SHORT).show()
             }
         }
-        toolbar.addView(copyButton("表示中をコピー") { titles[selected] to reports[selected] },
+        toolbar.addView(copyButton("表示中をコピー") { titles[selected] to fullReports[selected] },
             LinearLayout.LayoutParams(0, -2, 1f))
         toolbar.addView(copyButton("両方をコピー") {
-            "自動入力とGO単体撮影" to titles.indices.joinToString("\n\n") { "${titles[it]}\n${reports[it]}" }
+            "自動入力とGO単体撮影" to titles.indices.joinToString("\n\n") { "${titles[it]}\n${fullReports[it]}" }
         }, LinearLayout.LayoutParams(0, -2, 1f))
         val body = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             addView(tabs)
+            if (!starredReport.isNullOrEmpty()) {
+                addView(copyButton("★ 解決に必要なログをすべてコピー") {
+                    "★ 最新エラー解決ログ" to starredReport
+                }, LinearLayout.LayoutParams(-1, -2))
+            }
             addView(toolbar)
             addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         }
@@ -96,13 +136,46 @@ internal object DiagnosticLogDialog {
             }
     }
 
-    fun showEntries(
+    fun buildStopGuidanceDialog(
         context: Context,
-        title: String,
-        items: List<GoAutomationMetrics.StopLogItem>,
-        fullReport: String,
-        export: (() -> Unit)? = null,
+        reasonMessage: String,
+        starredBundleReport: String?,
+        onOpenLogs: () -> Unit,
     ): AlertDialog {
+        val guidance = buildString {
+            appendLine(reasonMessage)
+            appendLine()
+            append("【共有するログの案内】\n")
+            if (!starredBundleReport.isNullOrEmpty()) {
+                append("下の「★ 解決に必要なログをすべてコピー」を押すと、自動入力・GO単体撮影の該当ログをまとめてコピーできます。\n")
+                append("あとから「その他 → 診断・履歴 → 自動入力の停止ログ」を開く場合も、★ が付いた行をすべてコピーしてください。")
+            } else {
+                append("「その他 → 診断・履歴 → 自動入力の停止ログ」を開いて最新の記録を確認・コピーしてください。")
+            }
+        }
+        val builder = AlertDialog.Builder(context)
+            .setTitle("自動入力が停止しました")
+            .setMessage(guidance)
+            .setNegativeButton("閉じる", null)
+            .setNeutralButton("停止ログ一覧を開く") { _, _ -> onOpenLogs() }
+        if (!starredBundleReport.isNullOrEmpty()) {
+            builder.setPositiveButton("★ 解決に必要なログをすべてコピー") { _, _ ->
+                ClipboardCopy.write(context, "★ 最新エラー解決ログ", starredBundleReport)
+                android.widget.Toast.makeText(
+                    context,
+                    "★ 解決に必要なログをすべてコピーしました",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+        return builder.create()
+    }
+
+    private fun buildEntryList(
+        context: Context,
+        items: List<GoAutomationMetrics.StopLogItem>,
+        hintText: String = "行をタップすると詳細を展開し、その1件分をコピーします（最新が上）",
+    ): LinearLayout {
         val density = context.resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
         val list = LinearLayout(context).apply {
@@ -110,26 +183,27 @@ internal object DiagnosticLogDialog {
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
         list.addView(TextView(context).apply {
-            text = "行をタップすると詳細を展開し、その1件分をコピーします（最新が上）"
+            text = hintText
             textSize = 12f
             setTextColor(Color.rgb(95, 110, 102))
             setPadding(dp(4), 0, dp(4), dp(8))
         })
         for (item in items) {
+            val prefix = if (item.starred) "★ " else ""
             val card = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(10), dp(8), dp(10), dp(8))
                 background = GradientDrawable().apply {
-                    setColor(Color.rgb(245, 248, 246))
-                    setStroke(dp(1), Color.rgb(210, 222, 215))
+                    setColor(if (item.starred) Color.rgb(253, 244, 244) else Color.rgb(245, 248, 246))
+                    setStroke(dp(1), if (item.starred) Color.rgb(198, 72, 72) else Color.rgb(210, 222, 215))
                     cornerRadius = dp(8).toFloat()
                 }
             }
             val headerView = TextView(context).apply {
-                text = "▶ ${item.header}"
+                text = "▶ $prefix${item.header}"
                 textSize = 13f
                 setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.rgb(30, 48, 40))
+                setTextColor(if (item.starred) Color.rgb(156, 36, 36) else Color.rgb(30, 48, 40))
             }
             val summaryView = TextView(context).apply {
                 text = item.summary
@@ -152,17 +226,27 @@ internal object DiagnosticLogDialog {
             card.setOnClickListener {
                 val expand = detailView.visibility != View.VISIBLE
                 detailView.visibility = if (expand) View.VISIBLE else View.GONE
-                headerView.text = "${if (expand) "▼" else "▶"} ${item.header}"
-                ClipboardCopy.write(context, "${item.relativeTime}のログ", item.detail)
+                headerView.text = "${if (expand) "▼" else "▶"} $prefix${item.header}"
+                ClipboardCopy.write(context, "${prefix}${item.relativeTime}のログ", item.detail)
                 android.widget.Toast.makeText(
                     context,
-                    "${item.relativeTime}の詳細ログをコピーしました",
+                    "${prefix}${item.relativeTime}の詳細ログをコピーしました",
                     android.widget.Toast.LENGTH_SHORT,
                 ).show()
             }
             list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         }
-        val scroll = ScrollView(context).apply { addView(list) }
+        return list
+    }
+
+    fun showEntries(
+        context: Context,
+        title: String,
+        items: List<GoAutomationMetrics.StopLogItem>,
+        fullReport: String,
+        export: (() -> Unit)? = null,
+    ): AlertDialog {
+        val scroll = ScrollView(context).apply { addView(buildEntryList(context, items)) }
         val builder = AlertDialog.Builder(context).setTitle(title)
             .setView(scroll).setPositiveButton("閉じる", null)
             .setNegativeButton("全体をコピー", null)

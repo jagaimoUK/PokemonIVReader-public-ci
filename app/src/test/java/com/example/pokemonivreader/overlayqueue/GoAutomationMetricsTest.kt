@@ -157,4 +157,33 @@ class GoAutomationMetricsTest {
   }
   assertTrue(pilot.contains("WRITE_INPUT_CONNECTION"))
  }
+
+ @Test fun starredErrorBundleMarksBothTabsAndIgnoresSubsequentSuccess() {
+  val context = RuntimeEnvironment.getApplication()
+  val metrics = GoAutomationMetrics(context)
+  metrics.clear()
+  val errTrace = GoAutomationTrace("INDIVIDUAL_SEQUENCE", 100L)
+  errTrace.add(120L, "TAG_EXISTING_RETURN", "RUN_END", "ok=false reason=timeout")
+  errTrace.add(121L, "TAG_EXISTING_RETURN", "WINDOW_PILOT_END", "ok=false reason=timeout")
+  metrics.recordIndividualRun(errTrace, ok = false, pilot = true)
+
+  val okTrace = GoAutomationTrace("SEARCH_COMMAND", 200L)
+  okTrace.add(210L, "INPUT", "WINDOW_PILOT_END", "ok=true reason=verified")
+  metrics.recordIndividualRun(okTrace, ok = true, pilot = true)
+
+  val autoItems = metrics.automationTabItems()
+  val winItems = metrics.individualRunItems(pilot = true)
+  assertEquals(2, autoItems.size)
+  assertEquals(2, winItems.size)
+  assertFalse(autoItems[0].starred)
+  assertTrue(autoItems[1].starred)
+  assertFalse(winItems[0].starred)
+  assertTrue(winItems[1].starred)
+
+  val bundle = metrics.latestErrorBundleReport()!!
+  assertTrue(bundle.contains("【★ 自動入力】"))
+  assertTrue(bundle.contains("【★ GO単体撮影】"))
+  assertTrue(bundle.contains("id=${errTrace.operationId}"))
+  assertFalse(bundle.contains("id=${okTrace.operationId}"))
+ }
 }
