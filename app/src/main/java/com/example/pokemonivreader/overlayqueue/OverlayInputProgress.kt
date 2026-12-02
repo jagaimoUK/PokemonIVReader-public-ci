@@ -9,8 +9,8 @@ internal object OverlayInputProgress {
         if (checks == null) store.setWorkflowVerified(id, search, true)
         else store.recordPresetCompletion(id, search, checks)
         flow.markReview(id, search, true)
-        val complete = store.workflowVerified(id, true) &&
-            (item.nickname.isBlank() || store.workflowVerified(id, false))
+        val complete = store.workflowCompleted(id, true) &&
+            (item.nickname.isBlank() || store.workflowCompleted(id, false))
         if (complete) flow.advance(id, complete = true)
         return true
     }

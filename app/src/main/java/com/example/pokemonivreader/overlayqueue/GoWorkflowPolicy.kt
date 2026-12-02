@@ -534,12 +534,18 @@ internal class GoIndividualWorkflow(
         !closed && stage == Stage.NAME_CONFIRM && !nameKeyboardClosed && now() < deadline
 
     fun needsResultRecovery(): Boolean = needsResultGeometry() || stage == Stage.RETURN
+    fun allowsResultRecovery(s: GoWorkflowPolicy.Scene): Boolean = checks == null ||
+        (stage == Stage.RESULTS && (!s.list || s.cards.size < maxOf(s.count ?: 0, s.visualCount)))
     fun precisionCp(): Int? = cp.takeIf { checks == null || (checks == GoIndividualChecks.STRICT && stage == Stage.RESULTS) }
     fun needsIndividualIvs(): Boolean = checks == null || (stage == Stage.DETAIL && multiCandidate) ||
         (stage == Stage.PREPARE && target == GoTextInputAccessibilityService.Target.NICKNAME &&
             checks == GoIndividualChecks.STRICT)
     fun needsTextPrecision(s: GoWorkflowPolicy.Scene): Boolean = when(stage) {
-        Stage.PREPARE -> !s.rename || needsInterruptedNamePrecision(s)
+        Stage.PREPARE -> if (checks == null) !s.rename || needsInterruptedNamePrecision(s) else needsInterruptedNamePrecision(s)
+        Stage.DETAIL -> checks == null
+        Stage.RESULTS -> checks == null || !s.list ||
+            s.cards.size < maxOf(s.count ?: 0, s.visualCount) ||
+            checks == GoIndividualChecks.STRICT && s.cards.any { it.cp == null }
         Stage.NAME_CONFIRM, Stage.SAVE -> if (checks != null && plainDetail(s))
             checks == GoIndividualChecks.STRICT && !savedName(s)
         else !savedName(s) &&
@@ -677,7 +683,7 @@ internal class GoIndividualWorkflow(
     }
     private fun awaitForeground(): Boolean {
         if (port.foreground()) { activeClock.resume(); return false }
-        if (verifyMutation && (opened || resultVerified)) {
+        if ((verifyMutation || port.manualTagging()) && (opened || resultVerified || namePhase)) {
             finish(false, "個体確認後にGOから離れたため、一覧から再試行してください")
             return true
         }
@@ -959,6 +965,7 @@ internal class GoIndividualWorkflow(
                 if (checks != null && plainDetail(s) && stage == Stage.SAVE) {
                     val observedName = GoWorkflowPolicy.nameOnDetail(s)
                     if (savedName(s)) {
+                        resultVerified = true
                         port.nameSaved()
                         if (!port.checkpointNameSaved()) {
                             finish(false, "名前の保存後に再開位置を記録できませんでした")

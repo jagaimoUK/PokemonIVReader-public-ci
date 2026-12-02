@@ -275,6 +275,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     private data class SearchSubmission(
         val query: String, val generation: Int, val at: Long,
         val individual: Boolean = false,
+        val editorNode: AccessibilityNodeInfo? = null,
         var submittedAt: Long? = null, var hideRequested: Boolean = false,
         var visualHideAttempts: Int = 0, var visualHideAt: Long = 0L,
     )
@@ -1738,6 +1739,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             val root = window.root?.takeIf { it.packageName?.toString() == GO_PACKAGE && it.isVisibleToUser }
                 ?: return@mapNotNull null
             val nodes = walk(root)
+            if (query == null && nodes.any { node ->
+                node.isVisibleToUser && nodeLabels(node).any(GoInputLabels::isRenameDialog)
+            }) return@mapNotNull null
             fun box(node: AccessibilityNodeInfo) = Rect().also(node::getBoundsInScreen)
             val exactEditor = nodes.count { node ->
                 val r = box(node)
@@ -1999,8 +2003,11 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         val connection = verifiedSearchConnection(proof.query)
         val pilot = individualWindowPilot != null
         val editorQuery = proof.query.takeUnless { proof.individual }
+        val focusedSearch = cleanupSearchNode(editorQuery)?.takeIf { node ->
+            node.isFocused && (!proof.individual || proof.editorNode?.let { it == node } == true)
+        }
         if (connection == null && (!(pilot || proof.individual) || proof.generation != generation ||
-                cleanupImeVisibility() != true || cleanupSearchNode(editorQuery)?.isFocused != true)) return
+                cleanupImeVisibility() != true || focusedSearch == null)) return
         val submittedAt = proof.submittedAt
         if (submittedAt != null || now - proof.at >= 480L) {
             val readyToHide = submittedAt == null || now - submittedAt >= 480L
@@ -2035,7 +2042,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 if (individualWindowPilot != null) traceEvent("SEARCH_SUBMIT", "source=INPUT_CONNECTION accepted=$it")
             }
         } else if (pilot || proof.individual) {
-            val node = cleanupSearchNode(editorQuery)?.takeIf { it.isFocused }
+            val node = if (connection != null) cleanupSearchNode(editorQuery)?.takeIf { it.isFocused } else focusedSearch
             val enter = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER
             val accepted = node != null && enter in node.actionList &&
                 runCatching { node.performAction(enter.id) }.getOrDefault(false)
@@ -2332,6 +2339,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 }
             override fun searchConfirmationPending(scene: GoWorkflowPolicy.Scene): String? {
                 if (pilot == null && checks == null) return null
+                if (scene.detail && !scene.rename) return null // The workflow handles an unexpected detail.
+                if (scene.rename || scene.tagList || scene.selectAll != null || scene.bulkTag != null)
+                    return "Pokémon GOの検索画面に戻るのを待っています"
                 val snapshot = if (pilot != null) pilotWindows() else null
                 val ime = cleanupImeVisibility()
                 if (ime == null || (pilot != null && snapshot?.game == null))
@@ -2356,7 +2366,6 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         GoBottomSearchConfirm.State.ABSENT, GoBottomSearchConfirm.State.CONFIRMED -> Unit
                     }
                 }
-                if (scene.detail) return null // Existing unexpected-detail guard handles this case.
                 if (!scene.list || (checks == null && !searchStillActive(scene))) {
                     traceEvent("SEARCH_CONFIRM_BLOCKED", "reason=results_not_visible")
                     return "Pokémon GOの検索結果一覧を確認中"
@@ -2393,13 +2402,14 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             override fun nameEditClosed() { interruptedNameEdit = null }
             override fun nameSaved() {
                 interruptedNameEdit = null
-                traceEvent("NAME_SAVED", "detail_confirmed=true")
+                traceEvent("NAME_SAVED", "detail_confirmed=true verification=" + (checks?.name ?: "LEGACY"))
             }
             override fun nameSaveEvidence(cpMatches: Boolean?, nicknameMatches: Boolean) =
                 traceEvent("NAME_SAVE_EVIDENCE", "cpMatch=${cpMatches ?: "unknown"} nicknameMatch=$nicknameMatches")
             override fun tapNameOk(box: GoWorkflowPolicy.Box, allowNode: Boolean,
                                    completed: (Boolean) -> Unit): GoIndividualWorkflow.NameOkAction {
-                if (workflow !== run || !gameInForeground() || cleanupImeVisibility() != false)
+                if (workflow !== run || !gameInForeground() || cleanupImeVisibility() != false ||
+                    (checks != null && nameProof?.generation != generation))
                     return GoIndividualWorkflow.NameOkAction.REJECTED
                 val (editors, buttons) = nativeNameControls(editorText)
                     ?: return GoIndividualWorkflow.NameOkAction.REJECTED
@@ -2605,6 +2615,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         var writing = false
         var screenshotPending = false
         var checkedSearchEditor = false
+        var dispatchedSearchNode: AccessibilityNodeInfo? = null
         var visuallyVerifiedEditor: EditorInfo? = null
         var editorProbeAt = 0L
         var cleanupEditorWaitUntil: Long? = null
@@ -2662,7 +2673,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 }
                 pendingFinish = null
                 searchSubmission = if (ok && checkedSearchEditor)
-                    SearchSubmission(value, generation, SystemClock.elapsedRealtime(), individual = !verifyText) else null
+                    SearchSubmission(value, generation, SystemClock.elapsedRealtime(), individual = !verifyText,
+                        editorNode = dispatchedSearchNode) else null
                 inputPump?.close(); inputPump = null
                 verification?.close(); verification = null
                 replacement?.close(); replacement = null
@@ -2888,6 +2900,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     inputEvent("WRITE_ACCESSIBILITY_NODE", "dispatched=$performed")
                     if (performed && !verifyText) {
                         checkedSearchEditor = target == Target.SEARCH
+                        if (checkedSearchEditor) dispatchedSearchNode = editor
                         finish(true, "入力操作を送信しました",
                             if (target == Target.NICKNAME) NameEditorSource.Node(editor) else null)
                     } else if (performed) {
@@ -3804,7 +3817,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                                         GoPrecisionRegions.renameRegions(updated, visibleBottom)
                                     else if (selectAllHeader && selectAll(updated) == null)
                                         listOf(region(.60f,.03f,.99f,.13f))
-                                    else if(needsRecovery)GoResultCardDetector.recoveryRegions(updated,bars)else emptyList()
+                                    else if(needsRecovery && workflow?.allowsResultRecovery(updated) != false)GoResultCardDetector.recoveryRegions(updated,bars)else emptyList()
                                     recoverScene(frame,refined,bars,regions,0,requestId,deliver)
                                 })
                         }

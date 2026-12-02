@@ -68,7 +68,7 @@ internal object DiagnosticLogDialog {
         }
         val toolbar = LinearLayout(context)
         fun copyButton(label: String, report: () -> Pair<String, String>) = Button(context).apply {
-            text = label
+            this.text = label
             isAllCaps = false
             setOnClickListener {
                 val (title, content) = report()

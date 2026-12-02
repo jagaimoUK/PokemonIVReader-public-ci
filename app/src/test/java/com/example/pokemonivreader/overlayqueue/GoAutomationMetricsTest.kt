@@ -137,4 +137,24 @@ class GoAutomationMetricsTest {
   assertTrue(repeated.report().contains("omittedEvents=0"))
   assertEquals(2, repeated.report().lines().count { it.contains("x30, last=") })
  }
+ @Test fun successfulPilotHistorySharesIdAndAggregatesInterleavedObservations() {
+  val context = RuntimeEnvironment.getApplication()
+  val metrics = GoAutomationMetrics(context)
+  metrics.clear()
+  val trace = GoAutomationTrace("INDIVIDUAL", 100L)
+  trace.add(110L, "INPUT", "WRITE_INPUT_CONNECTION")
+  repeat(100) { i ->
+   trace.add(120L + i, "RESULTS", "CAPTURED", "source=GO_WINDOW")
+   trace.add(120L + i, "RESULTS", "OBSERVED", "list=true")
+  }
+  metrics.recordIndividualRun(trace, ok = true, pilot = true)
+  val automated = GoAutomationMetrics(context).individualRunReport(false)
+  val pilot = GoAutomationMetrics(context).individualRunReport(true)
+  for (report in listOf(automated, pilot)) {
+   assertTrue(report.contains("成功"))
+   assertTrue(report.contains("id=" + trace.operationId))
+   assertTrue(report.contains("x100"))
+  }
+  assertTrue(pilot.contains("WRITE_INPUT_CONNECTION"))
+ }
 }

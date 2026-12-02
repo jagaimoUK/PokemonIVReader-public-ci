@@ -27,7 +27,7 @@ internal class GoAutomationTrace(
             previous.repeats++
             return
         }
-        if (log.size >= if (retained) 24 else 32) {
+        if (log.size >= 24) {
             log.remove(log.keys.first())
             omitted++
         }

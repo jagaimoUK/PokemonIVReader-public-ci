@@ -521,7 +521,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             }
         }
         return olderPending.any(::overlaps) || items.any { item ->
-            (store.keepTagReserved(item.id) || store.keepTagVerified(item.id) || store.workflowVerified(item.id, false)) &&
+            (store.keepTagReserved(item.id) || store.keepTagVerified(item.id) || store.workflowCompleted(item.id, false)) &&
                 overlaps(item)
         }
     }
@@ -881,8 +881,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 }
 
                 val item = checkNotNull(step.item)
-                if (store.workflowVerified(item.id, true) &&
-                    (item.nickname.isBlank() || store.workflowVerified(item.id, false))) {
+                if (store.workflowCompleted(item.id, true) &&
+                    (item.nickname.isBlank() || store.workflowCompleted(item.id, false))) {
                     nextStep++
                     continue
                 }
@@ -1596,7 +1596,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             inputPending = false
             if (ok) retryAction = null
             val recorded = if (!ok || search) true else runCatching {
-                val saved = OverlayInputProgress.record(store, flow, session, item.id, false, individualChecks)
+                val saved = OverlayInputProgress.record(store, flow, session, item.id, false, individualChecks) &&
+                    OverlayInputProgress.record(store, flow, session, item.id, true, individualChecks)
                 if (saved && individualChecks == GoIndividualChecks.STRICT) store.recordKeepTag(item.id)
                 saved && store.clearManualCheckpoint(item.id, session)
             }.getOrDefault(false)
@@ -1697,8 +1698,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                         store.recordKeepTag(item.id)
                     val updated = store.item(item.id, session)
                     if (updated != null) itemsById[item.id] = updated
-                    val complete = updated != null && store.workflowVerified(item.id, true) &&
-                        (updated.nickname.isBlank() || store.workflowVerified(item.id, false))
+                    val complete = updated != null && store.workflowCompleted(item.id, true) &&
+                        (updated.nickname.isBlank() || store.workflowCompleted(item.id, false))
                     if (complete && (continuous || visibleSteps.firstOrNull()?.item?.id == item.id))
                         cursor.moveTo(itemPositions.getValue(item.id) + 1, steps.size)
                     saveFlow()
@@ -1725,8 +1726,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             val index=cursor.position
             val step=steps[index]
             val item=step.item?.let{itemsById[it.id]}
-            if(item!=null && store.workflowVerified(item.id,true) &&
-                (item.nickname.isBlank() || store.workflowVerified(item.id,false))) {
+            if(item!=null && store.workflowCompleted(item.id,true) &&
+                (item.nickname.isBlank() || store.workflowCompleted(item.id,false))) {
                 cursor.next(steps.size);continue
             }
             if (step.prevSources.isNotEmpty()) {
@@ -1757,7 +1758,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             val generation=continuousGeneration
             panel?.post {
                 if(continuous && sequenceRunning && generation==continuousGeneration && !inputPending && session==store.currentSessionId) {
-                    if (item != null) requestGoInput(item, !store.workflowVerified(item.id, true), directlyStarted = false)
+                    if (item != null) requestGoInput(item, !store.workflowCompleted(item.id, true), directlyStarted = false)
                     else requestCommand(step,index)
                 }
             }
@@ -1929,7 +1930,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             h.inputNick.visibility = if (item.nickname.isBlank()) View.GONE else View.VISIBLE
             h.title.contentDescription = "${item.speciesLabel} ${h.title.text}"
             for ((b, isSearch) in listOf(h.inputSearch to true, h.inputNick to false)) {
-                val done = store.workflowVerified(item.id, isSearch)
+                val done = store.workflowCompleted(item.id, isSearch)
                 b.text = (if (done) "✓ " else "") + if (isSearch) "検索 自動入力" else "名前 自動入力"
                 b.isEnabled = !controlsLocked
                 b.background = background(if (done) Color.rgb(91, 115, 99) else Color.rgb(79, 96, 88))

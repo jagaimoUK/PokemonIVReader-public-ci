@@ -32,4 +32,26 @@ class DiagnosticLogDialogTest {
         assertTrue(dialog.isShowing)
         dialog.dismiss();activity.finish()
     }
+    @Test fun tabsCopyTheSelectedLogOrBothWithoutManualSelection() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val dialog = DiagnosticLogDialog.showAutomationTabs(activity, "automatic sample", "window sample") {}
+        fun find(view: android.view.View, label: String): TextView? = when {
+            view is TextView && view.text.toString() == label -> view
+            view is android.view.ViewGroup ->
+                (0 until view.childCount).firstNotNullOfOrNull { find(view.getChildAt(it), label) }
+            else -> null
+        }
+        fun click(label: String) = checkNotNull(find(dialog.window!!.decorView, label)).performClick()
+        fun copied() = clipboard.primaryClip!!.getItemAt(0).text.toString()
+        click("表示中をコピー")
+        assertEquals("automatic sample", copied())
+        click("GO単体撮影")
+        click("表示中をコピー")
+        assertEquals("window sample", copied())
+        click("両方をコピー")
+        assertTrue(copied().contains("automatic sample"))
+        assertTrue(copied().contains("window sample"))
+        dialog.dismiss(); activity.finish()
+    }
 }

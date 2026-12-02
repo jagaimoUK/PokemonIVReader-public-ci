@@ -39,6 +39,14 @@ class GoIndividualWorkflowTest {
   var tagging=false
   override fun taggingEnabled()=tagging
   var strictMutation = false
+  var preset: GoIndividualChecks? = null
+  var manualTags = false
+  var resumeTags = false
+  var checkpointed = false
+  override fun individualChecks() = preset
+  override fun manualTagging() = manualTags
+  override fun resumeSavedName() = resumeTags
+  override fun checkpointNameSaved(): Boolean { checkpointed = true; return true }
   var activeQuery = ""
   override fun requireMutationProof() = strictMutation
   override fun searchStillActive(scene: GoWorkflowPolicy.Scene) =
@@ -1039,6 +1047,169 @@ class GoIndividualWorkflowTest {
   assertTrue(p.taps.isEmpty())
   assertTrue(r.isEmpty())
   w.cancel()
+ }
+ @Test fun relaxedAcceptsUnknownSingletonAndNeverUsesDetailCp() {
+  val p = strictPort(list().copy(cards = listOf(GoWorkflowPolicy.Card(null, card)))).apply {
+   preset = GoIndividualChecks.RELAXED
+  }
+  val wf = run(p, search)
+  tick(3)
+  assertEquals(listOf(card), p.taps)
+  p.scene = detail(cp = 999, nick = "Old")
+  tick()
+  assertEquals(listOf(search to item.search, name to item.nickname), p.entered)
+  wf.cancel()
+ }
+
+ @Test fun presetDifferenceForKnownMismatchAndMissingCp() {
+  for (policy in GoIndividualChecks.entries) {
+   val p = Port(list().copy(cards = listOf(GoWorkflowPolicy.Card(999, card)))).apply { preset = policy }
+   val result = mutableListOf<Boolean>()
+   run(p, search, result)
+   tick(3)
+   if (policy == GoIndividualChecks.NONE) assertEquals(listOf(card), p.taps)
+   else { assertTrue(p.taps.isEmpty()); assertEquals(listOf(false), result) }
+  }
+  val p = Port(list().copy(cards = listOf(GoWorkflowPolicy.Card(null, card)))).apply {
+   preset = GoIndividualChecks.STRICT
+  }
+  val wf = run(p, search)
+  tick(4)
+  assertTrue(p.taps.isEmpty())
+  assertTrue(p.hints.any { it.contains("一覧CP") })
+  wf.cancel()
+ }
+
+ @Test fun relaxedUsesCpToPickUniqueCandidateAndNoneNeverGuesses() {
+  val wrong = card.copy(left = 520, right = 710)
+  val scene = list(2).copy(cards = listOf(GoWorkflowPolicy.Card(999, wrong), GoWorkflowPolicy.Card(131, card)))
+  val relaxed = Port(scene).apply { preset = GoIndividualChecks.RELAXED }
+  val wf = run(relaxed, search)
+  tick(3)
+  assertEquals(listOf(card), relaxed.taps)
+  relaxed.scene = detail()
+  tick()
+  assertEquals(GoIndividualWorkflow.Stage.DONE, wf.stage)
+  val none = Port(scene).apply { preset = GoIndividualChecks.NONE }
+  val result = mutableListOf<Boolean>()
+  run(none, search, result)
+  tick(3)
+  assertEquals(listOf(false), result)
+  assertTrue(none.taps.isEmpty())
+ }
+
+ @Test fun strictRequiresIvsEvenForOneResultAndDoesNotCheckDetailCp() {
+  val p = Port(list()).apply { preset = GoIndividualChecks.STRICT }
+  val ivItem = item.copy(ivs = "12/12/2")
+  val result = mutableListOf<Boolean>()
+  val wf = GoIndividualWorkflow(Handler(Looper.getMainLooper()), ivItem, search, p) { ok, _ -> result += ok }
+  wf.start(); tick(3)
+  p.scene = detail(cp = 999).copy(menu = detailMenu)
+  tick()
+  assertTrue(result.isEmpty())
+  assertTrue(p.taps.contains(detailMenu))
+  p.scene = detail(cp = 999).copy(observedIvs = "12/12/2")
+  tick()
+  p.scene = detail(cp = 999)
+  tick()
+  assertEquals(listOf(true), result)
+ }
+
+ @Test fun manualResumesOnlyTagAndReturnsToSameDetailWithoutRecheckingItsNameOrTag() {
+  val p = Port(dialog(nick = "Different OCR")).apply {
+   preset = GoIndividualChecks.RELAXED; tagging = true; manualTags = true
+  }
+  val first = run(p, name)
+  tick(2)
+  assertEquals(listOf(ok), p.taps)
+  p.scene = detail(cp = 999).copy(lines = emptyList(), menu = detailMenu)
+  tick()
+  assertTrue(p.checkpointed)
+  assertEquals(listOf(ok, detailMenu), p.taps)
+  first.cancel()
+
+  val resumed = Port(detail(cp = 999).copy(lines = emptyList(), menu = detailMenu)).apply {
+   preset = GoIndividualChecks.RELAXED; tagging = true; manualTags = true; resumeTags = true
+  }
+  val result = mutableListOf<Boolean>()
+  run(resumed, name, result); tick()
+  assertTrue(resumed.entered.isEmpty())
+  resumed.scene = GoWorkflowPolicy.Scene(tag = menuTag); tick()
+  resumed.scene = picker(false); tick()
+  resumed.scene = picker(true); tick()
+  resumed.scene = detail(cp = 999).copy(lines = emptyList()); tick()
+  assertEquals(listOf(true), result)
+  assertEquals(listOf(detailMenu, menuTag, prevRow, tagDone), resumed.taps)
+  assertEquals(1, resumed.keepTagReservations)
+ }
+
+ @Test fun relaxedStopsOnAvailableDifferentSavedNameWithoutRetry() {
+  val p = Port(dialog(nick = "Different OCR")).apply { preset = GoIndividualChecks.RELAXED }
+  val result = mutableListOf<Boolean>()
+  run(p, name, result); tick(2)
+  p.scene = detail(nick = "Other")
+  tick(2)
+  assertEquals(listOf(false), result)
+  assertEquals(listOf(ok), p.taps)
+ }
+
+ @Test fun strictTagWaitsForPersistedChipAndRejectsMultiSelectInEveryPreset() {
+  for (policy in GoIndividualChecks.entries) {
+   val p = Port(detail().copy(menu = detailMenu)).apply {
+    preset = policy; tagging = true; manualTags = true; resumeTags = true
+   }
+   val result = mutableListOf<Boolean>()
+   run(p, name, result); tick()
+   p.scene = GoWorkflowPolicy.Scene(tag = menuTag); tick()
+   p.scene = picker(false, count = 2); tick()
+   assertEquals(listOf(false), result)
+   assertFalse(p.taps.contains(prevRow))
+  }
+  val p = Port(detail().copy(menu = detailMenu)).apply {
+   preset = GoIndividualChecks.STRICT; tagging = true; manualTags = true; resumeTags = true
+  }
+  val result = mutableListOf<Boolean>()
+  run(p, name, result); tick()
+  p.scene = GoWorkflowPolicy.Scene(tag = menuTag); tick()
+  p.scene = picker(false); tick()
+  p.scene = picker(true); tick()
+  p.scene = detail(); tick(2)
+  assertTrue(result.isEmpty())
+  p.scene = detail().copy(lines = detail().lines + prevChip); tick()
+  assertEquals(listOf(true), result)
+ }
+ @Test fun twoEqualIvCandidatesAreNotMutated() {
+  val scene = list(2)
+  val p = strictPort(scene).apply { preset = GoIndividualChecks.RELAXED }
+  val result = mutableListOf<Boolean>()
+  val ivItem = item.copy(ivs = "12/12/2")
+  val wf = GoIndividualWorkflow(Handler(Looper.getMainLooper()), ivItem, search, p) { ok, _ -> result += ok }
+  wf.start(); tick(3)
+  assertEquals(listOf(card), p.taps)
+  p.scene = detail().copy(observedIvs = "12/12/2"); tick()
+  p.scene = detail(); tick()
+  p.scene = scene; tick(2)
+  assertTrue(p.taps.contains(scene.cards[1].box))
+  p.scene = detail().copy(observedIvs = "12/12/2"); tick()
+  p.scene = detail(); tick()
+  assertEquals(listOf(false), result)
+  assertEquals(listOf(search to item.search), p.entered)
+ }
+
+ @Test fun explicitSearchAndInputMustCompleteBeforeTakingTheGoWindowSingleton() {
+  val p = strictPort(list()).apply {
+   preset = GoIndividualChecks.RELAXED
+   pendingSearchConfirmation = "IME・下部OKの完了待ち"
+  }
+  val wf = run(p, search)
+  tick(4)
+  assertTrue(p.taps.isEmpty())
+  p.pendingSearchConfirmation = null
+  tick()
+  assertEquals(listOf(card), p.taps)
+  // No OCR search expression in either observation.
+  assertTrue(p.scene!!.lines.isEmpty())
+  wf.cancel()
  }
 }
 

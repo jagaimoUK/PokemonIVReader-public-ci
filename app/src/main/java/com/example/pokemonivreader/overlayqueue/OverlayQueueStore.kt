@@ -88,9 +88,12 @@ class OverlayQueueStore(context: Context) :
     internal fun clearManualCheckpoint(id: Long, session: Long): Boolean =
         prefs.edit().remove(manualCheckpointKey(session, id)).commit()
 
-    /** Includes successful operations under a preset; the evidence is not an exact match. */
     fun workflowVerified(id: Long, search: Boolean): Boolean =
-        prefs.getBoolean(verifiedKey(id, search), false) || prefs.contains(completionKey(id, search))
+        prefs.getBoolean(verifiedKey(id, search), false)
+
+    /** Successful operations under a preset do not imply exact matching. */
+    internal fun workflowCompleted(id: Long, search: Boolean): Boolean =
+        workflowVerified(id, search) || prefs.contains(completionKey(id, search))
 
     internal fun recordPresetCompletion(id: Long, search: Boolean, checks: GoIndividualChecks) {
         check(prefs.edit().putString(completionKey(id, search), checks.name).commit()) {
