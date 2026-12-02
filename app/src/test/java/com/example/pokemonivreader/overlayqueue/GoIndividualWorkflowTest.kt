@@ -1298,6 +1298,70 @@ class GoIndividualWorkflowTest {
   assertTrue(p.taps.isEmpty())
   w.cancel()
  }
+
+  @Test fun strictManualAppraisalFollowsObservedMenuAndLeaderWithoutRepeatedTaps() {
+   val p = Port(detail(cp = 999, nick = "Other").copy(menu = detailMenu)).apply {
+    preset = GoIndividualChecks.STRICT; manualTags = true
+   }
+   val ivItem = item.copy(ivs = "12/12/2")
+   val wf = GoIndividualWorkflow(Handler(Looper.getMainLooper()), ivItem, name, p) { _, _ -> }
+   wf.start(); tick(3)
+   assertEquals(listOf(detailMenu), p.taps)
+   assertTrue(p.entered.isEmpty())
+   val appraisalLabel = GoWorkflowPolicy.Box(800, 1600, 1000, 1720)
+   p.scene = GoWorkflowPolicy.Scene(width = 1220, height = 2712,
+    lines = listOf(GoWorkflowPolicy.Line("Appraise", appraisalLabel)))
+   tick(3)
+   assertEquals(listOf(detailMenu, appraisalLabel), p.taps)
+   val introduction = GoWorkflowPolicy.Box(220, 2180, 1000, 2360)
+   p.scene = GoWorkflowPolicy.Scene(width = 1220, height = 2712,
+    lines = listOf(GoWorkflowPolicy.Line("Let's see your Pokémon!", introduction)))
+   tick(3)
+   assertEquals(listOf(detailMenu, appraisalLabel, introduction), p.taps)
+   assertTrue(wf.appraisalPanelExpected())
+   val dismiss = checkNotNull(GoAppraisalNavigation.dismissBox(1220, 2712))
+   p.scene = GoWorkflowPolicy.Scene(width = 1220, height = 2712, observedIvs = "12/12/2", appraisalDismiss = dismiss)
+   tick(3)
+   assertEquals(listOf(detailMenu, appraisalLabel, introduction, dismiss), p.taps)
+   assertTrue(p.entered.isEmpty())
+   p.scene = detail(cp = 999, nick = "Other")
+   tick(2)
+   assertEquals(listOf(name to item.nickname), p.entered)
+   wf.cancel()
+  }
+
+  @Test fun strictManualAppraisalMismatchClosesBeforeStoppingAndNeverWrites() {
+   val p = Port(detail().copy(menu = detailMenu)).apply { preset = GoIndividualChecks.STRICT }
+   val result = mutableListOf<Boolean>()
+   val wf = GoIndividualWorkflow(Handler(Looper.getMainLooper()), item.copy(ivs = "12/12/2"), name, p) { ok, _ -> result += ok }
+   wf.start(); tick(2)
+   val dismiss = checkNotNull(GoAppraisalNavigation.dismissBox(1220, 2712))
+   p.scene = GoWorkflowPolicy.Scene(observedIvs = "1/1/1", appraisalDismiss = dismiss, width = 1220, height = 2712)
+   tick(2)
+   assertEquals(listOf(detailMenu, dismiss), p.taps)
+   assertTrue(result.isEmpty())
+   p.scene = detail()
+   tick(2)
+   assertEquals(listOf(false), result)
+   assertTrue(p.entered.isEmpty())
+  }
+
+  @Test fun appraisalNavigationRejectsUnscopedAndIncompatibleScreens() {
+   val label = GoWorkflowPolicy.Box(800, 1600, 1000, 1720)
+   val menuScene = GoWorkflowPolicy.Scene(detail = true, menu = detailMenu, width = 1220, height = 2712)
+   val appraiseScene = GoWorkflowPolicy.Scene(lines = listOf(GoWorkflowPolicy.Line("個体値を調べてもらう", label)), width = 1220, height = 2712)
+   val progress = GoAppraisalNavigation.Progress()
+   assertNull(progress.next(appraiseScene))
+   assertNull(progress.next(menuScene.copy(keyboard = true)))
+   assertNull(progress.next(menuScene.copy(rename = true)))
+   assertNull(progress.next(menuScene.copy(list = true)))
+   assertNull(progress.next(menuScene.copy(tagList = true)))
+   progress.sent(checkNotNull(progress.next(menuScene)))
+   assertNull(progress.next(menuScene))
+   assertEquals(label, progress.next(appraiseScene)?.box)
+   progress.reset()
+   assertNull(progress.next(appraiseScene))
+  }
 }
 
 
