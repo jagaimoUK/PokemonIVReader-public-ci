@@ -33,6 +33,22 @@ This file applies to all AI coding assistants and automation operating in this r
 - **Prioritize operational comfort over redundant checks**: When designing or modifying in-app checks and automation guards (e.g., search result verification, overlay layout, pre-tap/pre-write checks), require only the **minimum necessary verification** to proceed safely rather than exhaustive multi-signal confirmation.
 - **Do not stall on secondary or occluded signals**: If primary evidence (such as card count, HP bars, or CP/IV match) is sufficient, proceed smoothly without blocking on occluded/secondary UI elements (e.g., header count covered by an overlay button). Keep destructive-action fail-closed guards (bulk transfer `#send`, `#tallest` protection, `prev` reset safety, user data/settings preservation) intact.
 
+## 操作性を阻害するチェックの事前合意ルール
+
+- AIは、操作を停止・遅延・再試行させるチェックを独自の判断で追加・厳格化しない。
+- チェックを追加・変更する前に、以下の事項をユーザーへ具体的に説明し、対話形式で必要性を確認する。
+  - 何を確認するのか。
+  - なぜ確認が必要なのか。
+  - 確認しない場合に何が起こり得るのか。
+  - 実際に発生した問題なのか、理論上の可能性なのか。
+  - 処理速度や操作性にどの程度影響するのか。
+  - より簡単な代替手段がないか。
+- 一度取得した確認結果は、状況が変化していない限り再利用する。
+- チェックを実施しない、簡略化する、厳密に確認するという選択肢を検討する。
+- 既存のチェックについても、正常な操作を妨げている場合は必要性を再評価する。
+- データ消失・秘密情報漏洩・不可逆な操作を防ぐ必須の安全対策は例外とする。ただし、その必要性と影響はユーザーに説明する。
+- ユーザーが承認済みのチェックについては、条件が変わらない限り再承認を求めない。
+
 ## Cross-app Mega and IV-selection design (documentation proposal, 2026-11-25)
 
 - Canonical requirements and verification plan (15 user-decided questions): Web repository `docs/mega-iv-selection-cross-app-design.md`.
