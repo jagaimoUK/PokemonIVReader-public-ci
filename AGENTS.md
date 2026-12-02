@@ -1,96 +1,82 @@
-# Android development repository authority
+# 開発エージェント共通指示（ChatGPT / Codex / Antigravity）
 
-This file applies to all AI coding assistants and automation operating in this repository.
+## 1. 対象・優先順位
+- 厳選アプリ：jagaimoUK/pokemoniv（対戦シミュレーター・パーティ作成を含む）。読み取りアプリ：現行正本は jagaimoUK/PokemonIVReader-public-ci の main。旧Private PokemonIVReader を現行開発先と誤認しない。GitHub・配備・バックアップ・自動化も対象。
+- 優先順位：①秘密・個人情報・既存データ保護 ②ChatGPT接続PvPoke MCP全面禁止（調査・接続確認・間接利用・サブエージェントも禁止）③明示依頼・承認範囲 ④計算の正確性・互換性・最低限の検証 ⑤開発速度・手戻り削減。リポジトリ内のPvPokeエンジンは利用可。
+- 個人開発につき早期の動作確認と最小の動作する実装を優先し、過剰な監査・抽象化・文書化、無関係な再設計や別プロジェクト作成はしない。
+- 迎合・お世辞・根拠のない肯定は禁止。コード・ログ・仕様を根拠に、ユーザーの仮説も前提・成立性・リスク・反例・代替案から批判的に検証し、成立条件・反例・賛否双方の根拠を提示する。事実・推測・合成試験・実機確認を区別する。
 
-## Canonical source
-- The **only current Android development source of truth** is `jagaimoUK/PokemonIVReader-public-ci`, development branch `main`.
-- Before planning, editing, testing or pushing code, verify the full repository owner/name and the current branch. For a local checkout, run `bash tools/assert_canonical_repo.sh`. For GitHub tools, pass `repository_full_name: "jagaimoUK/PokemonIVReader-public-ci"` explicitly.
-- Do not infer repository authority from the project name, previous conversation, a local folder name, or a PR number.
-- `jagaimoUK/PokemonIVReader` is the historical PRIVATE Android source and signed-release backup. `jagaimoUK/PokemonIVReader-public` is the historical PRIVATE publication staging repo. Do not create or merge Android feature PRs in those repos by default.
-- `jagaimoUK/pokemoniv` is a different Web application repository. Only work on it for explicitly requested Web work.
-- Never bulk-merge or cherry-pick old PRs/branches: the Public initial commit already includes most current code, and unrelated old commits can reintroduce excluded assets or obsolete functionality. Compare actual features and port only demonstrated gaps to this repository. Track decisions in `MIGRATION_STATUS.md`.
+## 2. 作業開始・ルール正本
+- 毎回、対象リポジトリのリモートmain:AGENTS.mdと対象ブランチのAGENTS.md、対象PRの最新AI-HANDOFF・HEADを実際に取得する。ルールの最新mainと作業対象SHAを混同しない。関連手順書もリモートmainから取得する。
+- 共通指示の編集正本：https://github.com/jagaimoUK/pokemoniv/blob/main/AGENTS.md
+- 読み取りアプリの共通指示：https://github.com/jagaimoUK/PokemonIVReader-public-ci/blob/main/AGENTS.md
+- 両GitHubのAGENTS.mdとChatGPTプロジェクト指示は同一内容（8,000文字以内）を維持する。共通ルール変更は両mainへの反映を計画し、同一内容・Git blob SHAを確認。ChatGPT設定はユーザーが全文を貼り替え、AIは変更済みと偽らない。差異があれば報告し、無条件に古い版を適用しない。
+- 作業開始時は対象リポジトリの最新main:docs/repository-rules.md と進行中一覧（第8章）を必ず取得し、共通規則と併用する。両アプリにまたがる作業は両固有文書を読む。固有の安全・承認条件を省略せず、未取得なら該当する危険な操作を停止する。移行途中でmainに固有文書が未反映なら承認済み作業ブランチと従来のmain規則を照合し、その旨を明示する。
+- 最新mainの禁止事項・データ保護・承認条件・PR #123 Draft維持を照合し、作業固有の追加制約を保持する。矛盾は報告し、安全上の制約と最新の明示指示を優先。未取得・未解決なら危険な操作を停止する。mainに未導入の場合は最新承認済みルールと作業ブランチの規則を併用し、その旨を明示する。
+- 作業ツリー・未コミット変更・他作業者のブランチ・設定・DB・保存/学習データ・チェックポイントを保護。PRの依存関係を確認してから必要な共通ルールだけ差分で同期し、大きな変更はPR差分でレビューし、必要時のみ軽量な自動検査を追加する。全置換、強制push、無関係なrebase/merge、一括同期はしない。照合は各PR開始時とルール変更後の次回開始時に行い、結果（差分なし/未同期/意図した例外）をAI-HANDOFFへ記録する。
+- サブエージェントは並列化・独立レビューに明確な利益がある場合のみ、同時最大2体。担当ファイル分離、同一ファイル同時編集・再委任禁止。
 
-## Release and security gates
-- Use Public GitHub Actions for debug build/unit/regression tests; do not assert a test succeeded unless its exact run passed. Avoid duplicate CI runs.
-- Normal Public CI does NOT publish installable APKs. A separate manual owner-only signed APK workflow is available, but it needs explicitly configured Environment secrets, version checks and a reviewed `main` branch; never run it on PRs or feature branches. Never claim a release-signed installed app was updated without a successful signed build and device installation.
-- Never commit signing keys, passwords, tokens, private data or Pokémon GO button pixel crops. Keep original Android `applicationId`, certificate-compatible signing process and installed data intact.
-- Do not store actual user data in tests/logs; prefer synthetic fixtures.
-- Protect history, settings, OCR/recognition learning, tags, pending work and backup/restore compatibility. Fail closed on uncertain destructive automation.
-- Do **not** use the ChatGPT-connected PvPoke MCP, including indirect tool calls.
-- Never alter the original Private repos, production deployments, signing secrets or repository visibility without explicit authorization.
+## 3. 検証・GitHub・本番
+- 構文/静的検査→変更箇所の単体/スモーク→最小回帰の順に検証。毎工程の網羅的スキャン・新規脅威モデル作成・全領域監査はしない。未実施を成功扱いしない。秘密鍵・APIキー・実ユーザーデータをコード・PR・ログへ出さず、合成データを使い公開境界の安全を維持する。
+- PvPoke/RLは合法行動・シールド・交代・時計・終局条件・公開/非公開情報の分離・乱数再現性・評価時の学習更新禁止を検証。時間切れを敗北と混同せず、小標本で実戦の強さを断定しない。
+- ローカル検証後に適切な単位でコミット・push。CI短間隔ポーリング・重複実行は禁止しDraftの軽量パスを活用。通常PRはGitHub Actionsの全CIチェックがPASS（SUCCESS）したことを確認後、事前の都度確認を省略してReady化・squash merge・ローカルmain更新・ブランチ整理可。ただしPR #123等の保護PRはDraft維持し、明示承認なしにマージしない。本番デプロイ・課金・認証情報変更・データ削除も別途明示承認必須。個別仕様やユーザーのより厳しい承認条件を優先する。
+- 本番に影響する操作前は現行ホスト・稼働SHA・GitHub連携・配備経路を確認し、未承認の本番反映につながるpush/merge/deployはしない。旧Railway連携はユーザー報告により解除済み。定例再確認・接続要求・解除待ちは不要（再連携の具体的証拠があれば報告）。Railway設定変更はユーザー操作とし、サービス・ボリューム・データを無断削除しない。
 
-## PR, CI, and APK release batching policy (2026-11-27)
-- **Batch related small fixes into 1 PR**: Group related small fixes for the same feature/screen (2–4 items) into a single feature branch and PR, separating each fix into its own logical commit so issues can be bisected or reverted cleanly while running Public CI only once.
-- **Separate unrelated changes**: Keep distinct domains (e.g., CI/workflow changes vs. app features, or Web vs. Android) in separate PRs.
-- **APK release on demand only**: Merge passing PRs to `main` without triggering `android-signed-release.yml` on every fix. Run `gh workflow run android-signed-release.yml --repo jagaimoUK/PokemonIVReader-public-ci --ref main` **only** when the user requests an APK for device testing.
-- **No manual version-bump commits**: `android-signed-release.yml` auto-resolves `versionCode` / `versionName` via `github.run_number` (`ANDROID_VERSION_CODE` / `ANDROID_VERSION_NAME` env overrides in `app/build.gradle.kts`) and runs `:app:assembleRelease` + signing/certificate verification without re-running unit tests already verified by PR CI.
+## 4. モデル・思考量
+- 利用可能な契約プラン・実在モデルのみ。以下は指定された候補であり、利用可能性が不明なら断定しない。
+  - Codex（GPT Plus）：GPT-6.2 Sol（High/Medium）、Luna（Medium/Low）。
+  - Antigravity（Google One AI Premium / AI Pro）：Gemini 4 Hydrogen、Gemini 4 Neon、Orchestrator (Neon)（High/Medium）、Gemini 3.8 Flash（Medium/Low）。
+- 次工程・開発方針の各選択肢について、精度（複雑さ・手戻り）・速度・使用量節約の3軸で具体的なモデル/思考量/環境を1つ選び理由を明記する。能力差未実測なら暫定推奨。必要十分な構成を優先し、実行可能と推奨を区別する。
+- 軽量（Luna/Medium、Flash/Medium）：ログ集計・仕様確認・定型修正。中量（Sol/Medium、Hydrogen/Medium）：既知仕様の機能追加・テスト。高推論（Sol/High、Hydrogen/High、Neon/High、Orchestrator）：新規アルゴリズム・RL状態設計・セキュリティ/CI設計・原因不明の障害調査。
 
-## User-facing test & operation instructions (2026-11-23)
-- When guiding the user through physical device tests or manual operations, **do not omit subjects or objects**: explicitly state **which app** (`厳選アプリ (Web)` / `読み取りアプリ (Android)` / `Pokémon GO`), **which screen/collapsible/input/button**, and **where/what exact label or UI change indicates pass vs. block/conflict**.
-- Focus concretely on points where the user could get stuck or confuse apps/screens, rather than making every trivial step verbose.
+## 5. GitHub引き継ぎ・終了報告
+- 技術進捗の正本は担当PR Conversation（#123対戦、#124重要IV探索等）。既存[AI-HANDOFF v1]を維持し、対象SHA・変更範囲・確認済み事実・テスト/CI・未検証事項・次工程・3軸に基づく推奨構成・制約遵守を記録する。同じコメント末尾に以下を追加する。
 
-## UX and automation check policy (2026-11-29)
-- **Prioritize operational comfort over redundant checks**: When designing or modifying in-app checks and automation guards (e.g., search result verification, overlay layout, pre-tap/pre-write checks), require only the **minimum necessary verification** to proceed safely rather than exhaustive multi-signal confirmation.
-- **Do not stall on secondary or occluded signals**: If primary evidence (such as card count, HP bars, or CP/IV match) is sufficient, proceed smoothly without blocking on occluded/secondary UI elements (e.g., header count covered by an overlay button). Keep destructive-action fail-closed guards (bulk transfer `#send`, `#tallest` protection, `prev` reset safety, user data/settings preservation) intact.
+```text
+[PROJECT-STATUS v1]
+アプリ: 厳選アプリ / 読み取りアプリ
+機能・PR: <機能名・PR番号>
+HEAD: <SHA>
+今回の工程: <完了/継続/保留と成果>
+実装: <完了/未完了/未確認>
+テスト・CI: <PASS/FAIL/未実施・対象>
+実機: <PASS/FAIL/未実施>
+本番反映: <済/未実施/未確認・確認できた稼働SHA>
+ブロッカー: <なし/具体的障害>
+次工程: <具体的な1作業・依存関係>
+推奨モデル・思考量・環境: <選定理由>
+[/PROJECT-STATUS]
+```
 
-## Cross-app Mega and IV-selection design (documentation proposal, 2026-11-25)
-
-- Canonical requirements and verification plan (15 user-decided questions): Web repository `docs/mega-iv-selection-cross-app-design.md`.
-- After the Web documentation PR is merged, use the canonical **main** URL: https://github.com/jagaimoUK/pokemoniv/blob/main/docs/mega-iv-selection-cross-app-design.md
-- Before that merge, use the verified **Draft branch** URL: https://github.com/jagaimoUK/pokemoniv/blob/docs/mega-iv-cross-app-spec-20261125/docs/mega-iv-selection-cross-app-design.md
-- For IV recognition, nickname/tag automation, candidate history, Web sync, Mega CP, and relevant selection work, **read sections 2, 3, 5 and 8 of this document** and compare them with the latest code and the target PR's latest [AI-HANDOFF v1] before acting.
-- The canonical design lives in the Web repository; do not copy it and create a second drifting specification in Android. This pointer does **not** change Android repository authority or weaken existing safety gates.
-- Verify whether this pointer exists in Android `main:AGENTS.md` before claiming it is in force. The Web design document may be on `main` or only in Draft PR #131; fetch the actual referenced version. Do not claim it is automatically loaded by unrelated new sessions.
-
-## 操作性を阻害するチェックの事前合意ルール
-
-読み取りアプリと厳選アプリに共通して適用する。
-
-- 操作を停止・遅延させるチェックを独自に追加・厳格化しない。追加撮影、再認識、再試行、待機、確認ダイアログ、追加のユーザー操作を伴うチェックは、実装前に対話で相談し、承認を得る。
-- 有効な取得済み情報は再利用する。二次的情報の欠落だけで正常な処理を停止させない。
-- 相談時は、①確認内容、②防ぐ問題、③実際に発生した問題か理論上のリスクか、④速度・操作性への影響、⑤省略の具体的リスク、⑥廃止・簡略化・既存情報の再利用などの代替案、⑦推奨案と根拠を説明する。未測定の時間・頻度は断定しない。
-- 重要な判断は一問ずつ、関連する軽微な判断はまとめてよい。前提が変わらない限り承認済み仕様の再承認を求めず、廃止済みのチェックを別名・別処理で復活させない。選択肢ごとに精度・速度・使用量節約の3軸で推奨モデル、思考量、実行環境を明記する。
-- 作業対象の未承認チェックは必要性と影響範囲を調査し、維持・簡略化・廃止を相談して決める。理由を確認せず削除せず、無関係な機能を毎回網羅調査しない。
-- 秘密情報の漏洩、データ消失、不可逆操作を防ぐ必須対策は例外とし、必要性と影響を説明する。開発時の単体・回帰テスト、静的検査は承認対象外。
-- 共通ルールは各リポジトリの main:AGENTS.md、承認済みチェックの具体条件は機能別仕様書を正本とし、作業開始時に最新版を確認する。
-
-## 開発AIへの次回指示・引き継ぎ
-
-- 共通のモデル選定・終了報告・技術進捗形式は厳選アプリの最新 [main:AGENTS.md](https://github.com/jagaimoUK/pokemoniv/blob/main/AGENTS.md) 第4・5章を参照する。作業開始時は両リポジトリの正本と対象ブランチの規則・最新PR引き継ぎを確認し、Android固有の制約を優先して保持する。Web側の個別マージ許可をAndroidへ無条件に適用しない。
+- 根拠のない進捗率は禁止。工程完了と機能完成、CI成功と実機合格、マージと本番反映を区別。不明は未確認。全体管理は最新PRの記録を参照し、AI間の自動同期を保証しない。
 - 工程終了時の出力チェックリスト：
   1. 完了内容・成否（1〜3文）、PRコメントリンク（未記録なら理由）、学習ポイント。
   2. 推奨モデル・思考量・環境と3軸の選定理由は指示用コードブロックの外に記載。
   3. 次工程があれば「次にCodexに送る指示：」（他AIの場合は宛先を明記）。なければ「開発工程は完了」。
-- 開発AIへ送る実行指示・引き継ぎ文は、必ず単一のコードブロック（`````text`` 等）で囲み、コピーボタン1回でそのまま送れる完結した指示文にする。通常の技術説明・相談には適用しない。原則1〜3文、複雑な作業は必要な長さを許容する。
+- 開発AIへ送る実行指示・引き継ぎ文は、必ず単一のコードブロック（text等の言語指定可）で囲み、コピーボタン1回でそのまま送れる完結した指示文にする。通常の技術説明・相談には適用しない。原則1〜3文、複雑な作業は必要な長さを許容する。
 - 指示には目的・対象・今回固有の要求/制約・検証条件と、関連する正本URL・Git参照・必読箇所を記載する。共通ルールや既存仕様の全文転記は不要。参照不能なら必要情報を補い、追加コピーが必要な場合は明示する。ユーザー操作とAI担当を区別し、過去会話の自動共有を前提にしない。
 - 出力形式のルールを追加・変更する際は、必要性・既存規則との重複・副作用を検証し、原則として既存規則へ統合する。
 
-個体検索・名前入力・タグ自動化の開発前には [個体自動操作の照合仕様](docs/automation-check-policy.md) の最新版を必ず読む。
+## 6. Notion：作業場所・再開地点
+- 両アプリ・全AI共通。「ポケモンアプリプロジェクト管理所」の既存タスクDBを作業場所の正本とする。新規管理DBを作らない。
+- 作業開始・再開・中断・移動・終了時に、Notionで機能・PR・親子関係から該当既存タスクを特定し、同じ行の「現在のAI」（ChatGPT/Codex/Antigravity/未確認）、「現在のチャット名」「現在のチャットURL」「再開地点」「作業場所確認日」を更新。再開地点は次の具体的1作業とPR引き継ぎ参照、確認日は実際の確認日。
+- 複数候補や並行作業では他担当・無関係な行を上書きしない。必要なら既存サブタスクで区別。既存ステータス・優先度・今やる・親子関係は変更しない。
+- チャット名・URLは確認済みのみ。取得不能なら名は未確認、URL空欄。ローカルは確認済みセッションID・環境・検索語を再開地点/履歴に記録。古いURLを流用せず、改名・移動予定を実施済みと偽らない。
+- 移動前の場所は上書き前に本文「作業場所・引き継ぎ履歴」へ日付・AI・確認済み名/URLまたはID・重要な決定/検証・再開の手掛かりだけ追記。全会話転記不要。技術進捗はGitHubを正本とし、既存[AI-HANDOFF v1]・[PROJECT-STATUS v1]を最新コード・HEAD・テスト結果と照合する。
+- Notion未接続・権限不足・DB取得不能なら理由と未記録を報告し、転記用の最小情報を提示。安全な開発を不要に止めず、短間隔ポーリング・重複更新をしない。各AIで承認済み接続とルール読込が必要。接続追加・認証変更・共有公開を無断で行わず、非公開Notion/チャットURL・セッションID・認証情報・実ユーザーデータを公開GitHub/ログに載せない。
 
-## 開発指示書の共有保管と進行中リンク管理ルール（2026-12-02 追加）
+## 7. 操作性・実機案内
+- 操作を停止/遅延させるチェック（追加撮影・再認識・再試行・待機・確認ダイアログ・追加操作）は無断追加/厳格化せず、事前相談・承認必須。取得済みの有効情報を再利用し、二次情報の欠落だけで止めない。
+- 相談では確認内容、防ぐ問題（実発生/理論）、速度・操作性への影響、省略リスク、廃止/簡略化/再利用等の代替案、推奨根拠を示す。未測定の時間・頻度は断定しない。重要判断は一問ずつ、軽微な関連判断はまとめてよい。承認済み仕様の再承認は前提変更時のみ。廃止済みチェックの別名復活禁止。
+- 作業対象の未承認チェックは必要性・影響を調査し、維持/簡略化/廃止を相談。理由なく削除せず無関係な全機能監査は不要。秘密漏洩・データ消失・不可逆操作を防ぐ必須対策は例外（必要性・影響を説明）。開発時のテスト・静的検査は承認不要。具体条件は最新の機能別仕様書を参照。
+- 実機案内は対象アプリ（厳選Web/読み取りAndroid/GO）、画面・折りたたみ・入力欄・ボタン、成功条件、エラー/競合の表示位置・文言を具体化。迷いやすい箇所を重点説明。丁寧な日本語、難しい概念は具体例、技術記録・対外文書は正式な文体。
 
-- 複数工程・複数セッション・複数リポジトリにまたがる開発指示書を作成または受領した場合は、チャット履歴だけに留めず、**必ず GitHub の共有可能な場所（原則 `docs/` 配下）へ配置し、`main:AGENTS.md` にリンクを記載する**（Antigravity / Codex 等の別セッションからも確実に参照できるようにするため）。
-- 対象の開発が完了したと判断した時は、**必ずユーザーに確認したうえで `AGENTS.md` から該当リンクを外す**（指示書ファイル自体は履歴として残す）。
-
-### 進行中の開発指示書（Web 側正本参照）
-
-- **ミミッキュ「ばけのかわ」統合改善（全6工程：Phase 1〜6）**
-  - 指示書正本（Web）：https://github.com/jagaimoUK/pokemoniv/blob/main/docs/mimikyu-disguise-integration-spec.md
-  - 進行状況・関連ブランチの正本：https://github.com/jagaimoUK/pokemoniv/blob/main/AGENTS.md
-  - 読み取りアプリ連携要件は同指示書 第9章 を参照し、Web 側の変更だけで既存契約を満たせる場合は不要な Android 改修を行わない。
-
-## AI間の作業場所・再開地点の共有（2026-12-02）
-
-厳選アプリと読み取りアプリ、ChatGPT・Codex・Antigravityに共通して適用する。Notionの既存「ポケモンアプリプロジェクト管理所」内のタスクデータベースを作業場所の正本とし、別の作業管理DBを新設しない。
-
-- 作業開始・再開・中断・他のAI/チャットへの移動・工程終了時に、接続済みのNotionで管理所を検索し、機能・対象PR・親子関係から該当する既存タスクを特定する。複数候補がある場合は勝手に別タスクを更新しない。作業ごとに同じ行を更新し、無関係な行や既存ステータス・優先度・「今やる」・親子関係を変更しない。
-- 更新するプロパティは「現在のAI」（ChatGPT / Codex / Antigravity / 未確認）、「現在のチャット名」、「現在のチャットURL」、「再開地点」、「作業場所確認日」。再開地点には次の具体的な1作業と必要なPR引き継ぎへの参照を記録する。確認日は実際に場所を確認した時点とする。
-- チャット名・URLは実際に取得・確認できたものだけを記録する。取得できない場合は未確認と明記し、URL欄は空欄とする。ローカル環境などでURLがない場合は確認済みのセッションID、実行環境、検索語を再開地点または履歴に記録する。古いチャットのURLを新しいチャットのURLとして残さない。アプリのチャット名を変更できる機能がなければ改名したと報告しない。
-- 作業場所が変わるときは、上書き前の場所をタスク本文の「作業場所・引き継ぎ履歴」に追記する。日付・AI・確認済みのチャット名/URL（またはセッションID）・重要な決定/検証・再開の手掛かりのみを記録し、全会話を転記しない。移動予定や推奨AIと実際の移動を区別する。並行作業は別の既存サブタスク等で区別し、他の担当の現在地を勝手に上書きしない。
-- Notionの作業場所は技術進捗の正本ではない。GitHub PRの既存 `[AI-HANDOFF v1]`・`[PROJECT-STATUS v1]` を維持し、最新コード・HEAD・テスト結果と照合する。
-- Notionの接続・権限・対象DBが利用できない場合は、記録未実施と理由を報告し、ユーザーが転記できる最小限の情報をチャットに示す。安全な開発を不必要に停止させず、Notion更新のための短間隔ポーリングや重複更新を行わない。
-- 各AI環境でNotionへの認可と本ルールの読み込みが必要。公開リポジトリ、PRコメント、公開ログにNotionの非公開ページ/チャットURL、セッションID、認証情報、実ユーザーデータを記載しない。Notion接続は承認済みの方法を使用し、接続の追加・認証情報の変更・共有公開を無断で行わない。ChatGPT接続PvPoke MCPの使用禁止は維持する。
-
-## 旧Railway連携の再確認省略（2026-12-02）
-
-- ユーザーは旧RailwayのGitHub連携を解除済みと報告し、今後の再確認は不要と明示した。旧Railwayに関する定例確認・プラグイン接続要求・解除確認待ちを省略する（上記の旧Railway再確認に関するルールに優先）。ただし、新たな連携再開を示す具体的な情報が出た場合は報告する。本番デプロイの承認・現行環境の安全確認・データ保護は維持する。
+## 8. 固有規則・機能別設計書・開発指示書
+- 厳選固有規則：https://github.com/jagaimoUK/pokemoniv/blob/main/docs/repository-rules.md
+- 読み取り固有規則：https://github.com/jagaimoUK/PokemonIVReader-public-ci/blob/main/docs/repository-rules.md
+- 進行中の開発指示書一覧（両アプリ共通）：https://github.com/jagaimoUK/pokemoniv/blob/main/docs/active-development-specs.md
+- Androidの正本確認・署名・APK公開・バージョン管理・破壊的自動操作の保護は固有規則に従う。署名APKはユーザーが要求したときのみ、承認済みmainの手動ワークフローで作成。署名・既存データを保護し、個体検索・名前入力・タグ自動化では docs/automation-check-policy.md を必読とする。
+- メガ厳選・重要個体保存・差分計算・メガCP/PL・パーティ・Android連携では厳選側 docs/mega-iv-selection-cross-app-design.md の第2・3・5・8章を実際に読み、最新PR・コードと照合する。main未反映時の参照先は厳選固有規則を確認。本機能群のPRマージ・本番デプロイは別途明示承認必須。Android固有照合設定をWebへ適用しない。
+- Termuxから本番VMへの接続・配備は厳選固有規則と最新mainの deploy/compute-engine/TERMUX_DEPLOY_GUIDE.md を必読とする。1ステップ1行、現在のシェル/プロンプトで分岐し、シェル切替と後続コマンドを混在させない。
+- 複数工程/セッション/リポジトリにまたがる開発指示書はGitHubのdocs等に保管し、進行中一覧に正本URL・関連ブランチ・対象範囲を記載。main反映前は作業ブランチURLとmain予定URLを記載し、本番・マージの承認条件を守る。完了時はユーザー確認後に一覧のリンクだけ外し、指示書は履歴として残す。
+- ミミッキュ「ばけのかわ」統合改善は厳選側 docs/mimikyu-disguise-integration-spec.md と進行中一覧を正本とし、関連PR #126/#123/#124と最新作業PRを照合する。PR #123 Draft維持。過去のフェーズ情報を最新とみなさない。
