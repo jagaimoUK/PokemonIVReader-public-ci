@@ -8,6 +8,7 @@ internal class GoTextReplacement(
     private val value: String,
     private val port: Port,
     private val requireEmptyStart: Boolean = false,
+    private val verifyText: Boolean = true,
     private val done: (Boolean) -> Unit
 ) {
     data class Snapshot(val text: String, val start: Int, val end: Int, val offset: Int)
@@ -25,7 +26,7 @@ internal class GoTextReplacement(
         val before = try { if (port.current()) port.read() else null } catch (_: Exception) { null }
         if (before == null || before.offset != 0 || before.text.length > 4096 ||
             (requireEmptyStart && before.text.isNotEmpty())) { finish(false); return }
-        if (before.text == value) { finish(true); return }
+        if (verifyText && before.text == value) { finish(true); return }
         if (before.start == 0 && before.end == before.text.length) {
             commitAndVerify()
             return
@@ -33,7 +34,7 @@ internal class GoTextReplacement(
         try { port.select(before.text.length) } catch (_: Exception) { finish(false); return }
         verification = GoInputVerification(main, {
             if (!port.current()) false else port.read()?.let {
-                it.offset == 0 && it.text == before.text && it.start == 0 && it.end == before.text.length
+                it.offset == 0 && (!verifyText || it.text == before.text) && it.start == 0 && it.end == it.text.length
             } == true
         }, port::suspended) { selected ->
             if (closed) return@GoInputVerification
@@ -44,6 +45,7 @@ internal class GoTextReplacement(
     private fun commitAndVerify() {
         if (!port.current()) { finish(false); return }
         try { port.commit(value) } catch (_: Exception) { finish(false); return }
+        if (!verifyText) { finish(true); return }
         verification = GoInputVerification(main, {
             port.current() && port.read()?.let { it.offset == 0 && it.text == value } == true
         }, port::suspended) { finish(it) }.also { it.start() }

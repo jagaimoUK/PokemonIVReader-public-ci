@@ -178,11 +178,31 @@ class OverlayAutoInputTest {
     private fun otherMenu() = android.widget.PopupMenu(context, View(context)).menu.also {
         controller!!.populateOtherMenu(it)
     }
-    private fun continuousMenu() = otherMenu().getItem(1).subMenu!!
-    private fun continuousItem() = continuousMenu().getItem(0)
+    private fun inputMenu() = otherMenu().let { menu ->
+        (0 until menu.size()).map(menu::getItem).single { it.title == "自動入力" }.subMenu!!
+    }
+    private fun continuousItem(menu: android.view.Menu = inputMenu()) =
+        (0 until menu.size()).map(menu::getItem).single { it.title?.startsWith("連続 ") == true }
     private fun toggleContinuous() {
-        val menu = continuousMenu()
-        assertTrue(menu.performIdentifierAction(menu.getItem(0).itemId, 0))
+        val menu = inputMenu()
+        assertTrue(menu.performIdentifierAction(continuousItem(menu).itemId, 0))
+    }
+
+    @Test fun individualCheckMenuDefaultsToRelaxedAndPersistsSelections() {
+        ShadowSettings.setCanDrawOverlays(true)
+        OverlayCopyQueueController.get(context).also { controller = it }.openPanel()
+        fun presetItem() = inputMenu().let { menu ->
+            (0 until menu.size()).map(menu::getItem).single { it.title?.startsWith("個体照合：") == true }
+        }
+        assertEquals("個体照合：ゆるめ", presetItem().title.toString())
+        for ((label, saved) in listOf("なし" to "NONE", "厳しめ" to "STRICT", "ゆるめ" to "RELAXED")) {
+            val submenu = presetItem().subMenu!!
+            val item = (0 until submenu.size()).map(submenu::getItem).single { it.title == label }
+            assertTrue(submenu.performIdentifierAction(item.itemId, 0))
+            assertEquals("個体照合：$label", presetItem().title.toString())
+            assertEquals(saved, context.getSharedPreferences("overlay_queue_placement", 0)
+                .getString("individual_checks_v1", null))
+        }
     }
 
     @Test fun idleOverlayCollapsesAndShowsNavigationOnlyFromDisplayMenu() {
@@ -685,6 +705,8 @@ class OverlayAutoInputTest {
 
     @Test fun continuousNamesRunBeforeCleanupAndEachCommandWaitsForVerifiedSuccess() {
         store.importPairs(listOf(OverlayPair("Mew&cp500", "AMew"), OverlayPair("Quagsire&cp600", "AQuag")))
+        context.getSharedPreferences("overlay_queue_placement", 0).edit()
+            .putString("individual_checks_v1", "STRICT").commit()
         ShadowSettings.setCanDrawOverlays(true)
         val c = OverlayCopyQueueController.get(context).also { controller = it }
         val calls = mutableListOf<String>()
@@ -726,6 +748,21 @@ class OverlayAutoInputTest {
         assertNull(panel())
     }
 
+    @Test fun relaxedIndividualCompletionCannotAuthorizeContinuousCleanup() {
+        val (calls, callbacks) = startContinuous(pairs = listOf(OverlayPair("Mew&cp500", "AMew")))
+        var cleanupStarted = false
+        controller!!.cleanupRequester = { _, _, _ -> cleanupStarted = true; true }
+        callbacks.single()(true, "タグ付け完了")
+        drainNext()
+        val item = items().single()
+        assertEquals(1, calls.size)
+        assertTrue(store.workflowCompleted(item.id, false))
+        assertFalse(store.workflowVerified(item.id, false))
+        assertFalse(store.keepTagVerified(item.id))
+        assertFalse(cleanupStarted)
+        assertNotNull(panel())
+    }
+
     @Test fun closingPanelWhileWaitingKeepsTheSameCleanupSearchOnReopen() {
         store.importPairs(listOf(OverlayPair("Quagsire&0attack&3defense&3hp&cp717", "AQuag")))
         store.recordKeepTag(items().single().id)
@@ -762,7 +799,8 @@ class OverlayAutoInputTest {
         assertEquals(ids, calls.map { it.first })
         assertTrue(calls.all { it.second == GoTextInputAccessibilityService.Target.SEARCH })
         assertEquals(3, store.progress().complete)
-        assertTrue(ids.all { store.workflowVerified(it, true) && store.workflowVerified(it, false) })
+        assertTrue(ids.all { store.workflowCompleted(it, true) && store.workflowCompleted(it, false) })
+        assertTrue(ids.none { store.workflowVerified(it, true) || store.workflowVerified(it, false) })
         assertEquals("連続 ON", continuousItem().title.toString())
         assertEquals(3, items().size) // No history or manual cleanup rows are deleted.
     }
@@ -782,7 +820,8 @@ class OverlayAutoInputTest {
         assertEquals(GoTextInputAccessibilityService.Target.NICKNAME, calls.last().second)
         callbacks[1](true, "保存確認"); drainNext()
         assertFalse(store.workflowVerified(ids[0], true))
-        assertTrue(store.workflowVerified(ids[3], false))
+        assertTrue(store.workflowCompleted(ids[3], false))
+        assertFalse(store.workflowVerified(ids[3], false))
         assertEquals("連続 ON", continuousItem().title.toString())
     }
     @Test fun continuousSearchOnlyIndividualsAlsoReachEnd() {
@@ -790,7 +829,8 @@ class OverlayAutoInputTest {
         callbacks[0](true, "詳細確認"); drainNext()
         callbacks[1](true, "詳細確認"); drainNext()
         assertEquals(2, calls.size)
-        assertTrue(items().all { store.workflowVerified(it.id, true) })
+        assertTrue(items().all { store.workflowCompleted(it.id, true) })
+        assertTrue(items().none { store.workflowVerified(it.id, true) })
         assertEquals("連続 ON", continuousItem().title.toString())
     }
     @Test fun failedIndividualStopsContinuousWithoutStartingAnother() {
@@ -1068,8 +1108,10 @@ class OverlayAutoInputTest {
         assertTrue("Manual transfer search must retain the explicit Paldean scope", manualQueries.single().contains("paldea"))
     }
 
-    @Test fun manualNameAndSearchReserveKeepTagBeforeHandoffWithoutRecordingSuccess() {
+    @Test fun strictManualResumeAfterSavedNameKeepsTheTagReservationUnverified() {
         val session = store.importPairs(listOf(OverlayPair("Mew&cp500", "AMew")))
+        context.getSharedPreferences("overlay_queue_placement", 0).edit()
+            .putString("individual_checks_v1", "STRICT").commit()
         val item = items().single()
         ShadowSettings.setCanDrawOverlays(true)
         val c = OverlayCopyQueueController.get(context).also { controller = it }
@@ -1106,11 +1148,56 @@ class OverlayAutoInputTest {
         assertFalse(store.keepTagVerified(item.id))
 
         buttons(row()).single { it.text.toString() == "名前 自動入力" }.performClick()
+        assertTrue(store.checkpointManualName(item.id, session))
         nameDone!!(false, "手動停止")
         assertTrue(store.keepTagReserved(item.id, session))
         assertFalse(store.workflowVerified(item.id, true))
         assertFalse(store.workflowVerified(item.id, false))
         assertFalse(store.keepTagVerified(item.id))
+
+        buttons(row()).single { it.text.toString() == "タグ付けを再開" }.performClick()
+        nameDone!!(true, "タグ付け完了")
+        assertFalse(store.pendingManualTag(item.id, session))
+        assertTrue(store.workflowCompleted(item.id, false))
+        assertFalse(store.workflowVerified(item.id, false))
+        assertFalse(store.keepTagVerified(item.id))
+        assertTrue(store.keepTagReserved(item.id, session))
+    }
+
+    @Test fun longPressClearsOnlyManualResumeAndFreshStrictCompletionCanVerifyTag() {
+        val session = store.importPairs(listOf(OverlayPair("Mew&cp500", "AMew")))
+        val item = items().single()
+        context.getSharedPreferences("overlay_queue_placement", 0).edit()
+            .putBoolean("manual_handoffs_v1", true).putString("individual_checks_v1", "STRICT").commit()
+        assertTrue(store.reserveKeepTag(item.id, session))
+        assertTrue(store.checkpointManualName(item.id, session))
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        var inputCount = 0
+        c.individualRequester = { _, _, done ->
+            inputCount++
+            assertFalse(store.pendingManualTag(item.id, session))
+            assertTrue(store.checkpointManualName(item.id, session))
+            done(true, "名前保存とタグ付け完了")
+            true
+        }
+        c.openPanel()
+        val list = c.javaClass.getDeclaredField("list").apply { isAccessible = true }.get(c) as android.widget.ListView
+        fun row() = list.adapter.getView((0 until list.adapter.count).first { index ->
+            (list.adapter.getItem(index) as OverlayQueuePresentation.Step).item != null
+        }, null, list)
+
+        assertTrue(buttons(row()).single { it.text == "タグ付けを再開" }.performLongClick())
+        assertEquals(0, inputCount)
+        assertFalse(store.pendingManualTag(item.id, session))
+        assertFalse(store.workflowCompleted(item.id, false))
+        assertTrue(store.keepTagReserved(item.id, session))
+
+        buttons(row()).single { it.text == "名前 自動入力" }.performClick()
+        assertEquals(1, inputCount)
+        assertFalse(store.pendingManualTag(item.id, session))
+        assertTrue(store.keepTagVerified(item.id))
+        assertFalse(store.keepTagReserved(item.id, session))
     }
 
     @Test fun unresolvedManualReservationSurvivesStopResetRecreationAndOverlappingImport() {

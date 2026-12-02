@@ -93,4 +93,24 @@ class GoTextReplacementTest {
         e.snapshot = GoTextReplacement.Snapshot("Other",0,5,0); idle(1600)
         assertTrue(e.writes.isEmpty()); assertEquals(listOf(false), r)
     }
+    @Test fun individualSubmissionUsesFullSelectionWithoutComparingTextOrReadingBack() {
+        val result = mutableListOf<Boolean>()
+        var reads = 0
+        val editor = object : GoTextReplacement.Port {
+            override fun current() = true
+            override fun read(): GoTextReplacement.Snapshot? = when (++reads) {
+                1 -> GoTextReplacement.Snapshot("old", 3, 3, 0)
+                2 -> GoTextReplacement.Snapshot("new", 0, 3, 0)
+                else -> null
+            }
+            override fun select(end: Int) { assertEquals(3, end) }
+            override fun commit(value: String) { assertEquals("requested", value) }
+        }
+        GoTextReplacement(Handler(Looper.getMainLooper()), "requested", editor, verifyText = false) {
+            result += it
+        }.start()
+        idle()
+        assertEquals(listOf(true), result)
+        assertEquals(2, reads)
+    }
 }
