@@ -1242,6 +1242,62 @@ class GoIndividualWorkflowTest {
    assertEquals(listOf(true), result)
   }
  }
+
+ @Test fun manualNameWrittenBeforeTheImeWindowIsListedStillClosesItAndReturnsToTheSameDetail() {
+  // 1.5.1030 manual log: the node write finished before the IME window was listed, so NAME_CONFIRM saw
+  // "no IME window" first while the screen already showed the keyboard. That reading latched the keyboard
+  // as closed and the later IME window never reached GoNameKeyboard (no NAME_IME_OK/DISMISS, stop at 25 s).
+  val p = Port(dialog(keyboard = true)).apply {
+   preset = GoIndividualChecks.RELAXED; tagging = true; manualTags = true
+   imeVisibility = { false }
+  }
+  val result = mutableListOf<Boolean>()
+  val w = run(p, name, result)
+  tick(3)
+  assertTrue("on-screen keyboard observation must clear premature closed latch", p.hides > 0)
+  assertTrue(p.taps.isEmpty())
+
+  p.imeVisibility = { true }
+  tick(2)
+  assertTrue("the keyboard must be asked to close once its window is listed", p.hides >= 2)
+  assertTrue(p.taps.isEmpty())
+  assertEquals(GoIndividualWorkflow.Stage.NAME_CONFIRM, w.stage)
+
+  // GO's native OK closes the keyboard. No string comparison, extra capture or retry is involved.
+  p.imeVisibility = { false }
+  p.scene = dialog(); tick(2)
+  assertEquals(listOf(ok), p.taps)
+  val hidesAfterClose = p.hides
+  p.scene = detail(cp = 999).copy(lines = emptyList(), menu = detailMenu); tick()
+  assertTrue(p.checkpointed)
+  assertEquals(listOf(ok, detailMenu), p.taps)
+  p.scene = GoWorkflowPolicy.Scene(tag = menuTag); tick()
+  p.scene = picker(false); tick()
+  p.scene = picker(true); tick()
+  assertEquals(GoIndividualWorkflow.Stage.TAG_RETURN, w.stage)
+  p.scene = detail(cp = 999).copy(lines = emptyList()); tick()
+  assertEquals(listOf(true), result)
+  assertEquals(listOf(ok, detailMenu, menuTag, prevRow, tagDone), p.taps)
+  assertEquals(hidesAfterClose, p.hides)
+ }
+
+ @Test fun aKeyboardThatReappearsAfterAClosedReadingIsAskedToCloseButNeverTapsOkWhileShown() {
+  val p = Port(dialog(keyboard = true)).apply { imeVisibility = { false }; manualName = true }
+  val w = run(p, name)
+  tick(3)
+  assertTrue(p.hides > 0)
+  p.imeVisibility = { true }
+  tick(2)
+  val first = p.hides
+  assertTrue(first > 0)
+  // A flicker of the window list and a keyboard that comes back are both bounded by the keyboard state:
+  // OK is never tapped while the keyboard is visible on screen or in the window list.
+  p.imeVisibility = { false }; tick()
+  p.imeVisibility = { true }; tick(2)
+  assertTrue(p.hides >= first)
+  assertTrue(p.taps.isEmpty())
+  w.cancel()
+ }
 }
 
 
