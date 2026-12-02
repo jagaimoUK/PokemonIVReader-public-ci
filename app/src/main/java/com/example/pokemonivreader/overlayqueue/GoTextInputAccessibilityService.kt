@@ -109,8 +109,6 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         internal fun beginReaderAutomation(cancelled: () -> Unit): ReaderControl? =
             active?.startReaderControl(cancelled)
 
-        internal fun windowPilotReport(): String? = active?.lastWindowPilotReport
-
         fun cancel() { active?.cancelRequest("自動入力を中止しました") }
         internal fun stopByUser() { active?.cancelRequest(USER_STOP) }
 
@@ -2449,6 +2447,11 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         run = GoIndividualWorkflow(main, item, target, port) { ok, message ->
             metrics.record("workflow_${target.name}", SystemClock.elapsedRealtime()-startedAt, ok)
             if(!ok)metrics.record(GoAutomationMetrics.failureEvent(message),0,false)
+            if (checks != null && pilot == null) {
+                trace.add(SystemClock.elapsedRealtime(), tracePhase(), "RUN_END",
+                    "ok=$ok reason=${if (ok) "completed" else GoAutomationMetrics.failureDetail(message)}")
+                metrics.recordIndividualRun(trace, ok, pilot = false)
+            }
             endTrace(trace)
             workflow = null
             releaseVisualOverlay()
@@ -2642,6 +2645,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 if (standalone && trace != null) {
                     if (!ok) metrics.recordStop(target.name, "INPUT", GoAutomationMetrics.failureEvent(message),
                         trace = trace, detail = detail)
+                    if (!verifyText && individualWindowPilot == null) {
+                        inputEvent("RUN_END", "ok=$ok reason=$detail")
+                        metrics.recordIndividualRun(trace, ok, pilot = false)
+                    }
                     endTrace(trace)
                 }
                 ++generation
@@ -3210,7 +3217,6 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     }
 
     private var individualWindowPilot: IndividualWindowPilot? = null
-    private var lastWindowPilotReport: String? = null
 
     private fun beginIndividualWindowPilot(enabled: Boolean): IndividualWindowPilot? {
         if (!GoIndividualCapturePolicy.enabled(enabled, Build.VERSION.SDK_INT)) return null
@@ -3239,7 +3245,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         val reason = if (ok) "verified" else pilot.captureIssue ?: GoAutomationMetrics.failureDetail(message)
         val trace = pilot.trace ?: GoAutomationTrace("INDIVIDUAL_WINDOW_PILOT", SystemClock.elapsedRealtime())
         trace.add(SystemClock.elapsedRealtime(), tracePhase(), "WINDOW_PILOT_END", "ok=$ok reason=$reason")
-        lastWindowPilotReport = trace.report()
+        metrics.recordIndividualRun(trace, ok, pilot = true)
         if (ok || message.startsWith(USER_STOP)) return message
         return "$message。従来方式に戻すには「その他 → 自動入力 → 個体撮影：従来方式に戻す」を選んでください"
     }

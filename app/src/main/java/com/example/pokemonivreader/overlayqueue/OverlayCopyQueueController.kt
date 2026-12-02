@@ -1280,17 +1280,14 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
 
     private fun openAutomationLog() {
         val metrics = GoAutomationMetrics(app)
-        val items = metrics.stopLogItems()
         val exportAction = {
             stopInput()
             app.startActivity(android.content.Intent(app, GoAutomationLogActivity::class.java)
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
         }
-        if (items.isEmpty()) {
-            com.example.pokemonivreader.DiagnosticLogDialog.show(app, "自動入力の停止ログ", metrics.exportReport(), exportAction)
-        } else {
-            com.example.pokemonivreader.DiagnosticLogDialog.showEntries(app, "自動入力の停止ログ", items, metrics.exportReport(), exportAction)
-        }
+        com.example.pokemonivreader.DiagnosticLogDialog.showAutomationTabs(
+            app, metrics.individualRunReport(pilot = false) + "\n\n" + metrics.exportReport(),
+            metrics.individualRunReport(pilot = true), exportAction)
     }
 
     internal fun populateOtherMenu(menu: Menu) {
@@ -1374,13 +1371,6 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         }
         menu.addSubMenu("診断・履歴").apply {
             action("自動入力の停止ログ") { openAutomationLog() }
-            if (Build.VERSION.SDK_INT >= 34) action("GO単体撮影の検証ログ") {
-                val dialog = AlertDialog.Builder(app).setTitle("GO単体撮影の検証ログ")
-                    .setMessage(GoTextInputAccessibilityService.windowPilotReport() ?: "この起動中の検証記録はありません")
-                    .setPositiveButton("閉じる", null).create()
-                dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
-                dialog.show()
-            }
             action("自動入力の計測結果") {
                 val metrics = GoAutomationMetrics(app)
                 val dialog = android.app.AlertDialog.Builder(app).setTitle("自動入力の計測結果")

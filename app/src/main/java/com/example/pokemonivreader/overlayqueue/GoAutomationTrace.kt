@@ -6,33 +6,32 @@ internal class GoAutomationTrace(
     private val startedAt: Long,
     private val expectedCp: Int? = null,
 ) {
-    private data class Entry(val firstMs: Long, val detail: String, var lastMs: Long, var repeats: Int = 1)
-    private val entries = ArrayDeque<Entry>()
-    private val nameSaveActions = ArrayDeque<Entry>()
-    private val nameSaveObservations = mutableMapOf<String, Entry>()
+    val operationId: String = java.util.UUID.randomUUID().toString()
+    val startedWallTime: Long = System.currentTimeMillis()
+
+    private data class Entry(val firstMs: Long, val detail: String, val event: String,
+        var lastMs: Long, var repeats: Int = 1)
+    private val observations = LinkedHashMap<String, Entry>()
+    private val actions = LinkedHashMap<String, Entry>()
     private var omitted = 0
 
+    @Synchronized
     fun add(now: Long, phase: String, event: String, evidence: String = "") {
         val elapsed = (now - startedAt).coerceAtLeast(0)
         val detail = listOf(phase, event, evidence).filter { it.isNotEmpty() }.joinToString(" ")
-        // An unchanged dialog can fill the recent log before the user stops.
-        val action = event in RETAINED_EVENTS
-        val log = if (action) nameSaveActions else entries
-        val nameSaveObservation = phase == "SAVE" && event in NAME_SAVE_OBSERVATIONS
-        val previous = if (nameSaveObservation) nameSaveObservations[event]?.takeIf { it in log } else log.lastOrNull()
-        if (previous?.detail == detail) {
-            previous.lastMs = elapsed
+        val retained = event in RETAINED_EVENTS
+        val log = if (retained) actions else observations
+        val previous = log[detail]
+        if (previous != null) {
+            previous.lastMs = maxOf(previous.lastMs, elapsed)
             previous.repeats++
             return
         }
-        val capacity = if (action) 12 else 24
-        if (log.size == capacity) {
-            log.removeFirst()
+        if (log.size >= if (retained) 24 else 32) {
+            log.remove(log.keys.first())
             omitted++
         }
-        val entry = Entry(elapsed, detail, elapsed)
-        log.addLast(entry)
-        if (nameSaveObservation) nameSaveObservations[event] = entry
+        log[detail] = Entry(elapsed, detail, event, elapsed)
     }
 
     fun observe(now: Long, phase: String, scene: GoWorkflowPolicy.Scene, capture: String) {
@@ -49,19 +48,30 @@ internal class GoAutomationTrace(
             " prev=${scene.prev != null} prevChecked=${scene.prevSelected ?: "unknown"} done=${scene.tagDone != null}" + cp)
     }
 
-    fun report(): String = buildString {
-        appendLine("operation=$operation omittedEvents=$omitted")
-        (entries + nameSaveActions).sortedBy { it.firstMs }.forEach { entry ->
-            append("+${entry.firstMs}ms ${entry.detail}")
-            if (entry.repeats > 1) append(" (x${entry.repeats}, last=+${entry.lastMs}ms)")
-            appendLine()
-        }
+    fun report(): String = report(windowOnly = false)
+
+    @Synchronized
+    fun report(windowOnly: Boolean): String = buildString {
+        val timestamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.ROOT)
+            .format(java.util.Date(startedWallTime))
+        appendLine("operation=$operation id=$operationId started=$timestamp omittedEvents=$omitted")
+        (observations.values + actions.values).filter { !windowOnly || it.event in WINDOW_EVENTS }
+            .sortedBy { it.firstMs }.forEach { entry ->
+                append("+${entry.firstMs}ms ${entry.detail}")
+                if (entry.repeats > 1) append(" (x${entry.repeats}, last=+${entry.lastMs}ms)")
+                appendLine()
+            }
     }.trimEnd()
 
     private companion object {
-        val RETAINED_EVENTS = setOf("PENCIL_DETECTION", "NAME_OK_NODE", "NAME_OK_TOUCH", "NAME_OK_GESTURE", "NAME_SAVED", "NAME_EDIT_RECOVERY",
-            "CAPTURE_MODE", "SEARCH_SUBMIT", "SEARCH_BOTTOM_OK", "NAME_IME_OK", "NAME_IME_DISMISS",
-            "WRITE_INPUT_CONNECTION", "WRITE_ACCESSIBILITY_NODE")
-        val NAME_SAVE_OBSERVATIONS = setOf("OBSERVED", "BUTTON_RECOGNITION", "NAME_SAVE_EVIDENCE")
+        val WINDOW_EVENTS = setOf("CAPTURE_MODE", "CAPTURED", "CAPTURE_FAILED", "CAPTURE_TIMEOUT",
+            "FRAME_REJECTED", "OBSERVED", "SEARCH_SUBMIT", "SEARCH_BOTTOM_OK", "SEARCH_CONFIRM_BLOCKED",
+            "IME_ACTION", "IME_VISUAL_SKIPPED", "WINDOW_PILOT_END", "RUN_END",
+            "WRITE_INPUT_CONNECTION", "WRITE_ACCESSIBILITY_NODE", "NAME_IME_OK", "NAME_IME_DISMISS",
+            "TAP_BLOCKED", "NAME_OK_NODE", "NAME_OK_TOUCH", "NAME_SAVED")
+        val RETAINED_EVENTS = setOf("PENCIL_DETECTION", "NAME_OK_NODE", "NAME_OK_TOUCH", "NAME_OK_GESTURE",
+            "NAME_SAVED", "NAME_EDIT_RECOVERY", "CAPTURE_MODE", "SEARCH_SUBMIT", "SEARCH_BOTTOM_OK",
+            "NAME_IME_OK", "NAME_IME_DISMISS", "WRITE_INPUT_CONNECTION", "WRITE_ACCESSIBILITY_NODE",
+            "CAPTURE_FAILED", "WINDOW_PILOT_END", "RUN_END")
     }
 }

@@ -8,6 +8,7 @@ import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
+import android.widget.Button
 import android.widget.ScrollView
 import android.widget.TextView
 import com.example.pokemonivreader.overlayqueue.GoAutomationMetrics
@@ -36,6 +37,63 @@ internal object DiagnosticLogDialog {
             android.widget.Toast.makeText(context,"${title}をコピーしました",android.widget.Toast.LENGTH_SHORT).show()
         }
         return dialog
+    }
+
+    fun showAutomationTabs(context: Context, automation: String, goWindow: String,
+        export: () -> Unit): AlertDialog {
+        val titles = listOf("自動入力", "GO単体撮影")
+        val reports = listOf(automation, goWindow)
+        val tabs = LinearLayout(context)
+        val text = TextView(context).apply {
+            textSize = 13f
+            setTextIsSelectable(true)
+            val padding = (12 * resources.displayMetrics.density).toInt()
+            setPadding(padding, padding, padding, padding)
+        }
+        val scroll = ScrollView(context).apply { addView(text) }
+        var selected = 0
+        val buttons = titles.map { title -> Button(context).apply { this.text = title; isAllCaps = false } }
+        fun select(index: Int) {
+            selected = index
+            text.text = reports[index]
+            buttons.forEachIndexed { i, button ->
+                button.isSelected = i == index
+                button.isEnabled = i != index
+            }
+            scroll.scrollTo(0, 0)
+        }
+        buttons.forEachIndexed { i, button ->
+            button.setOnClickListener { select(i) }
+            tabs.addView(button, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        val toolbar = LinearLayout(context)
+        fun copyButton(label: String, report: () -> Pair<String, String>) = Button(context).apply {
+            text = label
+            isAllCaps = false
+            setOnClickListener {
+                val (title, content) = report()
+                ClipboardCopy.write(context, title, content)
+                android.widget.Toast.makeText(context, "ログをコピーしました", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+        toolbar.addView(copyButton("表示中をコピー") { titles[selected] to reports[selected] },
+            LinearLayout.LayoutParams(0, -2, 1f))
+        toolbar.addView(copyButton("両方をコピー") {
+            "自動入力とGO単体撮影" to titles.indices.joinToString("\n\n") { "${titles[it]}\n${reports[it]}" }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(tabs)
+            addView(toolbar)
+            addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        select(0)
+        return AlertDialog.Builder(context).setTitle("自動入力の停止ログ・実行履歴")
+            .setView(body).setPositiveButton("閉じる", null)
+            .setNeutralButton("ログを出力") { _, _ -> export() }.create().also {
+                it.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                it.show()
+            }
     }
 
     fun showEntries(
