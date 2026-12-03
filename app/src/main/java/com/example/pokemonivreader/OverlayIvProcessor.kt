@@ -375,7 +375,7 @@ internal object OverlayIvProcessor {
         val bottom = maxOf(y1, y2).coerceAtMost(.53)
         if (right - left < .2 || bottom - top < .12) return null
         val pixels = samplePixels(frame, left, top, right, bottom, 96, 40)
-        return ReaderSceneFingerprint.stable(CaptureGate.Signature(pixels, intArrayOf(960, 960, 960, 960)))
+        return CaptureGate.Signature(pixels, intArrayOf(960, 960, 960, 960))
     }
 
     private fun samplePixels(frame:Image,x1:Double,y1:Double,x2:Double,y2:Double,w:Int,h:Int):IntArray {

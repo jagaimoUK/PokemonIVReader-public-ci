@@ -407,7 +407,7 @@ class ScreenCaptureService : Service() {
                     if (autoReading && (automaticFrame?.at?.let { now-it >= 150L } != false || boxPageRequest.get() != null)) {
                         val appraisal = OverlayIvProcessor.hasAppraisalBars(this, image, panelCoordinates)
                         val viewport = activeBoxGrid?.takeUnless { appraisal }?.let {
-                            OverlayIvProcessor.boxViewportSignature(image, it)
+                            OverlayIvProcessor.boxViewportSignature(image, it)?.let(ReaderSceneFingerprint::stable)
                         }
                         automaticFrame = ReaderAutoScan.Frame(signature, now, appraisal, viewport)
                     }
