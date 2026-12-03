@@ -74,6 +74,10 @@ This file applies to all AI coding assistants and automation operating in this r
   - 進行状況・関連ブランチの正本：https://github.com/jagaimoUK/pokemoniv/blob/main/AGENTS.md
   - 読み取りアプリ連携要件は同指示書 第9章 を参照し、Web 側の変更だけで既存契約を満たせる場合は不要な Android 改修を行わない。
 
+- **読み取りアプリのBOX CP未認識・部分再収集**
+  - [承認済み開発指示・機能別仕様](docs/automation-check-policy.md#box-cp未認識部分再収集)
+  - 読み取りアプリのBOX CP収集・個体値読み取りを変更するときは、この節と担当PRの最新引き継ぎを確認する。
+
 ## AI間の作業場所・再開地点の共有（2026-12-02）
 
 厳選アプリと読み取りアプリ、ChatGPT・Codex・Antigravityに共通して適用する。Notionの既存「ポケモンアプリプロジェクト管理所」内のタスクデータベースを作業場所の正本とし、別の作業管理DBを新設しない。

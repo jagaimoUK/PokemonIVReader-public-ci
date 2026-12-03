@@ -1,5 +1,6 @@
 package com.example.pokemonivreader
 
+import android.graphics.Bitmap
 import android.graphics.Rect
 import org.junit.Assert.*
 import org.junit.Test
@@ -107,5 +108,55 @@ class BoxGridCpReaderTest {
         assertTrue(history.contains("Page 1"))
         assertTrue(history.contains("重複2行"))
         assertTrue(history.contains("上端見切れ1行スキップ"))
+    }
+    @Test fun cropRecoveryEnhancesOnlyUnresolvedSlotsAndLeavesKnownCpAlone() {
+        val rows = listOf(BoxGridCpReader.BoxRow(listOf(null, 500, null), 150, occupiedCount = 3))
+        val image = Bitmap.createBitmap(900, 500, Bitmap.Config.ARGB_8888)
+        val widths = mutableListOf<Int>()
+        var repaired: List<BoxGridCpReader.BoxRow>? = null
+        BoxGridCpReader.recoverSlots(image, 0, 900, 500, rows, BoxGridCpReader.missingSlots(rows),
+            read = { crop, emit ->
+                widths.add(crop.width)
+                val cp = when (widths.size) {
+                    1 -> 600
+                    3 -> 400
+                    else -> null
+                }
+                emit(cp?.let {
+                    listOf(BoxGridCpReader.RecognizedLine("CP$it", 15, crop.height / 2 - 5, 140, crop.height / 2 + 5))
+                }.orEmpty())
+            }) { repaired = it }
+        assertEquals(listOf(300, 300, 600), widths)
+        assertEquals(listOf(600, 500, 400), repaired?.single()?.cps)
+        assertFalse(image.isRecycled)
+        image.recycle()
+    }
+
+    @Test fun recognizesOccupiedTrailingSlotsAndBlankCpRowsWithoutCountingEmptyColumns() {
+        val rows = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, null), 90))
+        val unreadLabel = BoxGridCpReader.RecognizedLine("CP", 35, 275, 65, 305)
+        val occupied = BoxGridCpReader.withOccupiedSlots(rows, listOf(unreadLabel), 900, 610) { x, y ->
+            if (x in 710..780 && y in 155..210) 0xff553366.toInt() else 0xffeeeeee.toInt()
+        }
+        assertEquals(listOf(3, 1), occupied.map { it.occupiedCount })
+        val collector = BoxGridCpReader.Collector()
+        collector.appendPage(occupied)
+        assertEquals(listOf(500, 400, null, null), collector.flattenedCps())
+        assertEquals(setOf(BoxGridCpReader.Slot(0, 2), BoxGridCpReader.Slot(1, 0)),
+            BoxGridCpReader.missingSlots(occupied))
+    }
+
+    @Test fun uniqueScrolledPageFillsOnlyItsGapAndRejectsDuplicateAnchorsReordersAndDeletion() {
+        val collector = BoxGridCpReader.Collector()
+        collector.restore(listOf(101, null, 300, 101, null, 300, 800, 801, 802))
+        val ambiguous = listOf(BoxGridCpReader.BoxRow(listOf(101, 200, 300), 125))
+        assertNull(collector.locatePage(ambiguous))
+        val matched = ambiguous + BoxGridCpReader.BoxRow(listOf(800, 801, 802), 340)
+        assertEquals(1, collector.locatePage(matched))
+        collector.repairPage(matched, 1)
+        assertEquals(listOf(101, null, 300, 101, 200, 300, 800, 801, 802), collector.flattenedCps())
+        assertNull(collector.locatePage(listOf(matched.first().copy(cps = listOf(300, 200, 101)), matched.last())))
+        assertNull(collector.locatePage(listOf(matched.first(), matched.last().copy(cps = listOf(800, 801), occupiedCount = 2))))
+        assertFalse(collector.fill(0, 555))
     }
 }

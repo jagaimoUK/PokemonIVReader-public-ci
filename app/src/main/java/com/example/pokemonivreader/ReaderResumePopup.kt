@@ -1,5 +1,6 @@
 package com.example.pokemonivreader
 
+import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -18,6 +19,7 @@ import android.widget.TextView
 internal class ReaderResumePopup(private val context: Context) {
     private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var root: View? = null
+    private var cpInput: AlertDialog? = null
 
     val isShowing: Boolean get() = root != null
 
@@ -53,8 +55,12 @@ internal class ReaderResumePopup(private val context: Context) {
             currentState = s
             titleView.text = "ボックス読取 停止（${s.progressSummary()}）"
             val hint = s.nextResumeHint()?.let { "\n$it" } ?: ""
-            guideView.text = "次は下から ${s.nextTargetLabel()}$hint\nGOでその個体の詳細か評価画面を開いて再開してください。\n$stopReasonText"
-            skipBtn.visibility = if (onSkip != null && s.cpIndex > 0) View.VISIBLE else View.GONE
+            guideView.text = if (s.collectingCps) {
+                "Pokémon GOで同じボックス一覧を表示してください。取得済みCPから再開します。\n$stopReasonText"
+            } else {
+                "次は ${s.nextTargetLabel()}$hint\nPokémon GOでその個体の詳細か評価画面を開いて再開してください。\n$stopReasonText"
+            }
+            skipBtn.visibility = if (onSkip != null && !s.collectingCps && s.cpIndex > 0) View.VISIBLE else View.GONE
         }
 
         val container = LinearLayout(context).apply {
@@ -70,7 +76,7 @@ internal class ReaderResumePopup(private val context: Context) {
             gravity = Gravity.CENTER_VERTICAL
         }
         val resumeBtn = TextView(context).apply {
-            text = "この個体から再開"
+            text = if (state.collectingCps) "CP収集を再開" else "この個体から再開"
             textSize = 13f
             gravity = Gravity.CENTER
             minHeight = dp(40)
@@ -131,7 +137,10 @@ internal class ReaderResumePopup(private val context: Context) {
         attachBottom(container)
     }
 
-    fun showBoxCpGaps(positions: List<String>, onDecision: (BoxReverseAutoScan.BoxCpDecision) -> Unit): Boolean {
+    fun showBoxCpGaps(
+        review: BoxReverseAutoScan.BoxCpReview,
+        onDecision: (BoxReverseAutoScan.BoxCpDecision) -> Unit,
+    ): Boolean {
         if (!Settings.canDrawOverlays(context)) return false
         dismiss()
         val container = LinearLayout(context).apply {
@@ -139,47 +148,92 @@ internal class ReaderResumePopup(private val context: Context) {
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = rounded(Color.argb(245, 34, 49, 42), 16)
         }
-        val title = TextView(context).apply {
-            text = "ボックス一覧でCP未認識 ${positions.size}体"
+        container.addView(TextView(context).apply {
+            text = "ボックスCP未認識 ${review.missing.size}件"
             textSize = 14f
             setTextColor(Color.WHITE)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-        }
-        val explanation = TextView(context).apply {
-            text = "通知が消えてから一覧を再読取できます。評価へ進むと、未認識のCPを各個体の評価画面で読み取ります。"
-            textSize = 12f
-            setTextColor(Color.rgb(214, 232, 222))
-        }
-        val list = android.widget.ScrollView(context).apply {
-            addView(TextView(context).apply {
-                text = positions.joinToString("\n")
+        })
+        review.message?.let { message ->
+            container.addView(TextView(context).apply {
+                text = message
                 textSize = 12f
-                setTextColor(Color.WHITE)
+                setTextColor(Color.rgb(214, 232, 222))
             })
         }
-        val actions = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
+        if (review.missing.isNotEmpty()) {
+            val positions = android.widget.ScrollView(context).apply {
+                addView(TextView(context).apply {
+                    text = review.missing.joinToString("\n") { it.label }
+                    textSize = 12f
+                    setTextColor(Color.WHITE)
+                })
+            }
+            container.addView(positions, LinearLayout.LayoutParams(-1, dp((review.missing.size * 32).coerceIn(30, 100))))
         }
-        listOf(
-            BoxReverseAutoScan.BoxCpDecision.RETRY_LIST to "一覧を再読取",
-            BoxReverseAutoScan.BoxCpDecision.CONTINUE to "評価へ進む",
-            BoxReverseAutoScan.BoxCpDecision.STOP to "停止",
-        ).forEach { (decision, label) ->
-            actions.addView(android.widget.Button(context).apply {
+
+        fun addAction(row: LinearLayout, label: String, enabled: Boolean = true, run: () -> Unit) {
+            row.addView(android.widget.Button(context).apply {
                 text = label
-                setOnClickListener {
-                    dismiss()
-                    onDecision(decision)
-                }
-            })
+                textSize = 12f
+                isEnabled = enabled
+                setOnClickListener { run() }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        container.addView(title)
-        container.addView(explanation)
-        container.addView(list, LinearLayout.LayoutParams(-1, dp((positions.size * 20).coerceIn(24, 120))))
-        container.addView(actions)
+        val primary = LinearLayout(context)
+        val secondary = LinearLayout(context)
+        addAction(primary, "現在の画面から再収集") { onDecision(BoxReverseAutoScan.BoxCpDecision.Recollect) }
+        addAction(primary, "未認識のままCP収集を続ける", review.canContinueCollection) {
+            onDecision(BoxReverseAutoScan.BoxCpDecision.ContinueCollection)
+        }
+        addAction(secondary, "個体値読み取りへ進む") { onDecision(BoxReverseAutoScan.BoxCpDecision.StartIv) }
+        val identifiable = review.missing.groupBy { it.label }.values.mapNotNull { it.singleOrNull() }
+        addAction(secondary, "CPを手入力する", identifiable.isNotEmpty()) { showCpInput(identifiable, onDecision) }
+        container.addView(primary)
+        container.addView(secondary)
         attachBottom(container)
         return isShowing
+    }
+
+    private fun showCpInput(
+        slots: List<BoxReverseAutoScan.MissingCp>,
+        onDecision: (BoxReverseAutoScan.BoxCpDecision) -> Unit,
+    ) {
+        val targets = android.widget.Spinner(context).apply {
+            adapter = android.widget.ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item,
+                slots.map { it.label })
+        }
+        val input = android.widget.EditText(context).apply {
+            hint = "CP"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            filters = arrayOf(android.text.InputFilter.LengthFilter(5))
+        }
+        val fields = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), 0)
+            addView(targets)
+            addView(input)
+        }
+        val dialog = AlertDialog.Builder(context)
+            .setTitle("CPを手入力する")
+            .setView(fields)
+            .setNegativeButton("キャンセル", null)
+            .setPositiveButton("保存", null)
+            .create()
+        dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        dialog.setOnDismissListener { if (cpInput === dialog) cpInput = null }
+        cpInput = dialog
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val cp = input.text.toString().toIntOrNull()
+            if (cp == null || cp !in 10..99999) {
+                input.error = "CPは10〜99999で入力してください"
+            } else {
+                val index = slots[targets.selectedItemPosition].index
+                dialog.dismiss()
+                onDecision(BoxReverseAutoScan.BoxCpDecision.EnterCp(index, cp))
+            }
+        }
     }
 
     fun showBoxCompleted(
@@ -421,6 +475,8 @@ internal class ReaderResumePopup(private val context: Context) {
     }
 
     fun dismiss() {
+        cpInput?.dismiss()
+        cpInput = null
         val view = root ?: return
         root = null
         runCatching { wm.removeViewImmediate(view) }

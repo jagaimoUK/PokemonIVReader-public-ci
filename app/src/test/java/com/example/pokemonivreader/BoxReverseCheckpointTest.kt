@@ -37,7 +37,7 @@ class BoxReverseCheckpointTest {
         assertEquals(2, loaded.remaining)
         assertEquals(2, loaded.currentOrdinal)
         assertNull(loaded.nextCp)
-        assertEquals("2/3体目（一覧でCP未認識・上から1行目・中央）", loaded.nextTargetLabel())
+        assertEquals("2/3体目（一覧でCP未認識・中央列（同じ行 左CP1500／右CP400））", loaded.nextTargetLabel())
     }
 
     @Test fun skippedMovesToPreviousIndividualAndClearsAtHead() {
@@ -76,10 +76,26 @@ class BoxReverseCheckpointTest {
         assertTrue(hint.contains("直前保存: 1体目 (CP400)"))
         assertTrue(hint.contains("その先の目印（一覧CP） 3体目・CP1500"))
     }
-    @Test fun missingCpUsesTheNearerEndAndTheRowImmediatelyAbove() {
+    @Test fun missingCpUsesSurroundingCpsWithoutAnOrdinalRow() {
         val cps = listOf(300, 301, 302, 400, 401, 402, 500, null, 502)
-        assertEquals("下から1行目・中央（上の行 CP400／CP401／CP402 の下）",
+        assertEquals("中央列（上 左CP400／中CP401／右CP402、同じ行 左CP500／右CP502）",
             BoxReverseCheckpoint.missingCpPosition(cps, 7))
     }
 
+    @Test fun persistsPartialCollectionAndSavedIvSlotsAndReadsOldJson() {
+        val partial = BoxReverseCheckpoint.State(listOf(1500, null, 400), 1, 1,
+            collectingCps = true, collectionComplete = false, readSlots = setOf(2), pendingPage = true)
+        assertTrue(checkpoint.save(partial))
+        assertEquals(partial, checkpoint.load())
+        assertTrue(checkpoint.load()!!.progressSummary().contains("未認識 1件・未収集あり"))
+
+        val context = RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("reader_box_reverse_v1", Context.MODE_PRIVATE).edit()
+            .putString("box_reverse_checkpoint_v1", """{"cps":[1500,null,400],"cpIndex":1,"saved":1}""").commit()
+        val old = checkpoint.load()!!
+        assertEquals(listOf(1500, null, 400), old.collectedCps)
+        assertFalse(old.collectingCps)
+        assertTrue(old.collectionComplete)
+        assertNull(old.readSlots)
+    }
 }
