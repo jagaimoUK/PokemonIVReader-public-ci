@@ -1,11 +1,16 @@
 package com.example.pokemonivreader
 
 import android.graphics.Rect
+import java.text.Normalizer
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Find the solid pale-green background on both sides of a selected BOX card.
  * Skip the middle of the card, where green Pokémon sprites and icons can appear. */
 internal object BoxGridSelection {
+    private val bulkTagWithCount = Regex("(?:^|\\s)(?:tag|タグ)\\s*\\(\\s*[0-9]+\\s*\\)$", RegexOption.IGNORE_CASE)
+    private val bulkTagWord = Regex("^(?:tag|タグ)$", RegexOption.IGNORE_CASE)
+    private val bulkCountOnly = Regex("^\\(\\s*[0-9]+\\s*\\)$")
     data class Slot(
         val tap: Pair<Float, Float>,
         val left: List<Pair<Int, Int>>,
@@ -39,6 +44,46 @@ internal object BoxGridSelection {
             }
         }
         return Grid(width, height, slots)
+    }
+
+    fun hasSelectionBar(
+        lines: List<BoxGridCpReader.RecognizedLine>,
+        width: Int,
+        height: Int,
+    ): Boolean {
+        if (width <= 0 || height <= 0 || lines.isEmpty()) return false
+        val minTop = (height * 0.70f).roundToInt()
+        val maxLineHeight = (height * 0.12f).roundToInt().coerceAtLeast(24)
+        val bottomLines = lines.filter { line ->
+            line.top >= minTop && line.bottom <= height &&
+                line.left >= 0 && line.right <= width &&
+                line.height <= maxLineHeight
+        }
+        if (bottomLines.isEmpty()) return false
+        val normalized = bottomLines.map { line ->
+            line to Normalizer.normalize(line.text, Normalizer.Form.NFKC).trim()
+        }
+        if (normalized.any { (_, text) -> bulkTagWithCount.containsMatchIn(text) }) return true
+        val tagWords = normalized.filter { (_, text) -> bulkTagWord.matches(text) }
+        val counts = normalized.filter { (_, text) -> bulkCountOnly.matches(text) }
+        return tagWords.any { (tag, _) ->
+            counts.any { (count, _) ->
+                val rowHeight = maxOf(tag.height, count.height)
+                val maxGap = maxOf(rowHeight * 2, (width * 0.15f).roundToInt())
+                abs(count.centerY - tag.centerY) <= rowHeight &&
+                    count.left - tag.right in -rowHeight / 3..maxGap
+            }
+        }
+    }
+
+    fun detectMarked(
+        grid: Grid,
+        lines: List<BoxGridCpReader.RecognizedLine>,
+        pixel: (Int, Int) -> Int,
+    ): Marked? {
+        if (!hasSelectionBar(lines, grid.width, grid.height)) return null
+        val points = marked(grid, pixel).takeIf { it.isNotEmpty() } ?: return null
+        return Marked(grid, points, labelInk(grid, pixel))
     }
 
     fun marked(grid: Grid, pixel: (Int, Int) -> Int): List<Pair<Float, Float>> =
