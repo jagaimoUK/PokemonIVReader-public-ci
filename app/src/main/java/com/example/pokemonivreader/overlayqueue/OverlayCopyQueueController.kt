@@ -1633,6 +1633,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                     store.recordKeepTag(item.id)
                 saved && store.clearManualCheckpoint(item.id, session)
             }.getOrDefault(false)
+            if (ok && !search) store.item(item.id, session)?.let { itemsById[item.id] = it }
             setInputStatus(when {
                 !recorded -> "ゲーム操作は完了しましたが、読み取りアプリで記録できませんでした"
                 ok && search -> "検索式を入力しました。GOで対象を選んでください"
