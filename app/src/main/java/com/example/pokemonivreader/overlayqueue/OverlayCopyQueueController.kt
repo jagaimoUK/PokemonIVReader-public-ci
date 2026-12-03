@@ -444,7 +444,10 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         OverlayQueuePresentation.build(items, ::prevPlanKey).map { step ->
             step.expression?.let {
                 val scope = cleanupSourceScope(it)
-                step.copy(expression = scope.manual, automaticCleanup = scope.automatic)
+                // Prev-group rows can be regrouped after a catalog update. Their
+                // positions must not change which cleanup command was completed.
+                val key = com.example.pokemonivreader.ReaderAutomationStore.digest(it)
+                step.copy(expression = scope.manual, automaticCleanup = scope.automatic, cleanupProgressKey = key)
             } ?: step
         }
 
@@ -926,12 +929,13 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             }
             while (nextDiscard < discardQueries.size) {
                 val index = nextDiscard++
-                if (discardProgress.isComplete(index)) continue
+                val key = index.toString() // The confirmed batch and its discard order are immutable.
+                if (discardProgress.isComplete(key)) continue
                 val scope = cleanupSourceScope(discardQueries[index])
                 val batch = cleanupBatch(scope.automatic, batchId, GoSendWorkflow.Mode.READER_DISCARD)
                 if (batch == null) {
                     GoAutomationMetrics(app).recordCleanupPreSearch("READER_DISCARD", "cleanup_protection_unavailable")
-                    if (!discardProgress.hold(index)) {
+                    if (!discardProgress.hold(key)) {
                         stop("整理の保留を保存できませんでした")
                         return
                     }
@@ -939,7 +943,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 }
                 val complete = onceWhileCurrent(::current) { ok, message ->
                     if (!ok) stop(message)
-                    else if (!discardProgress.complete(index)) stop("sendの進捗を保存できませんでした")
+                    else if (!discardProgress.complete(key)) stop("sendの進捗を保存できませんでした")
                     else panel?.post { next() }
                 }
                 if (!cleanupRequester(batch, { id -> id == batchId && current() }, complete)) {
@@ -948,14 +952,15 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 }
                 return
             }
+            val held = discardQueries.indices.count { discardProgress.isHeld(it.toString()) }
             val message = buildString {
-                if (discardProgress.heldCount > 0)
-                    append("自動整理を終了しました。整理${discardProgress.heldCount}件を保留しました")
+                if (held > 0)
+                    append("自動整理を終了しました。整理${held}件を保留しました")
                 else append("今回の厳選・send付与・お気に入り解除が完了しました。要確認個体は保持しています")
                 if (skippedGroups > 0) append("。未解除の前回タグが${skippedGroups}グループ残っています")
             }
             stop(message)
-            if (discardProgress.heldCount == 0) finishOnSendResults(session, message)
+            if (held == 0) finishOnSendResults(session, message)
         }
         retryAction={startAutomationBatch()}
         inputPending = true
@@ -1824,7 +1829,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             return
         }
         val progress = overlayCleanupProgress()
-        var nextIndex = minOf(index, progress.firstHeld() ?: index)
+        val previousHold = steps.indexOfFirst { progress.isHeld(it.cleanupProgressKey) }
+        var nextIndex = if (previousHold < 0) index else minOf(index, previousHold)
         sequenceRunning = true
         val generation = continuousGeneration
         val batchId = "overlay-$session-$generation"
@@ -1839,11 +1845,12 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             while (nextIndex < steps.size) {
                 val at = nextIndex++
                 val row = steps[at]
-                if (row.expression == null || progress.isComplete(at)) continue
+                val key = row.cleanupProgressKey ?: continue
+                if (progress.isComplete(key)) continue
                 val batch = cleanupBatch(row.automaticCleanup, batchId, GoSendWorkflow.Mode.OVERLAY_CLEANUP)
                 if (batch == null) {
                     metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "cleanup_protection_unavailable")
-                    if (!progress.hold(at)) {
+                    if (!progress.hold(key)) {
                         stop("整理の保留を保存できませんでした")
                         return
                     }
@@ -1857,7 +1864,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 if (moved) refresh(reload = false) else refreshInputControls()
                 val complete = onceWhileCurrent(::current) { ok, message ->
                     if (!ok) stop(message)
-                    else if (!progress.complete(at)) stop("整理の進捗を保存できませんでした")
+                    else if (!progress.complete(key)) stop("整理の進捗を保存できませんでした")
                     else panel?.post { next() }
                 }
                 if (!cleanupRequester(batch, { id -> id == batchId && current() }, complete)) {
@@ -1870,12 +1877,12 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             }
             retryAction = null
             stopContinuous()
-            val held = progress.firstHeld()
-            cursor.moveTo(held ?: steps.size, steps.size)
+            val held = steps.indices.filter { progress.isHeld(steps[it].cleanupProgressKey) }
+            cursor.moveTo(held.firstOrNull() ?: steps.size, steps.size)
             saveFlow()
-            if (held != null) {
+            if (held.isNotEmpty()) {
                 refresh(reload = false)
-                setInputStatus("自動整理を終了しました。整理${progress.heldCount}件を保留しました")
+                setInputStatus("自動整理を終了しました。整理${held.size}件を保留しました")
             } else finishOnSendResults(session, "自動整理とsendタグ・お気に入りの確認が完了しました")
         }
         retryAction = { requestCommand(step, index, directlyStarted) }

@@ -908,9 +908,9 @@ class OverlayAutoInputTest {
         assertEquals(listOf("36&0attack&3defense&4hp&cp600&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#pending"), queries)
         val prefs = context.getSharedPreferences("automation_apply_v1", 0)
         val progress = CleanupProgress(prefs, "discard_v1")
-        assertEquals(0, progress.firstHeld())
-        assertFalse(progress.isComplete(0))
-        assertTrue(progress.isComplete(1))
+        assertTrue(progress.isHeld("0"))
+        assertFalse(progress.isComplete("0"))
+        assertTrue(progress.isComplete("1"))
         c.startAutomationBatch()
         drainNext()
         assertEquals(1, queries.size)
@@ -1055,15 +1055,19 @@ class OverlayAutoInputTest {
                 .single { it.text.toString().startsWith("自動整理") }.performClick()
         }
         attach()
+        val list = c.javaClass.getDeclaredField("list").apply { isAccessible = true }.get(c) as android.widget.ListView
+        val (first, second) = (0 until list.adapter.count).mapNotNull {
+            (list.adapter.getItem(it) as OverlayQueuePresentation.Step).cleanupProgressKey
+        }
         startFirstCleanup()
         assertEquals(listOf("88&alola&shadow&!#prev&!#subprev&!#curr&!#tallest&!#pending"), calls)
         completed(true, "整理済み")
         drainNext()
         val prefs = context.getSharedPreferences("overlay_queue_placement", 0)
         val progress = CleanupProgress(prefs, "flow_${session}_cleanup_v1")
-        val held = checkNotNull(progress.firstHeld())
-        assertFalse(progress.isComplete(held))
-        assertTrue(progress.isComplete(held + 1))
+        assertTrue(progress.isHeld(first))
+        assertFalse(progress.isComplete(first))
+        assertTrue(progress.isComplete(second))
         assertNotNull(panel())
         val starred = GoAutomationMetrics(context).latestErrorBundleReport()!!
         assertTrue(starred.contains("stage=CLEANUP_PRE_SEARCH"))
@@ -1075,7 +1079,7 @@ class OverlayAutoInputTest {
         startFirstCleanup()
         drainNext()
         assertEquals(1, calls.size)
-        assertEquals(held, CleanupProgress(prefs, "flow_${session}_cleanup_v1").firstHeld())
+        assertTrue(CleanupProgress(prefs, "flow_${session}_cleanup_v1").isHeld(first))
     }
 
     @Test fun manualSearchConvertsNumericDexToSpeciesName() {
