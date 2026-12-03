@@ -547,14 +547,15 @@ class BoxReverseAutoScanTest {
         assertTrue(doneResult?.second == true)
     }
 
-    @Test fun doesNotTreatDuplicateOcrAsProofOfTheBottom() {
+    @Test fun identicalCpPageAfterMotionIsNotAssignedToTheSavedPage() {
         val main = Handler(Looper.getMainLooper())
         var sig = signature(0x11111111)
         var appraisal = false
         var scrolls = 0
         var pageReads = 0
         val capturedCps = mutableListOf<Int?>()
-        var doneResult: Pair<String, Boolean>? = null
+        var reviewShown: BoxReverseAutoScan.BoxCpReview? = null
+        var checkpoint: BoxReverseAutoScan.ResumeState? = null
 
         val port = object : BoxReverseAutoScan.Port {
             override fun foreground() = true
@@ -586,18 +587,22 @@ class BoxReverseAutoScanTest {
                 result(true)
             }
             override fun hint(message: String) {}
+            override fun reviewBoxCps(review: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
+                reviewShown = review
+            }
+            override fun saveCheckpoint(state: BoxReverseAutoScan.ResumeState) { checkpoint = state }
         }
 
-        val scan = BoxReverseAutoScan(main, port) { msg, completed ->
-            doneResult = msg to completed
-        }
+        val scan = BoxReverseAutoScan(main, port) { _, _ -> }
         scan.start()
         advance(15_000)
 
         assertEquals(3, pageReads)
-        assertEquals(3, scrolls)
-        assertEquals(listOf(300, 400, 500), capturedCps)
-        assertTrue(doneResult?.second == true)
+        assertEquals(1, scrolls)
+        assertTrue(capturedCps.isEmpty())
+        assertNotNull(reviewShown?.message)
+        assertEquals(listOf(500, 400, 300), checkpoint?.collectedCps)
+        assertEquals(true, checkpoint?.pendingPage)
     }
 
     @Test fun stopsWithFrameUnavailableInsteadOfHangingWhenInitialBoxFrameIsNull() {
@@ -698,7 +703,8 @@ class BoxReverseAutoScanTest {
         assertEquals(1, holdCalls)
         assertEquals(1, reopenCalls)
         assertEquals(listOf(100), capturedCps)
-        assertEquals(true, doneResult?.second)
+        assertEquals(false, doneResult?.second)
+        assertTrue(doneResult!!.first.contains("未保存"))
     }
 
     @Test fun stopsWhenReadFailsAndPendingTagFails() {
@@ -741,52 +747,156 @@ class BoxReverseAutoScanTest {
         assertEquals(false, doneResult?.second)
         assertTrue(doneResult?.first?.contains("#pendingタグも付けられませんでした") == true)
     }
-    @Test fun rereadsAnUnreadCpWhileScrollingBackBeforeOpeningLastCard() {
-        val main = Handler(Looper.getMainLooper())
-        var tapped = false
-        var review: ((BoxReverseAutoScan.BoxCpDecision) -> Unit)? = null
-        var view = 1
-        var reopened = false
-        var refreshed = false
-        val port = object : BoxReverseAutoScan.Port {
-            override fun foreground() = true
-            override fun frame() = ReaderAutoScan.Frame(signature(if (view == 1) 0x44444444 else 0x66666666), SystemClock.elapsedRealtime(), false)
-            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
-                if (reopened && view == 0) refreshed = true
-                result(BoxReverseAutoScan.BoxPageResult(
-                    listOf(BoxGridCpReader.BoxRow(listOf(500, if (refreshed) 400 else null, 300), 100)), 400f to 300f))
-            }
-            override fun reviewMissingBoxCps(positions: List<String>, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
-                assertEquals(listOf("上から1行目・中央"), positions)
-                review = result
-            }
-            override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
-            override fun scrollBox(up: Boolean, careful: Boolean, result: (Boolean) -> Unit) {
-                assertTrue(careful)
-                if (up) {
-                    reopened = true
-                    view = 0
-                } else view = 1
-                result(true)
-            }
-            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
-                tapped = true
-                result(true)
-            }
-            override fun openAppraisal(result: (Boolean) -> Unit) = result(false)
-            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) = error("unexpected capture")
-            override fun swipeRight(result: (Boolean) -> Unit) = error("unexpected swipe")
-            override fun hint(message: String) {}
+    private class PartialBoxPort : BoxReverseAutoScan.Port {
+        var signature = CaptureGate.Signature(IntArray(400) { 0x44444444 })
+        var rows = listOf(BoxGridCpReader.BoxRow(listOf(500, null, 300), 100))
+        var recaptured = rows
+        var manualRows = rows
+        var localCp: Int? = null
+        var recaptures = 0
+        var localAttempts = 0
+        var manualReads = 0
+        var scrolls = 0
+        var taps = 0
+        var checkpoint: BoxReverseAutoScan.ResumeState? = null
+        var review: BoxReverseAutoScan.BoxCpReview? = null
+        var decision: ((BoxReverseAutoScan.BoxCpDecision) -> Unit)? = null
+        var returnAvailable = false
+
+        override fun foreground() = true
+        override fun frame() = ReaderAutoScan.Frame(signature, SystemClock.elapsedRealtime(), false)
+        private fun page(value: List<BoxGridCpReader.BoxRow>) = BoxReverseAutoScan.BoxPageResult(
+            value, 400f to 300f, cardTapPoint = { _, col -> (100f + 300f * col) to 300f })
+
+        override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+            result(page(rows).copy(recover = { slots, done ->
+                localAttempts++
+                assertEquals(setOf(BoxGridCpReader.Slot(0, 1)), slots)
+                done(page(rows.map { row -> row.copy(cps = listOf(500, localCp, 300)) }))
+            }))
         }
-        val scan = BoxReverseAutoScan(main, port) { _, _ -> }
+        override fun recaptureBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+            recaptures++
+            result(page(recaptured))
+        }
+        override fun readManualBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+            manualReads++
+            result(page(manualRows))
+        }
+        override fun reviewBoxCps(review: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
+            this.review = review
+            decision = result
+        }
+        override fun showReturnToBox(available: Boolean) { returnAvailable = available }
+        override fun scrollBoxDown(result: (Boolean) -> Unit) { scrolls++; result(true) }
+        override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) { taps++; result(true) }
+        override fun openAppraisal(result: (Boolean) -> Unit) = result(false)
+        override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) =
+            error("unexpected capture")
+        override fun swipeRight(result: (Boolean) -> Unit) = error("unexpected swipe")
+        override fun saveCheckpoint(state: BoxReverseAutoScan.ResumeState) { checkpoint = state }
+        override fun hint(message: String) {}
+    }
+
+    @Test fun localPartialReadStopsBeforeRecaptureAndAutomaticallyStartsIvAtTheBottom() {
+        val port = PartialBoxPort().apply { localCp = 400 }
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
         scan.start()
-        advance(8_000)
-        assertNotNull(review)
-        assertFalse(tapped)
-        review?.invoke(BoxReverseAutoScan.BoxCpDecision.RETRY_LIST)
-        advance(12_000)
-        assertTrue(refreshed)
-        assertTrue(tapped)
+        advance(50)
+        assertEquals(listOf(500, 400, 300), port.checkpoint?.collectedCps)
+        assertEquals(1, port.localAttempts)
+        assertEquals(0, port.recaptures)
+        assertEquals(1, port.scrolls)
+        assertEquals(0, port.taps)
+        advance(5_000)
+        assertEquals(1, port.taps)
+        assertEquals(1, port.localAttempts)
+        assertEquals(0, port.recaptures)
+        assertNull(port.review)
+        scan.cancel()
+    }
+
+    @Test fun oneRecapturePreservesPriorCpsAndRejectsAChangedNeighbour() {
+        val port = PartialBoxPort().apply {
+            recaptured = listOf(BoxGridCpReader.BoxRow(listOf(599, 400, 300), 100))
+        }
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        scan.start()
+        advance(50)
+        assertEquals(1, port.localAttempts)
+        assertEquals(1, port.recaptures)
+        assertEquals(0, port.scrolls)
+        assertEquals(listOf(500, null, 300), port.checkpoint?.collectedCps)
+        assertEquals("中央列（同じ行 左CP500／右CP300）", port.review?.missing?.single()?.label)
+
+        port.manualRows = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, 300), 100))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        assertEquals(listOf(500, 400, 300), port.checkpoint?.collectedCps)
+        assertEquals(1, port.manualReads)
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.ContinueCollection)
+        advance(5_000)
+        assertEquals(1, port.taps)
+        assertEquals(1, port.recaptures)
+        scan.cancel()
+    }
+
+    @Test fun recaptureFillsOnlyTheRequestedSlotAndDoesNotShowManualOptions() {
+        val port = PartialBoxPort().apply {
+            recaptured = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, 300), 102))
+        }
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        scan.start()
+        advance(50)
+        assertEquals(listOf(500, 400, 300), port.checkpoint?.collectedCps)
+        assertEquals(1, port.recaptures)
+        assertEquals(1, port.scrolls)
+        assertNull(port.review)
+        scan.cancel()
+    }
+
+    @Test fun interruptionKeepsMissingCpAndCanEnterItBeforeResumingFromMatchingNeighbours() {
+        val port = PartialBoxPort()
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        scan.start()
+        advance(50)
+        scan.cancel()
+        val checkpoint = port.checkpoint!!
+        assertTrue(checkpoint.collectingCps)
+        assertFalse(checkpoint.collectionComplete)
+
+        val resumed = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        resumed.start(checkpoint)
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.EnterCp(1, 400))
+        assertEquals(listOf(500, 400, 300), port.checkpoint?.collectedCps)
+        // Entering CP for a known slot is ignored.
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.EnterCp(0, 999))
+        assertEquals(listOf(500, 400, 300), port.checkpoint?.collectedCps)
+        port.manualRows = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, 300), 160))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.StartIv)
+        assertEquals(1, port.taps)
+        assertTrue(port.returnAvailable)
+        resumed.requestBoxCollection()
+        assertTrue(port.checkpoint!!.collectingCps)
+        assertEquals(listOf(500, 400, 300), port.checkpoint?.collectedCps)
+        resumed.cancel()
+    }
+
+    @Test fun leavingGapUntilBottomDoesNotRetakePhotoOrAutoStartIv() {
+        val port = PartialBoxPort()
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        scan.start()
+        advance(50)
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.ContinueCollection)
+        advance(5_000)
+        assertTrue(port.checkpoint!!.collectionComplete)
+        assertEquals(1, port.recaptures)
+        assertEquals(0, port.taps)
+        assertNotNull(port.review)
+        assertFalse(port.review!!.canContinueCollection)
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.EnterCp(1, 400))
+        assertEquals(1, port.taps)
+        assertEquals(listOf(500, 400, 300), port.checkpoint?.collectedCps)
         scan.cancel()
     }
 

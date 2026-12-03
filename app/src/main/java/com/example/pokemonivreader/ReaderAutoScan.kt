@@ -7,7 +7,15 @@ import com.example.pokemonivreader.overlayqueue.GoHoldWorkflow
 /** Serial reader: left swipe follows a saved result or a held individual revalidated on screen. */
 internal class ReaderAutoScan(private val handler: Handler, private val port: Port,
     private val done: (String) -> Unit) {
-    data class Frame(val signature: CaptureGate.Signature, val at: Long, val appraisal: Boolean)
+    data class Frame(
+        val signature: CaptureGate.Signature,
+        val at: Long,
+        val appraisal: Boolean,
+        val boxViewport: CaptureGate.Signature? = null,
+    ) {
+        fun sameBoxViewport(other: Frame): Boolean =
+            (boxViewport ?: signature).same(other.boxViewport ?: other.signature)
+    }
     data class Checkpoint(val recordId:String,val signature:CaptureGate.Signature,val saved:Boolean,val count:Int,val held:Boolean=false,
                           val holdState: HoldState = if (held) HoldState.TAGGED else HoldState.NONE)
     enum class HoldState { NONE, CP_MISSING, TAGGING, TAGGED, TAG_FAILED }

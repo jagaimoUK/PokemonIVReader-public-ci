@@ -14,22 +14,39 @@ internal class BoxReverseCheckpoint(context: Context) {
         val saved: Int,
         val lastTapPoint: Pair<Float, Float>? = null,
         val lastSavedLabel: String? = null,
+        val collectingCps: Boolean = false,
+        val collectionComplete: Boolean = true,
+        val uncollectedPage: Boolean = false,
+        val readSlots: Set<Int>? = null,
+        val pendingPage: Boolean = false,
     ) {
         val total: Int get() = collectedCps.size
-        val remaining: Int get() = (cpIndex + 1).coerceIn(0, total)
+        val remaining: Int get() = readSlots?.let { slots -> collectedCps.indices.count { it !in slots } }
+            ?: (cpIndex + 1).coerceIn(0, total)
         val currentOrdinal: Int get() = (total - cpIndex).coerceIn(1, total.coerceAtLeast(1))
         val nextCp: Int? get() = collectedCps.getOrNull(cpIndex)
 
         fun toResumeState(): BoxReverseAutoScan.ResumeState =
-            BoxReverseAutoScan.ResumeState(collectedCps, cpIndex, saved, lastTapPoint, lastSavedLabel = lastSavedLabel)
+            BoxReverseAutoScan.ResumeState(collectedCps, cpIndex, saved, lastTapPoint,
+                lastSavedLabel = lastSavedLabel, collectingCps = collectingCps, collectionComplete = collectionComplete,
+                uncollectedPage = uncollectedPage, readSlots = readSlots, pendingPage = pendingPage)
 
         fun progressSummary(): String = buildString {
+            if (collectingCps) {
+                append("一覧CP ${collectedCps.count { it != null }}件・未認識 ${collectedCps.count { it == null }}件")
+                if (!collectionComplete || uncollectedPage) append("・未収集あり")
+                append("・評価保存 ${saved}体")
+                return@buildString
+            }
             append("評価保存 ${saved}体・残り ${remaining}/${total}体")
             val skipped = (total - remaining - saved).coerceAtLeast(0)
             if (skipped > 0) append("・保留／スキップ ${skipped}体")
         }
 
         fun nextTargetLabel(): String {
+            if (collectingCps) return if (cpIndex in collectedCps.indices) {
+                missingCpPosition(collectedCps, cpIndex)
+            } else "ボックス一覧のCP収集"
             val cp = nextCp?.let { "CP$it" } ?: "一覧でCP未認識"
             val position = if (nextCp == null) missingCpPosition(collectedCps, cpIndex) else boxPosition(cpIndex)
             return "${currentOrdinal}/${total}体目（$cp・$position）"
@@ -61,22 +78,27 @@ internal class BoxReverseCheckpoint(context: Context) {
         val raw = prefs.getString(KEY, null) ?: return null
         val obj = JSONObject(raw)
         val arr = obj.getJSONArray("cps")
-        if (arr.length() == 0) return null
         val cps = List(arr.length()) { idx ->
             if (arr.isNull(idx)) null else arr.getInt(idx)
         }
         val cpIndex = obj.getInt("cpIndex")
-        if (cpIndex !in cps.indices) return null
+        val collectingCps = obj.optBoolean("collectingCps", false)
+        if (cpIndex !in cps.indices && !(collectingCps && cpIndex == -1)) return null
         val saved = obj.optInt("saved", 0).coerceAtLeast(0)
         val tap = if (obj.has("tapX") && obj.has("tapY")) {
             obj.getDouble("tapX").toFloat() to obj.getDouble("tapY").toFloat()
         } else null
         val lastSavedLabel = obj.optString("lastSavedLabel", "").takeIf { it.isNotBlank() }
-        State(cps, cpIndex, saved, tap, lastSavedLabel)
+        val slots = obj.optJSONArray("readSlots")?.let { records ->
+            (0 until records.length()).map { records.getInt(it) }.filter { it in cps.indices }.toSet()
+        }
+        State(cps, cpIndex, saved, tap, lastSavedLabel, collectingCps,
+            obj.optBoolean("collectionComplete", true), obj.optBoolean("uncollectedPage", false), slots,
+            obj.optBoolean("pendingPage", false))
     }.getOrNull()
 
     fun save(state: State): Boolean {
-        if (state.collectedCps.isEmpty() || state.cpIndex !in state.collectedCps.indices) return false
+        if (state.cpIndex !in state.collectedCps.indices && !(state.collectingCps && state.cpIndex == -1)) return false
         val cpsJson = JSONArray()
         for (cp in state.collectedCps) {
             if (cp == null) cpsJson.put(JSONObject.NULL) else cpsJson.put(cp)
@@ -85,6 +107,11 @@ internal class BoxReverseCheckpoint(context: Context) {
             .put("cps", cpsJson)
             .put("cpIndex", state.cpIndex)
             .put("saved", state.saved)
+            .put("collectingCps", state.collectingCps)
+            .put("collectionComplete", state.collectionComplete)
+            .put("uncollectedPage", state.uncollectedPage)
+        state.readSlots?.let { obj.put("readSlots", JSONArray(it.sorted())) }
+        obj.put("pendingPage", state.pendingPage)
         state.lastTapPoint?.let { (x, y) ->
             obj.put("tapX", x.toDouble()).put("tapY", y.toDouble())
         }
@@ -107,17 +134,26 @@ internal class BoxReverseCheckpoint(context: Context) {
             "一覧の開始位置から${index / 3 + 1}行目・${listOf("左", "中央", "右")[index % 3]}"
 
         fun missingCpPosition(cps: List<Int?>, index: Int): String {
+            if (index !in cps.indices) return "一覧のCPを目印にしてください"
             val row = index / 3
-            val fromTop = row + 1
-            val fromBottom = (cps.lastIndex / 3) - row + 1
-            val position = if (fromTop <= fromBottom) "上から${fromTop}行目" else "下から${fromBottom}行目"
             val column = listOf("左", "中央", "右")[index % 3]
-            val above = if (row == 0) emptyList() else cps.subList((row - 1) * 3, row * 3)
-            val anchor = if (above.any { it != null }) {
-                val labels = above.joinToString("／") { it?.let { cp -> "CP$cp" } ?: "未認識" }
-                "（上の行 $labels の下）"
-            } else ""
-            return "$position・$column$anchor"
+            val anchors = (row - 1..row + 1).mapNotNull { nearby ->
+                if (nearby < 0) return@mapNotNull null
+                val values = (0..2).mapNotNull { col ->
+                    val slot = nearby * 3 + col
+                    cps.getOrNull(slot)?.takeIf { slot != index }?.let { "${listOf("左", "中", "右")[col]}CP$it" }
+                }
+                if (values.isEmpty()) null else {
+                    val position = when {
+                        nearby < row -> "上"
+                        nearby > row -> "下"
+                        else -> "同じ行"
+                    }
+                    "$position ${values.joinToString("／")}"
+                }
+            }
+            val target = cps[index]?.let { "CP$it・" }.orEmpty()
+            return "$target${column}列（${anchors.joinToString("、").ifEmpty { "周囲のCP未認識" }}）"
         }
 
         private const val KEY = "box_reverse_checkpoint_v1"
