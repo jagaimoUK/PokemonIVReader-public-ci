@@ -38,6 +38,7 @@ internal class GoAutomationMetrics(context: Context) {
     private fun stageLabel(stage: String): String = when (stage) {
         "PREPARE" -> "開始画面の確認"
         "INPUT" -> "検索入力"
+        "CLEANUP_PRE_SEARCH" -> "整理検索の開始前"
         "RESULTS" -> "検索結果の確認"
         "CHOICE" -> "候補選択待ち"
         "DETAIL" -> "個体詳細の確認"
@@ -54,6 +55,15 @@ internal class GoAutomationMetrics(context: Context) {
         else -> stage
     }
     fun clear() { prefs.edit().clear().apply() }
+
+    fun recordCleanupPreSearch(operation: String, detail: String) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val trace = GoAutomationTrace(operation, now)
+        trace.add(now, "CLEANUP_PRE_SEARCH", "REJECTED", "reason=$detail")
+        recordStop(if (operation == "CLEANUP_MANUAL") "SEARCH" else "BULK",
+            "CLEANUP_PRE_SEARCH", "reason_input", trace = trace, detail = detail)
+    }
+
     /** A bounded event log survives process death. Only allowlisted fields reach disk/export. */
     @Synchronized fun recordStop(
         target: String, stage: String, reason: String, scene: GoWorkflowPolicy.Scene? = null,
@@ -65,7 +75,7 @@ internal class GoAutomationMetrics(context: Context) {
             .put("stage", stage).put("reason", reason).put("observed", scene != null)
             .put("version", version)
         if (detail in failureDetails) entry.put("detailCode", detail)
-        trace?.let { entry.put("trace", it.report()) }
+        trace?.let { entry.put("trace", it.report()).put("id", it.operationId) }
         scene?.let { s ->
             entry.put("list", s.list).put("detail", s.detail).put("rename", s.rename).put("keyboard", s.keyboard)
                 .put("count", s.count?.coerceIn(0, 100000) ?: -1).put("cards", s.cards.size.coerceAtMost(1000))
@@ -87,6 +97,7 @@ internal class GoAutomationMetrics(context: Context) {
         val retained = JSONArray()
         for (index in maxOf(0, old.length() - 19) until old.length()) old.optJSONObject(index)?.let(retained::put)
         val entry = JSONObject().put("id", trace.operationId).put("time", trace.startedWallTime)
+            .put("finished", System.currentTimeMillis())
             .put("version", version).put("ok", ok).put("automation", trace.report())
         if (pilot) entry.put("window", trace.report(windowOnly = true))
         retained.put(entry)
@@ -139,6 +150,10 @@ internal class GoAutomationMetrics(context: Context) {
         val summary: String,
         val detail: String,
         val starred: Boolean = false,
+        val operationId: String? = null,
+        val failed: Boolean = false,
+        val cancelled: Boolean = false,
+        val finishedMs: Long = timeMs,
     )
 
     private fun latestErrorOperationId(entries: JSONArray): String? {
@@ -184,6 +199,10 @@ internal class GoAutomationMetrics(context: Context) {
                 summary = "id=${id.take(8)}... / app=${entry.optString("version")}",
                 detail = "$outcome / app=${entry.optString("version")}\n$report",
                 starred = errorId != null && id == errorId,
+                operationId = id,
+                failed = !ok,
+                cancelled = report.contains("reason=cancelled"),
+                finishedMs = entry.optLong("finished", timeMs),
             )
         }
         return result
@@ -191,20 +210,12 @@ internal class GoAutomationMetrics(context: Context) {
 
     @Synchronized fun automationTabItems(nowMs: Long = System.currentTimeMillis()): List<StopLogItem> {
         val runs = individualRunItems(pilot = false, nowMs = nowMs)
-        val stops = stopLogItems(nowMs)
-        val runFailureTimes = runEntries().let { arr ->
-            (0 until arr.length()).mapNotNull { idx ->
-                arr.optJSONObject(idx)?.takeIf { !it.optBoolean("ok") }?.optLong("time")
-            }
-        }
-        val extraStops = stops.filter { stop ->
-            runFailureTimes.none { kotlin.math.abs(it - stop.timeMs) <= 20_000L }
-        }
-        val combined = (runs + extraStops).sortedByDescending { it.timeMs }
-        if (combined.any { it.starred } || extraStops.isEmpty()) return combined
-        val target = combined.firstOrNull { it in extraStops && !it.detail.contains("reason_cancel") }
-            ?: combined.firstOrNull { it in extraStops }
-        return combined.map { if (it === target) it.copy(starred = true) else it }
+        val runIds = runs.mapNotNull { it.operationId }.toSet()
+        val extraStops = stopLogItems(nowMs).filter { it.operationId !in runIds }
+        val combined = (extraStops + runs).sortedByDescending { it.finishedMs }
+        val target = combined.firstOrNull { it.failed && !it.cancelled }
+            ?: combined.firstOrNull { it.failed }
+        return combined.map { it.copy(starred = it === target) }
     }
 
     @Synchronized fun latestErrorBundleReport(nowMs: Long = System.currentTimeMillis()): String? {
@@ -263,6 +274,11 @@ internal class GoAutomationMetrics(context: Context) {
                     else "$relative（$shortTime） / $target / ${stageLabel(stage)}",
                 summary = summary,
                 detail = detail,
+                operationId = e.optString("id").takeIf(String::isNotEmpty)
+                    ?: Regex("""\bid=([0-9a-f-]{36})\b""").find(e.optString("trace").lineSequence().firstOrNull().orEmpty())
+                        ?.groupValues?.get(1),
+                failed = true,
+                cancelled = reason == "reason_cancel",
             )
         }
         return result
@@ -294,7 +310,7 @@ internal class GoAutomationMetrics(context: Context) {
     companion object {
         private val targets = setOf("SEARCH", "NICKNAME", "BULK")
         private val stopStages = GoIndividualWorkflow.Stage.entries.map { it.name } +
-            listOf("BULK", "RECORD", "SERVICE", "BATCH_ENTRY") + GoPrevResetWorkflow.diagnosticStages +
+            listOf("BULK", "RECORD", "SERVICE", "BATCH_ENTRY", "CLEANUP_PRE_SEARCH") + GoPrevResetWorkflow.diagnosticStages +
             GoSendWorkflow.Stage.entries.map { "SEND_${it.name}" }
         private val detailPatterns = listOf(
             "cp_mismatch" to listOf("CP不一致", "CPが対象"),
@@ -322,7 +338,8 @@ internal class GoAutomationMetrics(context: Context) {
             "cancelled" to listOf("中止しました", "切り替えました", "send整理を停止しました", "prev一括解除を停止しました", "停止しました"),
         )
         private val failureDetails = detailPatterns.map { it.first } +
-            listOf("service_unavailable", "progress_write_failed", "invalid_input", "learning_open")
+            listOf("service_unavailable", "progress_write_failed", "invalid_input", "learning_open",
+                "cleanup_protection_unavailable", "cleanup_tag_plan_unavailable", "cleanup_keeps_unverified")
         fun failureDetail(message: String): String =
             detailPatterns.firstOrNull { (_, patterns) -> patterns.any(message::contains) }?.first ?: "unspecified"
 
