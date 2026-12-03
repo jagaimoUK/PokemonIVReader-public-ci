@@ -174,16 +174,14 @@ class GoTextInputAccessibilityService : AccessibilityService() {
 
         internal fun requestCleanupSearch(value: String, result: (Boolean, String) -> Unit): Boolean {
             val service = active ?: return false
-            val catalog = com.example.pokemonivreader.PokemonCatalog.get(service)
-            val terms = value.split('&')
-            if (value.length !in 1..1024 || !GoSendWorkflow.hasSafeRegionalScope(value, catalog) ||
-                !SelectionTagPolicy.discardGuards.all { guard -> terms.any { it.equals(guard, ignoreCase = true) } }) {
-                result(false, "地方フォームまたは種名を確認できないため整理検索を見送りました")
+            if (value.isBlank() || value.length > 2000) {
+                service.metrics.recordCleanupPreSearch("CLEANUP_MANUAL", "invalid_input")
+                result(false, "入力文字列が空、または長すぎます")
                 return true
             }
             service.cancelRequest("整理検索へ切り替えました")
-            // A validated numeric cleanup query is already exact; do not turn it into a name.
-            service.beginRequest(Target.SEARCH, value, result)
+            service.beginRequest(Target.SEARCH, value, null, verifyText = false,
+                cleanupManual = true, result = result)
             return true
         }
 
@@ -928,14 +926,11 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     }
 
     private fun startSend(batch: GoSendWorkflow.Batch, current: (String) -> Boolean, result: (Boolean, String) -> Unit) {
-        val catalog = com.example.pokemonivreader.PokemonCatalog.get(this)
-        val query = GoSendWorkflow.verifiedQuery(batch, catalog)
-        val dex = query?.substringBefore('&')?.let(catalog::goSearchDexNumber)
-        if (query == null || dex == null) {
-            result(false, GoSendWorkflow.diagnoseRejection(batch.query, catalog, batch.mode))
+        if (batch.protectedQuery == null) {
+            metrics.recordCleanupPreSearch(batch.mode.name, "cleanup_protection_unavailable")
+            result(false, GoSendWorkflow.PROTECTION_UNAVAILABLE)
             return
         }
-        val exactBatch = batch.copy(query = "$dex&${query.substringAfter('&')}")
         cancelRequest("send整理へ切り替えました")
         clearStoppedKeyboardFrame()
         cleanupPreferDisplayCapture = false
@@ -984,7 +979,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         fun cleanupActionsAllowed() = !cleanup || (searchConfirmed && readback?.second?.let(::currentScope) == true &&
             cleanupImeVisibility() == false)
 
-        run = GoSendWorkflow(main, exactBatch, object : GoSendWorkflow.Port {
+        run = GoSendWorkflow(main, batch, object : GoSendWorkflow.Port {
             override fun foreground() = gameInForeground()
             override fun batchCurrent(id: String) = current(id)
             override fun fallbackFirstCard(scene: GoWorkflowPolicy.Scene) = learnedFirstCardBox(scene)
@@ -1002,9 +997,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 lastScene = null
                 clearStoppedKeyboardFrame()
                 cleanupPreferDisplayCapture = false
-                beginRequest(Target.SEARCH, query) { ok, message ->
+                beginRequest(Target.SEARCH, query, null, addPendingGuard = false) { ok, message ->
                     if (ok && cleanup) {
-                        val expected = GoHoldSearch.exclude(query)
+                        val expected = query
                         val requestId = generation
                         readback = requestId to expected
                         searchWindowId = cleanupGameWindowId()
@@ -1053,7 +1048,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             override fun submitSearch() = submitVerifiedSearch()
 
             override fun resolveCleanupKeyboard(query: String): CleanupKeyboardStatus {
-                val expected = GoHoldSearch.exclude(query)
+                val expected = query
                 val visibleNow = cleanupImeVisibility()
                 val nativeBottomOk = if (visibleNow == false) nativeGoBottomSearchOk(expected) else null
                 val bottomOk = nativeBottomOk ?: sendObservation?.bottomConfirm
@@ -1109,7 +1104,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
 
             override fun searchStillActive(scene: GoWorkflowPolicy.Scene, query: String): Boolean {
-                val expected = GoHoldSearch.exclude(query)
+                val expected = query
                 if (!currentScope(expected) || !resultsScene(scene) || scene.keyboard ||
                     cleanupImeVisibility() != false) return false
                 val signature = sendObservation?.searchSignature
@@ -2609,12 +2604,15 @@ class GoTextInputAccessibilityService : AccessibilityService() {
 
     private fun beginRequest(
         target: Target, rawValue: String, nicknameHint: GoNicknameTrigger.Hint?,
-        verifyText: Boolean = true, onNameVerified: ((NameEditorProof) -> Unit)? = null, result: (Boolean, String) -> Unit,
+        verifyText: Boolean = true, onNameVerified: ((NameEditorProof) -> Unit)? = null,
+        cleanupManual: Boolean = false, addPendingGuard: Boolean = true, result: (Boolean, String) -> Unit,
     ) {
-        val value=if(target==Target.SEARCH)GoHoldSearch.exclude(rawValue)else rawValue
+        val value = if (target == Target.SEARCH && addPendingGuard && !cleanupManual)
+            GoHoldSearch.exclude(rawValue) else rawValue
         val standalone = workflow == null && bulkWorkflow == null && sendWorkflow == null
         if (learning != null || learningPending) {
-            if (standalone) metrics.recordStop(target.name, "INPUT", "reason_input", detail = "learning_open")
+            if (cleanupManual) metrics.recordCleanupPreSearch("CLEANUP_MANUAL", "learning_open")
+            else if (standalone) metrics.recordStop(target.name, "INPUT", "reason_input", detail = "learning_open")
             result(false, "見本の学習を保存、または戻るで終了してください"); return
         }
         cancelTextRequest("新しい入力操作に切り替えました")
@@ -2635,7 +2633,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         var clearRequired = false
         val triggerRetry = GoTriggerRetry()
         val keyboardAtStart = keyboardVisible()
-        val trace = if (standalone) startTrace("SEARCH_COMMAND") else automationTrace
+        val trace = if (standalone) startTrace(if (cleanupManual) "CLEANUP_MANUAL" else "SEARCH_COMMAND") else automationTrace
         val inputPhase = "INPUT_${target.name}"
         fun inputEvent(event: String, evidence: String = "") {
             trace?.add(SystemClock.elapsedRealtime(), inputPhase, event, evidence)
@@ -2667,7 +2665,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 if (standalone && trace != null) {
                     if (!ok) metrics.recordStop(target.name, "INPUT", GoAutomationMetrics.failureEvent(message),
                         trace = trace, detail = detail)
-                    if (!verifyText && individualWindowPilot == null) {
+                    if (!verifyText && !cleanupManual && individualWindowPilot == null) {
                         inputEvent("RUN_END", "ok=$ok reason=$detail")
                         metrics.recordIndividualRun(trace, ok, pilot = false)
                     }

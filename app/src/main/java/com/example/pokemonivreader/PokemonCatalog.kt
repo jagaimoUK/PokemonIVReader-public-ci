@@ -148,6 +148,15 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
             .distinct().sorted().map { "!$it" }.toList()
     }
 
+    /** Older exports omit an explicit regional term for the ordinary source form. */
+    internal fun cleanupSourceRegionalFilters(dex: Int?, terms: List<String>): List<String> {
+        val regions = setOf("alola", "galar", "hisui", "paldea")
+        if (dex == null || terms.any { it.trim().removePrefix("!").lowercase(java.util.Locale.ROOT) in regions })
+            return emptyList()
+        val normal = byId.values.firstOrNull { it.form == "normal" && dexById[it.id] == dex }
+        return normal?.let(::goRegionalFiltersForSpecies).orEmpty()
+    }
+
     /** Human-readable GO search token, preserving the imported language where possible.
      * Numeric IDs convert only when the target GO display language is explicitly known (ja/en).
      * Never fall back to Locale.getDefault() or guess a nickname/form. */

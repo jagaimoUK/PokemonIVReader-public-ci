@@ -34,8 +34,8 @@ class ReaderCleanupStoreTest {
         assertTrue(ReaderCleanupStore.isCleanupPayload(data))
         assertEquals(2, store.importPayload(data))
         assertEquals(listOf(
-            "244,682&cp-1500&!favorite&!#prev&!#subprev&!#curr&!#tallest",
-            "Wooper&cp458&!#prev&!#subprev&!#curr&!#tallest"),
+            "244,682&cp-1500&!favorite&!#prev&!#subprev&!#curr&!#tallest&!#pending",
+            "Wooper&cp458&!#prev&!#subprev&!#curr&!#tallest&!#pending"),
             ReaderCleanupStore(activity).queries())
         assertFalse(ReaderCleanupStore.isCleanupPayload("""{"format":"pokemoniv-overlay-v2","items":[]}"""))
     }
@@ -52,7 +52,7 @@ class ReaderCleanupStoreTest {
         for (candidate in invalid) {
             try { store.importPayload(candidate); fail("Expected invalid batch rejection") }
             catch (_: IllegalArgumentException) {}
-            assertEquals(listOf("244,682&cp-1500&!#prev&!#subprev&!#curr&!#tallest"), store.queries())
+            assertEquals(listOf("244,682&cp-1500&!#prev&!#subprev&!#curr&!#tallest&!#pending"), store.queries())
         }
     }
 
@@ -63,7 +63,7 @@ class ReaderCleanupStoreTest {
         val items = ReaderCleanupStore(activity).items()
         assertEquals("ranked", items[0].confidence)
         assertEquals("unranked_review", items[1].confidence)
-        assertEquals("Gothita&!shadow&cp-1500&!favorite&!#prev&!#subprev&!#curr&!#tallest", items[1].search)
+        assertEquals("Gothita&!shadow&cp-1500&!favorite&!#prev&!#subprev&!#curr&!#tallest&!#pending", items[1].search)
         try {
             store.importPayload("""{"format":"pokemoniv-search-queue-v1","items":[{"search":"fake","confidence":"unreviewed_unknown"}]}""")
             fail("Unknown classifications must be rejected")
@@ -82,8 +82,8 @@ class ReaderCleanupStoreTest {
     @Test fun legacyCleanupQueueAddsProtectionWithoutChangingOriginalStoredPayload() {
         val data = """{"format":"pokemoniv-search-queue-v1","items":[{"search":"Mankey&cp500","confidence":"ranked"},{"search":"Wooper&!#prev&cp600","confidence":"legacy"}]}"""
         assertEquals(2,store.importPayload(data))
-        assertEquals("Mankey&cp500&!#prev&!#subprev&!#curr&!#tallest",store.items()[0].search)
-        assertEquals("Wooper&!#prev&cp600&!#subprev&!#curr&!#tallest",store.items()[1].search)
+        assertEquals("Mankey&cp500&!#prev&!#subprev&!#curr&!#tallest&!#pending",store.items()[0].search)
+        assertEquals("Wooper&!#prev&cp600&!#subprev&!#curr&!#tallest&!#pending",store.items()[1].search)
         val unsafe = """{"format":"pokemoniv-search-queue-v1","items":[{"search":"Mankey&#subprev"}]}"""
         try { store.importPayload(unsafe); fail("Must reject positive protected tag") }
         catch (_: IllegalArgumentException) {}

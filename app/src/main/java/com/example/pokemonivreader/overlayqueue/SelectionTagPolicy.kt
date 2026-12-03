@@ -7,6 +7,12 @@ internal object SelectionTagPolicy {
     const val TALLEST = "tallest"
     val protectedTags = listOf(PREV, SUBPREV)
     val discardGuards = (protectedTags + listOf("curr", TALLEST)).map { "!#$it" }
+    val cleanupGuards = discardGuards + "!#${GoHoldSearch.TAG}"
+
+    fun cleanupSearchWithGuards(search: String, extra: List<String> = emptyList()): String {
+        val terms = search.split('&').map { it.trim().lowercase(java.util.Locale.ROOT) }.toSet()
+        return (listOf(search) + (cleanupGuards + extra).filterNot { it in terms }).joinToString("&")
+    }
     private val second = setOf("コノヨザル", "annihilape")
     private val first = setOf("オコリザル", "primeape")
     private val mankeyNames = setOf("mankey", "マンキー", "56",

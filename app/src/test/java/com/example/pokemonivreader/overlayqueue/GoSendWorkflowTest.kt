@@ -23,7 +23,7 @@ class GoSendWorkflowTest {
     private val close=GoWorkflowPolicy.Box(140,650,180,690)
     private val unfavorite=GoWorkflowPolicy.Box(200,300,300,340)
     private val star=GoWorkflowPolicy.Box(280,20,310,50)
-    private val cleanup="Mew&!#prev&!shadow&!#curr&!#subprev"
+    private val cleanup="Mew&!#prev&!shadow&!#curr&!#subprev&!#tallest&!#pending"
     private fun list(n:Int=2,keyboard:Boolean=false)=GoSendWorkflow.Observation(GoWorkflowPolicy.Scene(list=true,count=n,
         cards=if(n==0)emptyList()else listOf(GoWorkflowPolicy.Card(500,card,"Mew")),width=320,height=711,keyboard=keyboard))
     private class Port(var o:GoSendWorkflow.Observation):GoSendWorkflow.Port {
@@ -78,8 +78,8 @@ class GoSendWorkflowTest {
         if(!already){assertEquals(1,p.taps.count{it==send});tick(2);assertFalse(p.taps.contains(done))
             p.o=p.o.copy(sendSelected=true);tick(2)}
         assertEquals(done,p.taps.last());p.o=list();tick(3)
-        assertTrue(p.queries.contains("Mew&0attack&3defense&4hp&cp500&!#prev&!#subprev&!#curr&!#tallest&#send"))
-        assertEquals("Mew&0attack&3defense&4hp&cp500&!#prev&!#subprev&!#curr&!#tallest&#send&favorite",p.queries.last())
+        assertTrue(p.queries.contains("Mew&0attack&3defense&4hp&cp500&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#pending&#send"))
+        assertEquals("Mew&0attack&3defense&4hp&cp500&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#pending&#send&favorite",p.queries.last())
         return w
     }
     @Test fun exactSendUncheckedIsAddedOnceThenVerifiedBeforeDone(){val p=Port(list());val w=bulk(p);assertEquals(1,p.taps.count{it==send});w.cancel()}
@@ -105,8 +105,8 @@ class GoSendWorkflowTest {
     }
     @Test fun invalidConfirmationQueriesAndObsoleteBatchesNeverAct(){
         for(q in listOf("Mew,Mewtwo&cp500","Mew;cp500","Mew:cp500","Mew|cp500","#send","Mew&#send","favorite","Mew","Mew&cp500","Mew&0attack&3defense&cp500",""))
-            assertNull(q,GoSendWorkflow.boundedQuery(GoSendWorkflow.Batch(q,"batch",true)))
-        assertEquals("Mew&0attack&3defense&4hp&cp500&!#prev&!#subprev&!#curr&!#tallest",GoSendWorkflow.boundedQuery(GoSendWorkflow.Batch("Mew&0attack&3defense&4hp&cp500&favorite","batch",true)))
+            assertNull(q,GoSendWorkflow.Batch(q,"batch",true).protectedQuery)
+        assertEquals("Mew&0attack&3defense&4hp&cp500&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#pending",GoSendWorkflow.Batch("Mew&0attack&3defense&4hp&cp500&favorite","batch",true).protectedQuery)
         val p=Port(list());val r=mutableListOf<Boolean>();run(p,r,false);tick();assertEquals(listOf(false),r);assertTrue(p.queries.isEmpty())
         val other=Port(list());val w=run(other);other.current=false;tick();assertEquals(GoSendWorkflow.Stage.STOPPED,w.stage);assertTrue(other.held.isEmpty())
     }
@@ -130,7 +130,7 @@ class GoSendWorkflowTest {
     @Test fun partiallyTaggedResumeSelectsOnlyUntaggedPartitionAndVerifiesWholeBatch() {
         val p=Port(list());p.onEnter={q->p.o=if(q.endsWith("&!#send"))list(1)else if(q.endsWith("&favorite"))list(0)else list(2)}
         val w=run(p);tick(6)
-        assertTrue(p.queries.contains("Mew&0attack&3defense&4hp&cp500&!#prev&!#subprev&!#curr&!#tallest&!#send"))
+        assertTrue(p.queries.contains("Mew&0attack&3defense&4hp&cp500&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#pending&!#send"))
         p.o=GoSendWorkflow.Observation(GoWorkflowPolicy.Scene(selectAll=all));tick()
         p.o=GoSendWorkflow.Observation(GoWorkflowPolicy.Scene(selectedCount=1,bulkTag=tag));tick(2)
         assertTrue(p.taps.contains(tag))
@@ -368,35 +368,30 @@ class GoSendWorkflowTest {
         assertEquals(GoSendWorkflow.Stage.STOPPED, workflow.stage)
     }
 
-    @Test fun verifiedCleanupQueryRequiresRegionalScopeInBothModes() {
-        val catalog = com.example.pokemonivreader.PokemonCatalog.get(
-            org.robolectric.RuntimeEnvironment.getApplication())
-        val overlay = "194&!#prev&!#subprev&!#curr&!shadow"
-        val discard = "194&0attack&3defense&4hp&cp500&!shadow"
-        for ((query, mode) in listOf(overlay to GoSendWorkflow.Mode.OVERLAY_CLEANUP,
-            discard to GoSendWorkflow.Mode.READER_DISCARD)) {
-            fun verified(value: String) = GoSendWorkflow.verifiedQuery(
-                GoSendWorkflow.Batch(value, "batch", true, mode), catalog)
-            assertNull(verified(query))
-            assertNotNull(verified("$query&paldea"))
-            assertNotNull(verified("$query&!paldea"))
-            assertNull(verified("$query&paldea&!paldea"))
+    @Test fun preparedSourceAndFormFiltersAreUsedInBothModes() {
+        val forms = listOf("36&!shadow", "194&paldea&shadow", "194&!paldea&!shadow", "99999&!shadow")
+        for (query in forms) {
+            val overlay = GoSendWorkflow.Batch(query, "batch", true, GoSendWorkflow.Mode.OVERLAY_CLEANUP)
+            val discard = GoSendWorkflow.Batch("$query&0attack&3defense&4hp&cp500", "batch", true)
+            assertEquals("$query&!#prev&!#subprev&!#curr&!#tallest&!#pending", overlay.protectedQuery)
+            assertEquals("$query&0attack&3defense&4hp&cp500&!#prev&!#subprev&!#curr&!#tallest&!#pending",
+                discard.protectedQuery)
         }
     }
 
-    @Test fun overlayRequiresBothProtectedTagsAndAnExplicitShadowScope() {
-        fun overlay(query: String) = GoSendWorkflow.boundedQuery(GoSendWorkflow.Batch(query, "batch", true,
-            GoSendWorkflow.Mode.OVERLAY_CLEANUP))
-        assertEquals(cleanup, overlay("Mew&!prev&!shadow&!curr"))
-        assertEquals("Grimer&alola&shadow&!#prev&!#curr&!#subprev", overlay("Grimer&alola&shadow&!prev&!curr"))
-        assertEquals("Mew&!#prev&!shadow&!#curr&!#tallest&!#subprev", overlay("Mew&!prev&!shadow&!curr&!#tallest"))
-        for (query in listOf("Mew&!prev&!shadow", "Mew&!prev&#curr&!shadow", "Mew&!prev&!curr",
-            "Mew&!prev&!curr&shadow&!shadow", "Mew&!prev&!curr&shadow&!#send", "+Mew&!prev&!curr&!shadow",
-            "Mew,Meowth&!prev&!curr&!shadow", "Mew&!prev&!curr&!shadow&favorite")) assertNull(query, overlay(query))
-        val catalog = com.example.pokemonivreader.PokemonCatalog.get(
-            org.robolectric.RuntimeEnvironment.getApplication())
-        assertTrue(GoSendWorkflow.diagnoseRejection("194&!#prev&!#subprev&!#curr&!shadow", catalog).contains("地方フォーム"))
-        assertTrue(GoSendWorkflow.diagnoseRejection("Mew&!prev&!curr&!shadow&favorite", catalog).contains("未対応の条件"))
-        assertTrue(GoSendWorkflow.diagnoseRejection("UnknownMon&!prev&!curr&!shadow", catalog).contains("種名"))
+    @Test fun safeProtectionIsSupplementedAndUnsupportedProtectionHoldsBeforeAnyInput() {
+        fun overlay(query: String) = GoSendWorkflow.Batch(query, "batch", true, GoSendWorkflow.Mode.OVERLAY_CLEANUP)
+        val query = "36&!prev&!#prev&!shadow&!curr"
+        assertEquals("36&!#prev&!shadow&!#curr&!#subprev&!#tallest&!#pending", overlay(query).protectedQuery)
+        for (unsafe in listOf("36&shadow&!shadow", "36&!shadow&#curr", "36&!shadow&!#send",
+            "+36&!shadow", "36,35&!shadow", "36&!shadow&favorite", "36")) {
+            val batch = overlay(unsafe)
+            assertNull(unsafe, batch.protectedQuery)
+            val port = Port(list())
+            val results = mutableListOf<Boolean>()
+            GoSendWorkflow(Handler(Looper.getMainLooper()), batch, port) { ok, _ -> results += ok }.start()
+            assertEquals(listOf(false), results)
+            assertTrue(port.queries.isEmpty())
+        }
     }
 }
