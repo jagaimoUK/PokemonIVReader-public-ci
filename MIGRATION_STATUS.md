@@ -24,3 +24,10 @@ These classifications compare Git ancestry or identifiable code paths; they **do
 The old private signed APK workflow is retained for now. Public's normal CI only compiles/tests. A new manual signing workflow is proposed for Public and can publish a prerelease **only after** protected Environment secrets are configured and source/version/certificate checks pass. This is not yet a verified signed release. See `SIGNED_RELEASE_SETUP.md`. Before transferring signing, configure protected secrets/environment, verify certificate + application ID, use a higher versionCode, and test an update **without uninstalling**. Do not copy key material into Git or expose it in Actions logs.
 
 **Rule for future work:** inspect the Public repository first; open an old PR only if needed to recover a specific missing behavior. Commit fixes to Public `main` through a PR when appropriate.
+
+
+## BOX CP partial recovery
+
+- Public Draft PR #47 was based on an earlier main. Ported its partial BOX collection and IV-to-BOX return flow onto main after #64, with the approved bounded CP recognition and additive checkpoint fields.
+- #52 already supplied the individual-operation GO-window path. Partial BOX recollection uses the current BOX frame path and dismisses its input panel before the requested frame.
+- #63 and #64 supply the current BOX selection behavior. The bottom TAG indicator and selected-card detection remain in that path.
