@@ -186,4 +186,21 @@ class GoAutomationMetricsTest {
   assertTrue(bundle.contains("id=${errTrace.operationId}"))
   assertFalse(bundle.contains("id=${okTrace.operationId}"))
  }
+
+ @Test fun newCleanupRejectionIsStarredEvenNearAnEarlierIndividualFailure() {
+  val metrics = GoAutomationMetrics(RuntimeEnvironment.getApplication())
+  metrics.clear()
+  val old = GoAutomationTrace("OLD_INDIVIDUAL", 100L)
+  old.add(120L, "PREPARE", "RUN_END", "ok=false reason=timeout")
+  metrics.recordStop("SEARCH", "PREPARE", "reason_timeout", trace = old)
+  metrics.recordIndividualRun(old, ok = false, pilot = false)
+  metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "cleanup_protection_unavailable")
+  val entries = metrics.automationTabItems()
+  assertEquals(2, entries.size)
+  assertTrue(entries.single { it.starred }.detail.contains("stage=CLEANUP_PRE_SEARCH"))
+  val report = metrics.latestErrorBundleReport()!!
+  assertTrue(report.contains("operation=OVERLAY_CLEANUP id="))
+  assertTrue(report.contains("cleanup_protection_unavailable"))
+  assertFalse(report.contains(old.operationId))
+ }
 }

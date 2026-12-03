@@ -158,11 +158,10 @@ object OverlayCleanupSearch {
         return verified.distinctBy { it.lowercase(java.util.Locale.ROOT) }
     }
 
-    // Tags are created by the user in GO. Keep both protected tags out of cleanup.
     fun expressions(base: String): List<String> {
         val terms = base.split('&')
         val shadow = if (terms.any { it.equals("shadow", true) }) "shadow" else "!shadow"
         val identity = terms.filterNot { it.equals("shadow", true) || it.equals("!shadow", true) }
-        return listOf((identity + listOf("!prev", "!#subprev", shadow, "!curr")).joinToString("&"))
+        return listOf(SelectionTagPolicy.cleanupSearchWithGuards((identity + shadow).joinToString("&")))
     }
 }

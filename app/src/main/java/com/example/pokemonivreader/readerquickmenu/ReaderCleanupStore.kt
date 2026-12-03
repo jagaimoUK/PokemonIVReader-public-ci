@@ -1,6 +1,7 @@
 package com.example.pokemonivreader.readerquickmenu
 
 import android.content.Context
+import com.example.pokemonivreader.overlayqueue.SelectionTagPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -62,8 +63,7 @@ class ReaderCleanupStore(context: Context) {
                 require(terms.none { it in setOf("#prev", "#subprev", "#curr", "#tallest") }) {
                     "保護タグを直接指定した非厳選検索式は使用できません"
                 }
-                val guards = listOf("!#prev", "!#subprev", "!#curr", "!#tallest")
-                val protected = (listOf(query) + guards.filterNot { it in terms }).joinToString("&")
+                val protected = SelectionTagPolicy.cleanupSearchWithGuards(query)
                 SearchItem(protected, confidence)
             }
         }

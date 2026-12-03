@@ -199,6 +199,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     private var previousButton: Button? = null
     private var nextButton: Button? = null
     private fun flowKey(suffix: String) = "flow_${store.currentSessionId}_$suffix"
+    private fun overlayCleanupProgress() = CleanupProgress(placement, flowKey("cleanup_v1"))
     private fun loadFlow() {
         if (flowSession == store.currentSessionId) return
         stopContinuous()
@@ -440,7 +441,15 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
 
     private fun prevPlanKey(item: OverlayQueueStore.Item) = prevPlanKey(item.search, item.targetName)
     private fun taggedSteps(items: List<OverlayQueueStore.Item>) =
-        OverlayQueuePresentation.build(items, ::prevPlanKey)
+        OverlayQueuePresentation.build(items, ::prevPlanKey).map { step ->
+            step.expression?.let {
+                val scope = cleanupSourceScope(it)
+                // Prev-group rows can be regrouped after a catalog update. Their
+                // positions must not change which cleanup command was completed.
+                val key = com.example.pokemonivreader.ReaderAutomationStore.digest(it)
+                step.copy(expression = scope.manual, automaticCleanup = scope.automatic, cleanupProgressKey = key)
+            } ?: step
+        }
 
     private fun verifiedPrevQueries(
         searches: List<String>, tagName: String = SelectionTagPolicy.PREV,
@@ -663,54 +672,51 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         panel?.postDelayed({ next() }, if (ready) 0L else 700L)
     }
 
-    private fun overlayCleanupBatch(query: String, batchId: String = "verify-overlay") =
-        GoSendWorkflow.Batch(query, batchId, true, GoSendWorkflow.Mode.OVERLAY_CLEANUP)
+    // Generate the old ordinary-form exclusions only when the source supplied none.
+    // The evaluation target never feeds the GO query.
+    private data class CleanupScope(val manual: String, val automatic: String?)
 
-    private fun namedCleanupQuery(expression: String): String? {
+    private fun cleanupSourceScope(expression: String): CleanupScope {
         val catalog = PokemonCatalog.get(app)
-        val bounded = GoSendWorkflow.verifiedQuery(overlayCleanupBatch(OverlayGoSearch.normalize(expression)), catalog)
-            ?: return null
-        val token = bounded.substringBefore('&')
-        val name = catalog.goSearchSpeciesName(token, goLocaleProvider())
-            ?: catalog.goSearchDexNumber(token)?.toString() ?: return null
-        return "$name&${bounded.substringAfter('&')}"
+        val terms = expression.split('&')
+        val token = terms.first()
+        // Names can also match GO nicknames. Use the exact number for automatic
+        // tag/favorite edits. An existing positive number needs no catalog lookup.
+        val dex = token.trim().takeIf { it.all { c -> c in '0'..'9' } }
+            ?.toIntOrNull()?.takeIf { it > 0 } ?: catalog.goSearchDexNumber(token)
+        val filters = terms.drop(1) + catalog.cleanupSourceRegionalFilters(dex, terms.drop(1))
+        return CleanupScope(
+            (listOf(token) + filters).joinToString("&"),
+            dex?.let { (listOf(it.toString()) + filters).joinToString("&") },
+        )
     }
 
-    private fun excludeCleanupNamePrefixes(query: String): String {
+    private fun manualCleanupExpression(query: String, transfer: Boolean = false): String {
         val catalog = PokemonCatalog.get(app)
         val token = query.substringBefore('&')
-        val exclusions = if (token.toIntOrNull() == null)
-            catalog.goSearchPrefixExclusions(token, goLocaleProvider()) else emptyList()
-        val terms = query.split('&')
-        return (terms + exclusions.map { "!$it" }.filterNot { excluded ->
-            terms.any { it.equals(excluded, ignoreCase = true) }
-        }).joinToString("&")
+        val exclusions = catalog.goSearchPrefixExclusions(token, goLocaleProvider()).map { "!$it" }
+        val transferGuards = if (transfer) listOf("!favorite", "!#send") else emptyList()
+        return SelectionTagPolicy.cleanupSearchWithGuards(query, transferGuards + exclusions)
     }
 
-    /** Manual transfer prepares a protected search; the user decides in GO. */
-    private fun manualTransferSearch(expression: String) {
-        val named = namedCleanupQuery(expression) ?: run {
-            val catalog = PokemonCatalog.get(app)
-            setInputStatus(GoSendWorkflow.diagnoseRejection(OverlayGoSearch.normalize(expression), catalog))
-            return
-        }
-        inputCleanup(excludeCleanupNamePrefixes("$named&!favorite&!#send"), scopedCandidate = true)
-    }
+    private fun cleanupBatch(query: String?, batchId: String, mode: GoSendWorkflow.Mode) =
+        query?.let { GoSendWorkflow.Batch(it, batchId, true, mode) }?.takeIf { it.protectedQuery != null }
 
     private fun manualDiscardFromLatestBatch() {
         if (controlsLocked) return
         val source = com.example.pokemonivreader.ReaderAutomationStore(app)
         if (source.state != "ready" || source.hasUnverifiedHolds) {
+            GoAutomationMetrics(app).recordCleanupPreSearch("CLEANUP_MANUAL", "cleanup_keeps_unverified")
             setInputStatus("確定済みの厳選結果が必要です。保留個体がある場合は確認を先に済ませてください")
             return
         }
         val catalog = PokemonCatalog.get(app)
         val batchId = source.batchId
-        val candidates = source.discards().mapNotNull { query ->
-            GoSendWorkflow.verifiedQuery(GoSendWorkflow.Batch(query, batchId, true), catalog)
-                ?.let { excludeCleanupNamePrefixes(it + "&!favorite&!#send") }
+        val candidates = source.discards().map { query ->
+            manualCleanupExpression(cleanupSourceScope(query).manual, transfer = true)
         }.distinct()
         if (candidates.isEmpty()) {
+            GoAutomationMetrics(app).recordCleanupPreSearch("CLEANUP_MANUAL", "invalid_input")
             setInputStatus("安全に検索できる博士送り候補がありません")
             return
         }
@@ -728,9 +734,11 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             // Android AlertDialog message may hide the selection list;
             // show the verified choices, not a competing message view.
             .setItems(labels) { _, which ->
-                if (source.state != "ready" || source.hasUnverifiedHolds || source.batchId != batchId)
+                if (source.state != "ready" || source.hasUnverifiedHolds || source.batchId != batchId) {
+                    GoAutomationMetrics(app).recordCleanupPreSearch("CLEANUP_MANUAL", "cleanup_keeps_unverified")
                     return@setItems
-                inputCleanup(candidates[which], scopedCandidate = true)
+                }
+                inputCleanup(candidates[which])
                 toast("GOで対象を確認し、博士送りは手動で行ってください")
             }
             .setNegativeButton("閉じる", null).create()
@@ -776,7 +784,11 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     fun startAutomationBatch(launchFrom: Context = app) {
         if (controlsLocked) return
         val source = com.example.pokemonivreader.ReaderAutomationStore(app)
-        if (source.state != "ready" || source.batchId.isBlank()) { toast("今回の厳選結果を先に取得してください"); return }
+        if (source.state != "ready" || source.batchId.isBlank()) {
+            GoAutomationMetrics(app).recordCleanupPreSearch("READER_DISCARD", "invalid_input")
+            toast("今回の厳選結果を先に取得してください")
+            return
+        }
         val batchId = source.batchId
         val progress = app.getSharedPreferences("automation_apply_v1", Context.MODE_PRIVATE)
         val keeps = source.keeps().takeIf { it.isNotBlank() }?.let {
@@ -799,7 +811,6 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         if (progress.getString("batch", "") != batchId) {
             val session = if (allKeeps.isEmpty()) -1L else store.importPairs(allKeeps)
             check(progress.edit().clear().putString("batch",batchId).putLong("session",session)
-                .putInt("send_index",0)
                 .putBoolean("grouped_prev_order_v3", true).commit())
         }
         val session=progress.getLong("session",-1)
@@ -819,12 +830,9 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             toast("旧方式の整理進捗を新方式へ自動移行できません。新しい厳選結果を取り込んでください")
             return
         }
-        val catalog = PokemonCatalog.get(app)
-        val discardPlan = source.discards().map { query ->
-            val batch = GoSendWorkflow.Batch(query, batchId, true)
-            GoSendWorkflow.verifiedQuery(batch, catalog)?.let { batch }
-        }
-        val skippedDiscards = discardPlan.count { it == null }
+        val discardQueries by lazy { source.discards() }
+        val discardProgress = CleanupProgress(progress, "discard_v1")
+        var nextDiscard = 0
         val migrationConfirmed = placement.getBoolean("mankey_subprev_migrated_v1", false)
         val orderedPlan = taggedSteps(items).withIndex().filter {
             it.value.prevSources.isNotEmpty() || it.value.item != null
@@ -915,43 +923,53 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             inputPending = true
             refreshInputControls()
             if (source.hasUnverifiedHolds) {
+                GoAutomationMetrics(app).recordCleanupPreSearch("READER_DISCARD", "cleanup_keeps_unverified")
                 stop("保留タグを確認できない個体がいるため、send付与・お気に入り解除を見送りました")
                 return
             }
-            val from = progress.getInt("send_index", 0)
-            if (from !in 0..discardPlan.size) {
-                stop("sendの進捗が一致しないため処理を停止しました")
-                return
-            }
-            val index = (from until discardPlan.size).firstOrNull { discardPlan[it] != null }
-            if (index == null) {
-                inputPending = false
-                stopContinuous()
-                val message = buildString {
-                    append("今回の厳選・send付与・お気に入り解除が完了しました。要確認個体は保持しています")
-                    if (skippedGroups > 0) append("。未解除の前回タグが${skippedGroups}グループ残っています")
-                    if (skippedDiscards > 0) append("。地方フォームなどを確認できない${skippedDiscards}件は見送りました")
+            while (nextDiscard < discardQueries.size) {
+                val index = nextDiscard++
+                val key = index.toString() // The confirmed batch and its discard order are immutable.
+                if (discardProgress.isComplete(key)) continue
+                val scope = cleanupSourceScope(discardQueries[index])
+                val batch = cleanupBatch(scope.automatic, batchId, GoSendWorkflow.Mode.READER_DISCARD)
+                if (batch == null) {
+                    GoAutomationMetrics(app).recordCleanupPreSearch("READER_DISCARD", "cleanup_protection_unavailable")
+                    if (!discardProgress.hold(key)) {
+                        stop("整理の保留を保存できませんでした")
+                        return
+                    }
+                    continue
                 }
-                finishOnSendResults(session, message)
+                val complete = onceWhileCurrent(::current) { ok, message ->
+                    if (!ok) stop(message)
+                    else if (!discardProgress.complete(key)) stop("sendの進捗を保存できませんでした")
+                    else panel?.post { next() }
+                }
+                if (!cleanupRequester(batch, { id -> id == batchId && current() }, complete)) {
+                    GoAutomationMetrics(app).recordCleanupPreSearch("READER_DISCARD", "service_unavailable")
+                    complete(false, "ユーザー補助を有効にして整理を再開してください")
+                }
                 return
             }
-            val batch = checkNotNull(discardPlan[index])
-            val complete = onceWhileCurrent(::current) { ok, message ->
-                if (!ok) stop(message)
-                else if (!progress.edit().putInt("send_index", index + 1).commit())
-                    stop("sendの進捗を保存できませんでした")
-                else panel?.post { next() }
+            val held = discardQueries.indices.count { discardProgress.isHeld(it.toString()) }
+            val message = buildString {
+                if (held > 0)
+                    append("自動整理を終了しました。整理${held}件を保留しました")
+                else append("今回の厳選・send付与・お気に入り解除が完了しました。要確認個体は保持しています")
+                if (skippedGroups > 0) append("。未解除の前回タグが${skippedGroups}グループ残っています")
             }
-            if (!GoTextInputAccessibilityService.requestSend(batch,
-                    { id -> id == batchId && current() }, complete))
-                complete(false, "ユーザー補助を有効にして整理を再開してください")
+            stop(message)
+            if (held == 0) finishOnSendResults(session, message)
         }
         retryAction={startAutomationBatch()}
         inputPending = true
         refreshInputControls()
         val entered = onceWhileCurrent(::current) { ok, message -> if (ok) next() else stop(message) }
-        if (!automationEntryRequester(launchFrom, ::current, entered))
+        if (!automationEntryRequester(launchFrom, ::current, entered)) {
+            GoAutomationMetrics(app).recordCleanupPreSearch("READER_DISCARD", "service_unavailable")
             entered(false, "ユーザー補助を有効にして整理を再開してください")
+        }
     }
 
     /** Explicit full preparation uses the same checkpoints as each prev group. */
@@ -1785,98 +1803,92 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         val incompletePrev = steps.withIndex().count { (index, step) ->
             step.prevSources.isNotEmpty() && !prevGroupDone(index, step)
         }
-        val skippedCleanup = steps.count { it.expression?.let { query -> namedCleanupQuery(query) == null } == true }
         setInputStatus(buildString {
             append("連続処理が終了しました")
             if (incompletePrev > 0) append("。未解除のprev / subprevが${incompletePrev}グループ残っています")
-            if (skippedCleanup > 0) append("。地方フォームなどを確認できない整理${skippedCleanup}件は見送りました")
         })
     }
     private fun requestCommand(step: OverlayQueuePresentation.Step, index: Int, directlyStarted: Boolean = false) {
         if (controlsLocked || readerCleanupMode || steps.getOrNull(index) != step) return
         val expression = step.expression ?: return
         val session = store.currentSessionId
-        val named = namedCleanupQuery(expression)
         if (manualHandoffs) {
-            if (named == null) {
-                setInputStatus(GoSendWorkflow.diagnoseRejection(OverlayGoSearch.normalize(expression), PokemonCatalog.get(app)))
-            } else inputCleanup(excludeCleanupNamePrefixes(named), scopedCandidate = true)
+            inputCleanup(manualCleanupExpression(expression))
             return
         }
-        if (!tagPlanSafe()) return
+        val metrics = GoAutomationMetrics(app)
+        if (!tagPlanSafe()) {
+            metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "cleanup_tag_plan_unavailable")
+            return
+        }
         if (!directlyStarted && rows.any { it.nickname.isNotBlank() && !store.keepTagVerified(it.id) }) {
+            metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "cleanup_keeps_unverified")
             stopContinuous()
             if (!restoreIndividualRowsAfterCleanup()) refreshInputControls()
             setInputStatus("未処理の重要個体があるため、検索からの連続処理はここで終了しました")
             return
         }
-        val catalog = PokemonCatalog.get(app)
-        val dex = named?.substringBefore('&')?.let(catalog::goSearchDexNumber)
-        if (named == null || dex == null) {
-            if (sequenceRunning && !directlyStarted) {
-                cursor.moveTo(index + 1, steps.size)
-                saveFlow()
-                continueWithNextStep(session)
-            } else {
-                setInputStatus(GoSendWorkflow.diagnoseRejection(OverlayGoSearch.normalize(expression), catalog))
-            }
-            return
-        }
+        val progress = overlayCleanupProgress()
+        val previousHold = steps.indexOfFirst { progress.isHeld(it.cleanupProgressKey) }
+        var nextIndex = if (previousHold < 0) index else minOf(index, previousHold)
         sequenceRunning = true
         val generation = continuousGeneration
         val batchId = "overlay-$session-$generation"
         fun current() = generation == continuousGeneration && session == store.currentSessionId && panel != null
-        val cursorMoved = cursor.position != index
-        cursor.moveTo(index, steps.size)
-        saveFlow()
-        inputPending = true
-        setInputStatus("整理対象のお気に入りとsendを確認中")
-        if (cursorMoved) refresh(reload = false) else refreshInputControls()
-        retryAction = { requestCommand(step, index, directlyStarted) }
-        var delivered = false
-        fun complete(ok: Boolean, message: String) {
-            if (delivered) return
-            delivered = true
+        fun stop(message: String) {
+            stopContinuous()
+            setInputStatus(message)
+            if (!restoreIndividualRowsAfterCleanup()) refreshInputControls()
+        }
+        fun next() {
             if (!current()) return
-            inputPending = false
-            if (!ok) {
-                stopContinuous()
-                setInputStatus(message)
-                if (!restoreIndividualRowsAfterCleanup()) refreshInputControls()
+            while (nextIndex < steps.size) {
+                val at = nextIndex++
+                val row = steps[at]
+                val key = row.cleanupProgressKey ?: continue
+                if (progress.isComplete(key)) continue
+                val batch = cleanupBatch(row.automaticCleanup, batchId, GoSendWorkflow.Mode.OVERLAY_CLEANUP)
+                if (batch == null) {
+                    metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "cleanup_protection_unavailable")
+                    if (!progress.hold(key)) {
+                        stop("整理の保留を保存できませんでした")
+                        return
+                    }
+                    continue
+                }
+                val moved = cursor.position != at
+                cursor.moveTo(at, steps.size)
+                saveFlow()
+                inputPending = true
+                setInputStatus("整理対象のお気に入りとsendを確認中")
+                if (moved) refresh(reload = false) else refreshInputControls()
+                val complete = onceWhileCurrent(::current) { ok, message ->
+                    if (!ok) stop(message)
+                    else if (!progress.complete(key)) stop("整理の進捗を保存できませんでした")
+                    else panel?.post { next() }
+                }
+                if (!cleanupRequester(batch, { id -> id == batchId && current() }, complete)) {
+                    val message = "ユーザー補助を有効にして、このコマンドから再開してください"
+                    metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "service_unavailable")
+                    complete(false, message)
+                    showCleanupRecovery(message, "", GoLearningTarget.SEARCH)
+                }
                 return
             }
             retryAction = null
-            val next = (index + 1 until steps.size).firstOrNull {
-                steps[it].expression?.let(::namedCleanupQuery) != null
-            }
-            cursor.moveTo(next ?: steps.size, steps.size)
+            stopContinuous()
+            val held = steps.indices.filter { progress.isHeld(steps[it].cleanupProgressKey) }
+            cursor.moveTo(held.firstOrNull() ?: steps.size, steps.size)
             saveFlow()
-            if (next == null) {
-                stopContinuous()
-                val message = "自動整理とsendタグ・お気に入りの確認が完了しました"
-                val skipped = steps.count { row ->
-                    row.expression?.let { namedCleanupQuery(it) == null } == true
-                }
-                finishOnSendResults(session, if (skipped == 0) message
-                    else "$message。地方フォームなどを確認できない${skipped}件は見送りました")
-            } else {
+            if (held.isNotEmpty()) {
                 refresh(reload = false)
-                panel?.post {
-                    if (current() && cursor.position == next)
-                        requestCommand(steps[next], next, directlyStarted)
-                }
-            }
+                setInputStatus("自動整理を終了しました。整理${held.size}件を保留しました")
+            } else finishOnSendResults(session, "自動整理とsendタグ・お気に入りの確認が完了しました")
         }
-        val exactQuery = "$dex&${named.substringAfter('&')}"
-        val batch = overlayCleanupBatch(exactQuery, batchId)
-        if (!cleanupRequester(batch, { id -> id == batchId && current() }, ::complete)) {
-            val message = "ユーザー補助を有効にして、このコマンドから再開してください"
-            GoAutomationMetrics(app).recordStop("BULK", "SERVICE", "reason_input", detail = "service_unavailable")
-            complete(false, message)
-            showCleanupRecovery(message, "", GoLearningTarget.SEARCH)
-        }
+        retryAction = { requestCommand(step, index, directlyStarted) }
+        next()
     }
-    private fun inputCleanup(value: String, scopedCandidate: Boolean = false) {
+    private fun inputCleanup(value: String) {
         if (controlsLocked) return
         stopContinuous()
         val generation = continuousGeneration
@@ -1891,11 +1903,11 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             refreshInputControls()
             setInputStatus(message)
         }
-        val accepted = if (scopedCandidate && inputRequester === defaultInputRequester)
+        val accepted = if (inputRequester === defaultInputRequester)
             GoTextInputAccessibilityService.requestCleanupSearch(value, completed)
         else inputRequester(GoTextInputAccessibilityService.Target.SEARCH, value, completed)
         if (!accepted) {
-            GoAutomationMetrics(app).recordStop("SEARCH", "SERVICE", "reason_input", detail = "service_unavailable")
+            GoAutomationMetrics(app).recordCleanupPreSearch("CLEANUP_MANUAL", "service_unavailable")
             completed(false, "Androidのユーザー補助「厳選テキスト入力」を有効にしてください")
         }
     }
@@ -2017,7 +2029,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             holder.input.setOnClickListener { inputCleanup(item.search) }
             holder.copy.setOnClickListener {
                 try {
-                    com.example.pokemonivreader.ClipboardCopy.write(app, "非厳選検索式", GoHoldSearch.exclude(item.search))
+                    com.example.pokemonivreader.ClipboardCopy.write(app, "非厳選検索式", item.search)
                     if (review) toast("要確認候補。博士送りはしないでください")
                 } catch (_: Exception) {
                     toast("検索式をコピーできませんでした")
@@ -2050,22 +2062,24 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 h.manual.visibility = View.GONE
             } else {
                 val expression = step.expression
-                val scopedQuery = expression?.let(::namedCleanupQuery)
-                val display = scopedQuery ?: expression.orEmpty()
-                val cleanupNote = if (expression != null && scopedQuery == null)
-                    "地方フォーム・種名を確認できないため見送り"
-                else "整理用 · prev / subprev / curr を保護（自動操作は図鑑番号で限定）"
+                val manualQuery = expression?.let { manualCleanupExpression(it) }
+                val transferQuery = manualQuery?.let { SelectionTagPolicy.cleanupSearchWithGuards(it, listOf("!favorite", "!#send")) }
+                val display = (if (manualHandoffs) manualQuery else step.automaticCleanup) ?: expression.orEmpty()
+                val cleanupNote = "整理用 · prev / subprev / curr / tallest / pending を保護"
                 h.title.text = heading + OverlayQueuePresentation.annotation(step, itemsById)
                     .takeIf { it.isNotBlank() }?.let { "$it\n" }.orEmpty() +
                     cleanupNote
                 h.action.visibility = if (expression == null) View.GONE else View.VISIBLE
                 h.action.text = (if (manualHandoffs) "検索入力 · " else "自動整理 · ") + display
                 h.action.contentDescription = "$display の整理"
-                h.action.setOnClickListener { requestCommand(step, cursor.position + position, directlyStarted = true) }
+                h.action.setOnClickListener {
+                    if (manualHandoffs) manualQuery?.let(::inputCleanup)
+                    else requestCommand(step, cursor.position + position, directlyStarted = true)
+                }
                 h.manual.visibility = if (expression == null) View.GONE else View.VISIBLE
                 h.manual.text = "手動で博士送り（sendタグなし）"
                 h.manual.contentDescription = "$display を検索して手動で博士送り。タグは付与しない"
-                h.manual.setOnClickListener { expression?.let(::manualTransferSearch) }
+                h.manual.setOnClickListener { transferQuery?.let(::inputCleanup) }
             }
             h.action.isEnabled = !controlsLocked
             h.manual.isEnabled = !controlsLocked

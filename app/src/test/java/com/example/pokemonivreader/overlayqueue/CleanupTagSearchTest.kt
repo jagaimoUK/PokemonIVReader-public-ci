@@ -31,28 +31,28 @@ class CleanupTagSearchTest {
         }
     }
     @Test fun previousAndCurrentTagsAreBothExcludedByTheOnlyCommand() {
-        assertEquals(listOf("Quagsire&!prev&!#subprev&!shadow&!curr"), OverlayCleanupSearch.expressions("Quagsire"))
+        assertEquals(listOf("Quagsire&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#pending"), OverlayCleanupSearch.expressions("Quagsire"))
         assertFalse(OverlayCleanupSearch.expressions("Quagsire").any { it == "Quagsire" || it.contains("favorite") })
     }
     @Test fun speciesFormsSurviveWhileCpAndIvRemainOnIndividualSearchOnly() {
         val original = "Grimer (Alolan) (Shadow)&0attack&3defense&3hp&cp717"
         val base = OverlayCleanupSearch.base(original)!!
-        assertEquals(listOf("Grimer&alola&!prev&!#subprev&shadow&!curr"),
+        assertEquals(listOf("Grimer&alola&shadow&!#prev&!#subprev&!#curr&!#tallest&!#pending"),
             OverlayCleanupSearch.expressions(base))
         assertTrue(original.contains("cp717"))
         assertNull(OverlayCleanupSearch.base("Quagsire&cp717,Mew&cp500"))
     }
     @Test fun savedTagFiltersAreReplacedInsteadOfBeingAccumulated() {
         for (search in listOf("Quagsire&!prev", "Quagsire&#curr", "Quagsire&#ivold&!#ivolder&cp717")) {
-            assertEquals(listOf("Quagsire&!prev&!#subprev&!shadow&!curr"),
+            assertEquals(listOf("Quagsire&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#pending"),
                 OverlayCleanupSearch.expressions(OverlayCleanupSearch.base(search)!!))
         }
     }
     @Test fun normalCleanupDeduplicatesShadowAndNeverContradictsCurrentTag() {
         val queries = OverlayCleanupSearch.expressions(OverlayCleanupSearch.base("Grimer&alola&!shadow&!curr&cp500")!!)
-        assertEquals(listOf("Grimer&alola&!prev&!#subprev&!shadow&!curr"), queries)
+        assertEquals(listOf("Grimer&alola&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#pending"), queries)
         assertEquals(1, queries.first().split('&').count { it == "!shadow" })
-        assertTrue(queries.single().split('&').contains("!curr"))
+        assertTrue(queries.single().split('&').contains("!#curr"))
     }
 }
 

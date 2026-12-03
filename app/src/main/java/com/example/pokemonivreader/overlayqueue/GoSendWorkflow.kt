@@ -2,7 +2,6 @@ package com.example.pokemonivreader.overlayqueue
 
 import android.os.Handler
 import android.os.SystemClock
-import com.example.pokemonivreader.PokemonCatalog
 
 /** Confirmed discard batches and scoped overlay cleanup share the send tagging controls. */
 internal class GoSendWorkflow(
@@ -11,7 +10,9 @@ internal class GoSendWorkflow(
 ) {
     enum class Mode { READER_DISCARD, OVERLAY_CLEANUP }
     data class Batch(val query: String, val batchId: String, val confirmedDiscard: Boolean,
-        val mode: Mode = Mode.READER_DISCARD)
+        val mode: Mode = Mode.READER_DISCARD) {
+        val protectedQuery = boundedQuery(this)
+    }
     data class Observation(
         val scene: GoWorkflowPolicy.Scene,
         val sendRow: GoWorkflowPolicy.Box? = null,
@@ -49,7 +50,7 @@ internal class GoSendWorkflow(
     }
     var stage = Stage.INPUT; private set
     private val pump = GoInputPump(handler, ::check)
-    private val query = boundedQuery(batch)
+    private val query = batch.protectedQuery
     private val overlay = batch.mode == Mode.OVERLAY_CLEANUP
     private var closed = false
     private var busy = false
@@ -82,8 +83,7 @@ internal class GoSendWorkflow(
 
     fun start() {
         if (query == null) {
-            finish(false, if (overlay) "種名・!prev・!curr・シャドウ区分を含む整理コマンドが必要です"
-                else "確認済みの博士送り候補と単純な検索式が必要です")
+            finish(false, PROTECTION_UNAVAILABLE)
             return
         }
         if (overlay) enter(untaggedQuery(), Stage.RESULTS) else enter(query, Stage.COUNT)
@@ -511,70 +511,36 @@ internal class GoSendWorkflow(
 
     companion object {
         private val SEARCH_STAGES = setOf(Stage.COUNT, Stage.RESULTS, Stage.VERIFY_TAG, Stage.FAVORITES)
-        private val FORM_FILTERS = setOf("alola", "galar", "hisui", "paldea",
-            "!alola", "!galar", "!hisui", "!paldea", "male", "female",
-            "xs", "xxs", "xl", "xxl", "!xs", "!xxs", "!xl", "!xxl", "purified", "!purified")
-        private val SPECIES_TOKEN = Regex("[\\p{L}\\p{M}0-9 .’'♀♂-]+")
+        const val PROTECTION_UNAVAILABLE = "必須の保護条件を安全に適用できないため、この整理項目を保留しました"
 
-        fun hasSafeRegionalScope(query: String, catalog: PokemonCatalog): Boolean {
-            if (query.any { it.isISOControl() || it in ",;:|" }) return false
-            val parts = query.split('&').map(String::trim)
-            return parts.none(String::isEmpty) &&
-                catalog.hasSafeRegionalResetScope(parts.first(), parts.drop(1))
-        }
-
-        fun verifiedQuery(batch: Batch, catalog: PokemonCatalog): String? =
-            boundedQuery(batch)?.takeIf { hasSafeRegionalScope(it, catalog) }
-
-        fun diagnoseRejection(query: String, catalog: PokemonCatalog, mode: Mode = Mode.OVERLAY_CLEANUP): String {
-            val bounded = boundedQuery(Batch(query, "diagnose", true, mode))
-            if (bounded == null) {
-                return if (GoWorkflowPolicy.expectedSpecies(query) == null) {
-                    "種名（ポケモン名・図鑑番号）を確認できないため見送りました"
-                } else {
-                    "整理式に未対応の条件が含まれているため見送りました"
-                }
-            }
-            val token = bounded.substringBefore('&')
-            if (catalog.goSearchDexNumber(token) == null) {
-                return "種名（ポケモン名・図鑑番号）を確認できないため見送りました"
-            }
-            if (!hasSafeRegionalScope(bounded, catalog)) {
-                return "地方フォーム（アローラ・ガラル等）の区別がつかないため安全のため見送りました"
-            }
-            return "整理式を確認できないため見送りました"
-        }
-
-        fun boundedQuery(batch: Batch): String? {
+        private fun boundedQuery(batch: Batch): String? {
+            // Appending exclusions is safe only for a single, positive source scope and
+            // an AND expression. The workflow owns the send filter at each stage.
             if (!batch.confirmedDiscard || batch.batchId.isBlank() || batch.query.length !in 1..2000 ||
                 batch.query.any { it.isISOControl() || it in ",;:|" }) return null
-            val parts = batch.query.split('&').map { it.trim() }
-            if (parts.any { it.isEmpty() || it.equals("#send",true) || it.equals("!#send",true) ||
-                    it.equals("send",true) || it.equals("!send",true) }) return null
-            if (batch.mode == Mode.OVERLAY_CLEANUP) {
-                val species = GoWorkflowPolicy.expectedSpecies(batch.query)?.takeIf { SPECIES_TOKEN.matches(it) }
-                    ?: return null
-                val terms = parts.drop(1).map { term ->
-                    when (term.lowercase(java.util.Locale.ROOT)) {
-                        "!prev" -> "!#prev"
-                        "!curr" -> "!#curr"
-                        else -> term.lowercase(java.util.Locale.ROOT)
-                    }
-                }
-                if (terms.count { it == "!#prev" } != 1 || terms.count { it == "!#curr" } != 1 ||
-                    terms.count { it == "shadow" || it == "!shadow" } != 1 ||
-                    terms.any { it !in FORM_FILTERS && it !in setOf("shadow", "!shadow", "!#prev", "!#subprev", "!#curr", "!#tallest") } ||
-                    terms.distinct().size != terms.size || terms.any { it.startsWith('!') && it.substring(1) in terms }) return null
-                return (listOf(species) + terms + if ("!#subprev" in terms) emptyList() else listOf("!#subprev")).joinToString("&")
-            }
-            val kept = parts.filterNot { it.equals("favorite",true) || it.equals("!favorite",true) }
-            val base = kept.joinToString("&")
-            if (kept.isEmpty() || GoWorkflowPolicy.expectedSpecies(base) == null || GoWorkflowPolicy.expectedCp(base) == null) return null
-            if (listOf("attack","defense","hp").any { stat ->
-                    kept.count { Regex("[0-4]$stat",RegexOption.IGNORE_CASE).matches(it) } != 1
-                }) return null
-            return (kept + SelectionTagPolicy.discardGuards
-                .filterNot { guard -> kept.any { it.equals(guard, ignoreCase = true) } }).joinToString("&")
+            val parts = batch.query.split('&').map(String::trim)
+            if (parts.first().firstOrNull() in listOf('!', '+', '#') || parts.any(String::isEmpty)) return null
+            val guardSet = SelectionTagPolicy.cleanupGuards.toSet()
+            val tags = guardSet.map { it.removePrefix("!#") }.toSet()
+            val terms = parts.drop(1).map { term ->
+                val key = term.lowercase(java.util.Locale.ROOT)
+                if (key.startsWith('!') && key.removePrefix("!").removePrefix("#") in tags)
+                    "!#" + key.removePrefix("!").removePrefix("#") else term
+            }.distinctBy { term -> term.lowercase(java.util.Locale.ROOT) }
+            val keys = terms.map { it.lowercase(java.util.Locale.ROOT) }.toSet()
+            if (keys.any { it in setOf("send", "!send", "#send", "!#send") ||
+                    it.removePrefix("#") in tags } ||
+                ("shadow" in keys && "!shadow" in keys)) return null
+            if (batch.mode == Mode.OVERLAY_CLEANUP &&
+                ("favorite" in keys || "!favorite" in keys || ("shadow" !in keys && "!shadow" !in keys))) return null
+            if (batch.mode == Mode.READER_DISCARD &&
+                (GoWorkflowPolicy.expectedCp(batch.query) == null || listOf("attack", "defense", "hp").any { stat ->
+                    keys.count { Regex("[0-4]$stat").matches(it) } != 1
+                })) return null
+            val identity = terms.filterNot { it.equals("favorite", true) || it.equals("!favorite", true) }
+            val shadow = if ("shadow" !in keys && "!shadow" !in keys) listOf("!shadow") else emptyList()
+            return (listOf(parts.first()) + identity + shadow + (guardSet - keys)).joinToString("&")
+                .takeIf { it.length <= 2000 }
         }
     }
 }

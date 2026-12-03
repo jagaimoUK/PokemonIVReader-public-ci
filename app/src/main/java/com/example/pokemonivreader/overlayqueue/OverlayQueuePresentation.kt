@@ -17,7 +17,9 @@ internal object OverlayQueuePresentation {
         val expression: String? = null, val note: String = "",
         val shared: List<Pair<String, OverlayQueueStore.Item>> = emptyList(),
         /** Sources for one species/evolution group Prev reset, shown before its IV searches. */
-        val prevSources: List<String> = emptyList()
+        val prevSources: List<String> = emptyList(),
+        val automaticCleanup: String? = null,
+        val cleanupProgressKey: String? = null,
     )
     fun annotation(step: Step, latest: Map<Long, OverlayQueueStore.Item> = emptyMap()): String =
         if (step.shared.isEmpty()) step.note else step.shared.groupBy { it.first }.entries.joinToString("\n") { (name, matches) ->
