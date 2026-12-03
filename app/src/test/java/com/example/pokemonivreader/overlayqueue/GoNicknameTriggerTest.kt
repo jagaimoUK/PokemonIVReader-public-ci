@@ -80,4 +80,52 @@ class GoNicknameTriggerTest {
         assertNull(hint.forFrame(source.copy(bounds = source.bounds.copy(left = 0))))
         assertNull(hint.forFrame(source.copy(capturedAt = 4_100)))
     }
+
+    @Test fun hpAnchorDisambiguatesExistingOcrWithoutChangingNameVerification() {
+        val name = GoWorkflowPolicy.Line("Synthetic", GoWorkflowPolicy.Box(104, 222, 186, 243))
+        val other = GoWorkflowPolicy.Line("Another label", GoWorkflowPolicy.Box(19, 179, 98, 198))
+        val hp = GoWorkflowPolicy.Line("43 / 43 HP", GoWorkflowPolicy.Box(131, 254, 189, 271))
+        val scene = GoWorkflowPolicy.Scene(width = 320, height = 600, detail = true, lines = listOf(name, other, hp))
+        assertNull(GoWorkflowPolicy.detailNameLine(scene))
+        assertEquals(name, GoWorkflowPolicy.pencilNameLine(scene))
+        assertNull(GoWorkflowPolicy.pencilNameLine(scene.copy(tagList = true)))
+        assertNull(GoWorkflowPolicy.pencilNameLine(scene.copy(lines = scene.lines +
+            GoWorkflowPolicy.Line("Noise", GoWorkflowPolicy.Box(121, 205, 196, 219)))))
+    }
+
+    @Test fun nearThresholdPencilNeedsTheNameRowAndRemainsSubjectToCompetition() {
+        val x = 206
+        val image = frame()
+        // Put the synthetic degraded match on the contrast scan's two-pixel lattice.
+        val y = ((template.yRatio - .12f) * image.height).toInt() + 62
+        val original = template.image.pixels
+        val mean = original.average()
+        val shape = DoubleArray(original.size) { original[it] - mean }
+        val random = java.util.Random(12063)
+        val noise = DoubleArray(shape.size) { random.nextDouble() - .5 }
+        val noiseMean = noise.average()
+        val energy = shape.sumOf { it * it }
+        val overlap = shape.indices.sumOf { shape[it] * (noise[it] - noiseMean) } / energy
+        val residual = DoubleArray(shape.size) { noise[it] - noiseMean - overlap * shape[it] }
+        val correlation = .8165
+        val noiseScale = kotlin.math.sqrt(energy * (1 / (correlation * correlation) - 1) / residual.sumOf { it * it })
+        for (i in shape.indices) {
+            image.pixels[(y + i / 24) * image.width + x + i % 24] =
+                (120 + .55 * (shape[i] + noiseScale * residual[i])).toFloat()
+        }
+        val noHint = GoButtonMatcher.PencilDiagnostics()
+        assertNull(GoButtonMatcher.detectPencil(image, listOf(template), null, noHint) { false })
+        assertEquals(noHint.evidence(), "below_acceptance_threshold", noHint.reason)
+        assertNull(detect(image, row.copy(top = 263, bottom = 283)))
+        val diagnosed = GoButtonMatcher.PencilDiagnostics()
+        assertEquals(218f, GoButtonMatcher.detectPencil(image, listOf(template), row, diagnosed) { false }!!.box.cx, .01f)
+        assertEquals("matched_by_name_row", diagnosed.reason)
+        val competing = frame()
+        for (dy in 0 until 24) for (dx in 0 until 24) {
+            val value = image.pixels[(y + dy) * image.width + x + dx]
+            competing.pixels[(y + 12 + dy) * image.width + 34 + dx] = value
+            competing.pixels[(y + dy) * image.width + x + dx] = value
+        }
+        assertNull(detect(competing, row))
+    }
 }

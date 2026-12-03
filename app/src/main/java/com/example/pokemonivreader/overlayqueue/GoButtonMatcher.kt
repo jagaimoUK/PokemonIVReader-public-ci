@@ -97,12 +97,15 @@ internal object GoButtonMatcher {
         }
         diagnostics?.hintRegion = region
         val candidates = ArrayList<Match>()
-        val complete = scan(image, templates, emptyList(), false, region, false, .88f, candidates,
+        val complete = scan(image, templates, emptyList(), false, region, region != null, .88f, candidates,
             pencil = true, diagnostics = diagnostics, expired = expired) &&
             // Check for competing shapes even when the preferred region has a match.
             scan(image, templates, emptyList(), true, null, false, .82f, candidates,
                 pencil = true, extraRegion = region, diagnostics = diagnostics, expired = expired)
-        val match = if (complete || diagnostics != null) uniqueMatch(candidates, .82f, diagnostics) else null
+        val match = if (complete || diagnostics != null) uniqueMatch(candidates, .82f, diagnostics) { box ->
+            name != null && box.cx - name.right in 0f..58f &&
+                abs(box.cy - name.cy) <= maxOf(8f, (name.bottom - name.top) * .65f)
+        } else null
         if (!complete) diagnostics?.reason = "scan_interrupted"
         return match.takeIf { complete }
     }
@@ -139,6 +142,7 @@ internal object GoButtonMatcher {
             a[(y + h) * stride + x + w] - a[y * stride + x + w] - a[(y + h) * stride + x] + a[y * stride + x]
         val scales = when {
             contrastInvariant -> listOf(.6f,.75f,.9f,1f,1.15f,1.35f,1.6f)
+            pencil && region != null -> listOf(.85f, .9f, .95f, 1f, 1.05f, 1.1f, 1.15f)
             pencil -> listOf(.9f,1f,1.1f)
             else -> listOf(.8f,.9f,1f,1.1f,1.2f)
         }
@@ -206,6 +210,7 @@ internal object GoButtonMatcher {
 
     private fun uniqueMatch(
         candidates: List<Match>, minScore: Float, diagnostics: PencilDiagnostics? = null,
+        byName: (Box) -> Boolean = { false },
     ): Match? {
         val best = candidates.maxByOrNull { it.score }
         diagnostics?.candidateCount = candidates.size
@@ -218,7 +223,9 @@ internal object GoButtonMatcher {
             }
             return null
         }
-        if (best.score < minScore && diagnostics == null) return null
+        val acceptedByName = best.score < minScore && best.score >= .81f && byName(best.box)
+        val accepted = best.score >= minScore || acceptedByName
+        if (!accepted && diagnostics == null) return null
         // Nearby positions/scales are one button. Two distinct plausible buttons mean no tap.
         val competitor = candidates.asSequence().filter {
             abs(it.box.cx - best.box.cx) > (best.box.right - best.box.left) ||
@@ -227,10 +234,11 @@ internal object GoButtonMatcher {
         diagnostics?.nextScore = competitor
         val unique = competitor == null || best.score - competitor >= .06f
         diagnostics?.reason = when {
-            best.score < minScore -> "below_acceptance_threshold"
+            !accepted -> "below_acceptance_threshold"
             !unique -> "competing_candidate"
+            acceptedByName -> "matched_by_name_row"
             else -> "matched"
         }
-        return best.takeIf { !(best.score < minScore) && unique }
+        return best.takeIf { accepted && unique }
     }
 }

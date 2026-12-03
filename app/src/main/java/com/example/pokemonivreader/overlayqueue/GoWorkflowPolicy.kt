@@ -297,10 +297,27 @@ internal object GoWorkflowPolicy {
 
     fun nameOnDetail(s: Scene): String? = detailNameLine(s)?.text
 
-    fun detailNameLine(s: Scene): Line? = s.lines.filter { it.box.cy in
+    private fun detailNameCandidates(s: Scene): List<Line> = s.lines.filter { it.box.cy in
         (s.height * .25f).toInt()..(s.height * .46f).toInt() && it.text.isNotBlank() &&
             !hpLabel.containsMatchIn(it.text) && cpValue(it.text) == null && it.text.any { c -> c.isLetter() } }
-        .singleOrNull()
+
+    fun detailNameLine(s: Scene): Line? = detailNameCandidates(s).singleOrNull()
+
+    /** OCR can include scenery or other labels in the same vertical band. Reuse the
+     * HP readout that established this detail screen to locate the name above it. */
+    fun pencilNameLine(s: Scene): Line? {
+        if (!s.detail || s.rename || s.tagList || s.keyboard || s.list) return null
+        val center = s.width * .5f
+        val hp = s.lines.filter {
+            kotlin.math.abs(it.box.cx - center) <= s.width * .14f &&
+                hpLabel.containsMatchIn(it.text)
+        }.distinctBy { it.box }.singleOrNull()
+        val candidates = detailNameCandidates(s).filter {
+            kotlin.math.abs(it.box.cx - center) <= s.width * .14f &&
+                (hp == null || hp.box.top - it.box.bottom in 0..(s.height * .085f).toInt())
+        }
+        return candidates.distinctBy { it.box }.singleOrNull()
+    }
 
     fun matchesDetailNickname(scene: Scene, nickname: String): Boolean {
         if (scene.width <= 0 || scene.height <= 0 || nickname.isBlank()) return false
@@ -470,7 +487,7 @@ internal class GoIndividualWorkflow(
         private set(value) {
             if (field != value) {
                 val time = android.os.SystemClock.elapsedRealtime()
-                port.metric("phase_${field.name}", time - stageStarted)
+                port.metric("phase_${field.name}", time - stageStarted, value != Stage.STOPPED)
                 stageStarted = time
             }
             field = value
@@ -546,6 +563,8 @@ internal class GoIndividualWorkflow(
     fun needsIndividualIvs(): Boolean = checks == null || (stage == Stage.DETAIL && multiCandidate) ||
         (stage == Stage.PREPARE && target == GoTextInputAccessibilityService.Target.NICKNAME &&
             checks == GoIndividualChecks.STRICT)
+    fun needsPencilHint(): Boolean = stage == Stage.DETAIL ||
+        (stage == Stage.PREPARE && target == GoTextInputAccessibilityService.Target.NICKNAME)
     fun appraisalPanelExpected(): Boolean = checks != null && needsIndividualIvs() && individualAppraisal.panelExpected
     fun needsTextPrecision(s: GoWorkflowPolicy.Scene): Boolean = when(stage) {
         Stage.PREPARE -> if (checks == null) !s.rename || needsInterruptedNamePrecision(s) else needsInterruptedNamePrecision(s)
@@ -640,7 +659,9 @@ internal class GoIndividualWorkflow(
             if (closed) return@enterName
             if (!ok) finish(false, message) else {
                 stage = Stage.NAME_CONFIRM; repeats = 0; deadline = now() + 25_000L
-                port.hint("名前を照合しました。ゲーム側OKを確認中"); pump.wake()
+                port.hint(if (checks == null) "名前を照合しました。ゲーム側OKを確認中"
+                    else "名前の入力を送信しました。ゲーム側OKを確認中")
+                pump.wake()
             }
         }
     }

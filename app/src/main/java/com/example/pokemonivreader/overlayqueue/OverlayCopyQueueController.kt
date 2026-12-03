@@ -164,10 +164,11 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     internal var individualRequester: (OverlayQueueStore.Item, GoTextInputAccessibilityService.Target, (Boolean, String) -> Unit) -> Boolean =
         { item, target, result ->
             val session = store.currentSessionId
+            val onOpenDetail = target == GoTextInputAccessibilityService.Target.NICKNAME
             GoTextInputAccessibilityService.requestIndividual(item, target, continuingSequence = sequenceRunning,
-                manualTagging = manualHandoffs,
-                resumeSavedName = manualHandoffs && store.pendingManualTag(item.id, session),
-                checkpointNameSaved = { !manualHandoffs || store.checkpointManualName(item.id, session) },
+                manualTagging = onOpenDetail,
+                resumeSavedName = onOpenDetail && store.pendingManualTag(item.id, session),
+                checkpointNameSaved = { !onOpenDetail || store.checkpointManualName(item.id, session) },
                 windowPilot = windowPilot, checks = individualChecks,
                 reserveKeepTag = { keepTagReserver(item.id, session) }, result = result)
         }
@@ -1632,6 +1633,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                     store.recordKeepTag(item.id)
                 saved && store.clearManualCheckpoint(item.id, session)
             }.getOrDefault(false)
+            if (ok && !search) store.item(item.id, session)?.let { itemsById[item.id] = it }
             setInputStatus(when {
                 !recorded -> "ゲーム操作は完了しましたが、読み取りアプリで記録できませんでした"
                 ok && search -> "検索式を入力しました。GOで対象を選んでください"
@@ -1642,23 +1644,24 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             refreshInputControls()
             if (!ok) showStopGuidanceIfError(message)
         }
-        val goLocale = goLocaleProvider()
-        val catalog = com.example.pokemonivreader.PokemonCatalog.get(app)
-        val normalized = OverlayGoSearch.normalize(item.search)
-        val token = normalized.substringBefore('&').trim()
         val manualSearch = if (search) {
-            OverlayGoSearch.namedIndividual(normalized) { number ->
+            val goLocale = goLocaleProvider()
+            val catalog = PokemonCatalog.get(app)
+            val normalized = OverlayGoSearch.normalize(item.search)
+            val token = normalized.substringBefore('&').trim()
+            val query = OverlayGoSearch.namedIndividual(normalized) { number ->
                 catalog.goSearchSpeciesName(number, goLocale)
             } ?: if (goLocale == null && OverlayGoSearch.hasNumericSpecies(normalized) &&
                 inputRequester === defaultInputRequester && catalog.isKnownGoSearchSpecies(token)
             ) normalized else null
-        } else item.search
-        if (search && manualSearch == null) {
-            complete(false, if (goLocale == null && OverlayGoSearch.hasNumericSpecies(normalized))
-                "Pokémon GOの表示言語を確認できないため、図鑑番号からポケモン名へ変換できませんでした"
-            else "図鑑番号をポケモン名に変換できないため、検索入力を停止しました")
-            return
-        }
+            if (query == null) {
+                complete(false, if (goLocale == null && OverlayGoSearch.hasNumericSpecies(normalized))
+                    "Pokémon GOの表示言語を確認できないため、図鑑番号からポケモン名へ変換できませんでした"
+                else "図鑑番号をポケモン名に変換できないため、検索入力を停止しました")
+                return
+            }
+            query
+        } else null
         val finished = onceWhileCurrent({ generation == continuousGeneration && session == store.currentSessionId }, ::complete)
         // Once the GO editor/list is handed back, the user can apply a tag without a callback.
         if (item.nickname.isNotBlank() && !keepTagReserver(item.id, session)) {
@@ -1700,18 +1703,22 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         // Missing prev preparation does not block individual search/rename.
         // These entrypoints never perform a reset; any leftover old prev tags
         // remain protected by !#prev / !#subprev in downstream cleanup.
-        if (manualHandoffs) { requestManualInput(item, search); return }
+        // The name button means the user opened this individual, even in Auto mode.
+        // A continuation created by an automatic search must still find its own individual.
+        if (manualHandoffs || (directlyStarted && !search)) {
+            requestManualInput(item, search)
+            return
+        }
         if (continuous && !sequenceRunning) {
             // Start the individual sequence at the selected item. Never dispatch
             // a prev-reset command from the per-Pokémon search button.
             sequenceRunning = true
             cursor.moveTo(itemPositions.getValue(item.id), steps.size)
         }
-        val target = if (search) GoTextInputAccessibilityService.Target.SEARCH
-            else GoTextInputAccessibilityService.Target.NICKNAME
+        val target = GoTextInputAccessibilityService.Target.SEARCH
         val runGeneration = continuousGeneration
         inputPending = true
-        retryAction = { requestGoInput(store.item(item.id, session) ?: item, search) }
+        retryAction = { requestGoInput(store.item(item.id, session) ?: item, search, directlyStarted) }
         setInputStatus(null)
         refreshInputControls()
         var delivered = false

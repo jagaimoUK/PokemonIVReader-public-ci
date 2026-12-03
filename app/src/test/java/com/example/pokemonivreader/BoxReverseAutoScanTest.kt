@@ -3,6 +3,7 @@ package com.example.pokemonivreader
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.graphics.Rect
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -94,6 +95,94 @@ class BoxReverseAutoScanTest {
         assertEquals(3, finishedSummary!!.collectedCount)
         assertTrue(finishedSummary!!.verificationReport.contains("500, 400, 300"))
         assertTrue(finishedSummary!!.verificationReport.contains("CP300"))
+    }
+
+    @Test fun selectedCardBackgroundMustBeFlatOnBothSidesOfAKnownGridCard() {
+        val rows = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, null), 120))
+        val grid = BoxGridSelection.grid(600, 1000, Rect(0, 100, 600, 850), rows)
+        val lightGreen = 0xffc3eacb.toInt()
+        val white = 0xfffafafa.toInt()
+        assertEquals(listOf(grid.slots.first().tap), BoxGridSelection.marked(grid) { x, _ ->
+            if (x < 200 || x in 280..320) lightGreen else white
+        })
+        assertTrue(BoxGridSelection.marked(grid) { x, _ ->
+            if (x < 90) lightGreen else white
+        }.isEmpty())
+        assertTrue(BoxGridSelection.marked(grid) { _, _ -> white }.isEmpty())
+        val dark = 0xff334433.toInt()
+        val label = grid.slots.first().label
+        val ink = BoxGridSelection.labelInk(grid) { x, y -> if (label.contains(x, y)) dark else lightGreen }
+        assertTrue(BoxGridSelection.stillSameGrid(ink,
+            BoxGridSelection.labelInk(grid) { x, y -> if (label.contains(x, y)) dark else white }))
+        assertFalse(BoxGridSelection.stillSameGrid(ink, BoxGridSelection.labelInk(grid) { _, _ -> white }))
+    }
+
+    @Test fun confirmedSelectionIsClearedBeforeOpeningTheLastCardUsingTheCollectedPlan() {
+        runSelectionCase(clears = true)
+    }
+
+    @Test fun unchangedSelectionIsNeverRetappedAndPreservesTheCheckpoint() {
+        runSelectionCase(clears = false)
+    }
+
+    private fun runSelectionCase(clears: Boolean) {
+        val rows = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, 300), 100))
+        val grid = BoxGridSelection.grid(900, 1600, Rect(0, 100, 900, 1200), rows)
+        val selected = mutableListOf(grid.slots.first().tap, grid.slots.last().tap)
+        val originallySelected = selected.toList()
+        val finalTap = 750f to 285f
+        val taps = mutableListOf<Pair<Float, Float>>()
+        var appraisal = false
+        var pageReads = 0
+        var savedCheckpoint: BoxReverseAutoScan.ResumeState? = null
+        var finishedSummary: BoxReverseAutoScan.ScanSummary? = null
+        var capturedCp: Int? = null
+        lateinit var scan: BoxReverseAutoScan
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(signature(0x11111111), SystemClock.elapsedRealtime(), appraisal)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                val selection = if (++pageReads == 1) null else BoxGridSelection.Marked(grid, selected.toList(), emptySet())
+                result(BoxReverseAutoScan.BoxPageResult(rows, finalTap, selection))
+            }
+            override fun boxSelection(marked: BoxGridSelection.Marked, after: Long): List<Pair<Float, Float>>? =
+                selected.toList().takeIf { SystemClock.elapsedRealtime() > after }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                val point = x to y
+                taps += point
+                assertEquals(listOf(500, 400, 300), savedCheckpoint?.collectedCps)
+                assertEquals(2, savedCheckpoint?.cpIndex)
+                if (point == finalTap) {
+                    assertTrue(selected.isEmpty())
+                    appraisal = true
+                } else if (clears) assertTrue(selected.remove(point))
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = error("No appraisal action before the last card opens")
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
+                capturedCp = cpOverride
+                scan.cancel()
+            }
+            override fun swipeRight(result: (Boolean) -> Unit) = result(true)
+            override fun saveCheckpoint(state: BoxReverseAutoScan.ResumeState) { savedCheckpoint = state }
+            override fun hint(message: String) = Unit
+            override fun finished(summary: BoxReverseAutoScan.ScanSummary) { finishedSummary = summary }
+        }
+        scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        scan.start()
+        advance(25_000)
+        assertEquals(2, pageReads)
+        assertEquals(listOf(500, 400, 300), savedCheckpoint?.collectedCps)
+        assertEquals(2, savedCheckpoint?.cpIndex)
+        if (clears) {
+            assertEquals(originallySelected + finalTap, taps)
+            assertEquals(300, capturedCp)
+        } else {
+            assertEquals(originallySelected.take(1), taps)
+            assertNull(capturedCp)
+            assertEquals(BoxReverseAutoScan.StopReason.BOX_SELECTION_UNRESOLVED, finishedSummary?.reason)
+        }
     }
 
     @Test fun opensAppraisalAcrossMultipleStepsAfterTappingLastCard() {
