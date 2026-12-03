@@ -1279,6 +1279,17 @@ class ScreenCaptureService : Service() {
             override fun scrollBox(up: Boolean, careful: Boolean, result: (Boolean) -> Unit) =
                 control.scrollBox(up, careful, result)
             override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) = control.tapPoint(x, y, result)
+            override fun boxSelection(marked: BoxGridSelection.Marked, after: Long): List<Pair<Float, Float>>? =
+                synchronized(boxBitmapLock) {
+                    val bitmap = lastBoxScreenBitmap
+                    val grid = marked.grid
+                    if (bitmap == null || bitmap.isRecycled || bitmap.width != grid.width ||
+                        bitmap.height != grid.height || lastBoxScreenCapturedAt <= after ||
+                        SystemClock.elapsedRealtime() - lastBoxScreenCapturedAt !in 0..700) null
+                    else if (!BoxGridSelection.stillSameGrid(marked.labelInk,
+                            BoxGridSelection.labelInk(grid, bitmap::getPixel))) null
+                    else BoxGridSelection.marked(grid, bitmap::getPixel)
+                }
             override fun openAppraisal(result: (Boolean) -> Unit) = control.openAppraisal(result)
             override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
                 requestOverlayCapture(AutoCapture(recordId, cpOverride, done = result))
@@ -1449,11 +1460,18 @@ class ScreenCaptureService : Service() {
         val ocrBounds = android.graphics.Rect(l, ocrTop, r, ocrBottom)
         val crop = cropFactory(l, ocrTop, r - l, ocrBottom - ocrTop)
         BoxGridCpReader.readRows(crop) { rows ->
+            val grid = BoxGridSelection.grid(width, height, ocrBounds, rows)
+            val selection = if (crop.isRecycled) null else {
+                fun pixel(x: Int, y: Int) = crop.getPixel(x - l, y - ocrTop)
+                BoxGridSelection.marked(grid, ::pixel).takeIf { it.isNotEmpty() }?.let {
+                    BoxGridSelection.Marked(grid, it, BoxGridSelection.labelInk(grid, ::pixel))
+                }
+            }
             if (!crop.isRecycled) crop.recycle()
             val tap = BoxGridCpReader.lastCardTapPoint(rows, ocrBounds)?.let { (tx, ty) ->
                 tx to ty.coerceIn(t + 10f, (b + topPad).coerceAtMost(height - 10).toFloat())
             }
-            main.post { callback(BoxReverseAutoScan.BoxPageResult(rows, tap)) }
+            main.post { callback(BoxReverseAutoScan.BoxPageResult(rows, tap, selection)) }
         }
     }
 

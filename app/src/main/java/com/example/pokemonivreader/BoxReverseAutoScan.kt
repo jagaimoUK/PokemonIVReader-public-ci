@@ -17,7 +17,11 @@ internal class BoxReverseAutoScan(
     private val port: Port,
     private val done: (String, Boolean) -> Unit,
 ) {
-    data class BoxPageResult(val rows: List<BoxGridCpReader.BoxRow>, val lastTapPoint: Pair<Float, Float>?)
+    data class BoxPageResult(
+        val rows: List<BoxGridCpReader.BoxRow>,
+        val lastTapPoint: Pair<Float, Float>?,
+        val selection: BoxGridSelection.Marked? = null,
+    )
     data class ResumeState(
         val collectedCps: List<Int?>,
         val cpIndex: Int,
@@ -41,11 +45,12 @@ internal class BoxReverseAutoScan(
 
     enum class StopReason {
         COMPLETED, USER_STOP, FOREGROUND_LOST, BOX_EMPTY, SCROLL_FAILED,
-        TAP_FAILED, FRAME_UNAVAILABLE, READ_FAILED, SWIPE_FAILED, CAPTURE_TIMEOUT, INDIVIDUAL_CHANGED
+        TAP_FAILED, FRAME_UNAVAILABLE, READ_FAILED, SWIPE_FAILED, CAPTURE_TIMEOUT, INDIVIDUAL_CHANGED,
+        BOX_SELECTION_UNRESOLVED
     }
 
     enum class Stage {
-        SCAN_BOX, READING_BOX_PAGE, WAIT_SCROLL, REVIEW_BOX_CPS, TAP_LAST, WAIT_DETAIL,
+        SCAN_BOX, READING_BOX_PAGE, CLEAR_BOX_SELECTION, WAIT_SCROLL, REVIEW_BOX_CPS, TAP_LAST, WAIT_DETAIL,
         CAPTURE_DETAIL, HOLDING, SWIPE_PREV, WAIT_PREV, STOPPED
     }
 
@@ -55,6 +60,7 @@ internal class BoxReverseAutoScan(
         fun foreground(): Boolean
         fun frame(): ReaderAutoScan.Frame?
         fun readBoxPage(result: (BoxPageResult) -> Unit)
+        fun boxSelection(marked: BoxGridSelection.Marked, after: Long): List<Pair<Float, Float>>? = null
         fun scrollBoxDown(result: (Boolean) -> Unit)
         fun scrollBox(up: Boolean, careful: Boolean, result: (Boolean) -> Unit) {
             if (up) result(false) else scrollBoxDown(result)
@@ -128,6 +134,15 @@ internal class BoxReverseAutoScan(
     private var unchangedAt = 0L
     private var detailWaitSince = -1L
     private var scanWaitSince = -1L
+    private class BoxSelectionRecovery(
+        val marked: BoxGridSelection.Marked,
+        val started: Long,
+        val proceed: () -> Unit,
+    ) {
+        val tapped = mutableSetOf<Pair<Float, Float>>()
+        var afterTap = -1L
+    }
+    private var boxSelectionRecovery: BoxSelectionRecovery? = null
 
     private val tick = Runnable { poll() }
     private val captureTimeout = Runnable {
@@ -301,6 +316,11 @@ internal class BoxReverseAutoScan(
             stop("評価画面を確認できませんでした。GOで対象個体の評価画面を開いてください", StopReason.FRAME_UNAVAILABLE)
             return
         }
+        if (stage == Stage.CLEAR_BOX_SELECTION &&
+            now() - checkNotNull(boxSelectionRecovery).started >= SCROLL_TIMEOUT_MS) {
+            stopBoxSelection()
+            return
+        }
         if (busy) {
             schedule()
             return
@@ -335,6 +355,7 @@ internal class BoxReverseAutoScan(
                 if (busy) schedule()
             }
             Stage.READING_BOX_PAGE -> schedule()
+            Stage.CLEAR_BOX_SELECTION -> continueBoxSelection()
             Stage.WAIT_SCROLL -> {
                 if (frame == null || frame.at <= actionAt) {
                     if (now() - actionAt >= SCROLL_TIMEOUT_MS) {
@@ -554,16 +575,18 @@ internal class BoxReverseAutoScan(
         if (checkingBottom) {
             checkingBottom = false
             lastTapPoint = page.lastTapPoint
-            beginReverseFromBottom()
+            beginReverseFromBottom(page.selection)
             return
         }
         if (boxPass == BoxPass.FIRST) collector.appendPage(page.rows) else collector.repairPage(page.rows)
         bottomConfirmRetries = 0
         carefulScroll = retried || incompleteRow || page.rows.last().cps.any { it == null }
-        scrollBaseline = port.frame() ?: frame
-        port.hint(if (boxPass == BoxPass.FIRST) "ボックスCP収集中（${collector.flattenedCps().size}件）"
-            else "ボックス一覧をゆっくり再読取中")
-        performBoxScroll()
+        clearBoxSelection(page.selection) {
+            scrollBaseline = port.frame() ?: frame
+            port.hint(if (boxPass == BoxPass.FIRST) "ボックスCP収集中（${collector.flattenedCps().size}件）"
+                else "ボックス一覧をゆっくり再読取中")
+            performBoxScroll()
+        }
     }
 
     private fun startBoxRescan() {
@@ -597,7 +620,7 @@ internal class BoxReverseAutoScan(
         if (busy) schedule()
     }
 
-    private fun beginReverseFromBottom() {
+    private fun beginReverseFromBottom(selection: BoxGridSelection.Marked?) {
         collectedCps = collector.flattenedCps()
         val tap = lastTapPoint
         if (collectedCps.isEmpty() || tap == null) {
@@ -606,7 +629,7 @@ internal class BoxReverseAutoScan(
         }
         val missing = collectedCps.indices.filter { collectedCps[it] == null }
         if (missing.isEmpty() || proceedAfterBottomCheck) {
-            openLastCard(tap)
+            openLastCard(tap, selection)
             return
         }
         stage = Stage.REVIEW_BOX_CPS
@@ -633,9 +656,68 @@ internal class BoxReverseAutoScan(
         }
     }
 
-    private fun openLastCard(tap: Pair<Float, Float>) {
+    private fun openLastCard(tap: Pair<Float, Float>, selection: BoxGridSelection.Marked?) {
         cpIndex = collectedCps.lastIndex
         runCatching { port.saveCheckpoint(ResumeState(collectedCps, cpIndex, saved, lastTapPoint, lastSavedLabel = lastSavedLabel)) }
+        clearBoxSelection(selection) { tapLastCard(tap) }
+    }
+
+    private fun clearBoxSelection(marked: BoxGridSelection.Marked?, proceed: () -> Unit) {
+        if (marked == null) {
+            proceed()
+            return
+        }
+        boxSelectionRecovery = BoxSelectionRecovery(marked, now(), proceed)
+        stage = Stage.CLEAR_BOX_SELECTION
+        port.hint("ボックスの選択済み個体を解除します")
+        continueBoxSelection()
+    }
+
+    private fun continueBoxSelection() {
+        val recovery = checkNotNull(boxSelectionRecovery)
+        if (port.frame()?.appraisal == true) {
+            stopBoxSelection()
+            return
+        }
+        val selected = port.boxSelection(recovery.marked, recovery.afterTap)
+        if (selected == null || selected.any { it in recovery.tapped }) {
+            // Use only the running capture stream. Never tap a selection twice on
+            // a frame where a previous tap has not yet taken effect.
+            schedule()
+            return
+        }
+        if (selected.any { it !in recovery.marked.points }) {
+            stopBoxSelection()
+            return
+        }
+        val point = selected.firstOrNull()
+        if (point == null) {
+            if (recovery.tapped.isEmpty()) {
+                stopBoxSelection()
+                return
+            }
+            boxSelectionRecovery = null
+            recovery.proceed()
+            return
+        }
+        recovery.tapped += point
+        busy = true
+        port.tapPoint(point.first, point.second) { ok ->
+            if (stage != Stage.CLEAR_BOX_SELECTION) return@tapPoint
+            busy = false
+            if (!ok) stopBoxSelection()
+            else {
+                recovery.afterTap = now()
+                schedule(0)
+            }
+        }
+        if (busy) schedule()
+    }
+
+    private fun stopBoxSelection() =
+        stop("ボックスの選択を解除できませんでした。GOで薄緑の選択を解除してください", StopReason.BOX_SELECTION_UNRESOLVED)
+
+    private fun tapLastCard(tap: Pair<Float, Float>) {
         stage = Stage.TAP_LAST
         port.hint("最下部到達（計${collectedCps.size}体）・最後の個体を開きます")
         busy = true
