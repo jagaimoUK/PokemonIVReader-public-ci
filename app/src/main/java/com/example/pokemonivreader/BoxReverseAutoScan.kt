@@ -646,8 +646,8 @@ internal class BoxReverseAutoScan(
         }
         if (missing.isEmpty() || page.recover == null) {
             if (placed == null) usePage(page, actualFrame, null)
-            if (missing.isEmpty() && placed != null) afterRecovery()
-            else recapture(page, actualFrame, missing)
+            if (missing.isNotEmpty() || page.rows.isEmpty()) recapture(page, actualFrame, missing)
+            else afterRecovery()
             return
         }
         if (placed == null) {
@@ -668,7 +668,7 @@ internal class BoxReverseAutoScan(
             val remaining = missing.filterTo(mutableSetOf()) { slot ->
                 recovered.rows[slot.row].cps.getOrNull(slot.column) == null
             }
-            if (offset != null && remaining.isEmpty()) afterRecovery()
+            if (remaining.isEmpty()) afterRecovery()
             else recapture(recovered, actualFrame, remaining)
         }
     }

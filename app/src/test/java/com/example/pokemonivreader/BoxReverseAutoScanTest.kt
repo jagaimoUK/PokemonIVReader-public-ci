@@ -597,7 +597,7 @@ class BoxReverseAutoScanTest {
         scan.start()
         advance(15_000)
 
-        assertEquals(3, pageReads)
+        assertEquals(2, pageReads)
         assertEquals(1, scrolls)
         assertTrue(capturedCps.isEmpty())
         assertNotNull(reviewShown?.message)
