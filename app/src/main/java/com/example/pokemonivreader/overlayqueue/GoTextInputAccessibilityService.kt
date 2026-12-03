@@ -2043,12 +2043,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     }
 
     private fun startIndividual(
-        sourceItem: OverlayQueueStore.Item, requestedTarget: Target, continuingSequence: Boolean, finishAfterName: Boolean,
+        sourceItem: OverlayQueueStore.Item, target: Target, continuingSequence: Boolean, finishAfterName: Boolean,
         skipUnreadableCp: Boolean, windowPilot: Boolean, checks: GoIndividualChecks?,
         manualTagging: Boolean, resumeSavedName: Boolean, checkpointNameSaved: () -> Boolean, reserveKeepTag: () -> Boolean, onResult: (Boolean, String) -> Unit,
     ) {
-        // Automatic writes require a verified individual. The manual handoff can use an editor opened by the user.
-        val target = if (!finishAfterName && !manualTagging && sourceItem.nickname.isNotBlank()) Target.SEARCH else requestedTarget
         // Defense in depth: reject a prev-reset expression at the service boundary,
         // even if a future UI accidentally calls the individual SEARCH route.
         if (target == Target.SEARCH && !GoSearchIntent.isIndividualQuery(sourceItem.search)) {
@@ -2066,8 +2064,17 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             result(false, "停止ボタンを表示できないため中止しました")
             return
         }
-        val catalog = com.example.pokemonivreader.PokemonCatalog.get(this)
         val normalized = OverlayGoSearch.normalize(sourceItem.search)
+        if (target == Target.NICKNAME) {
+            // The name button uses the open detail or name editor. The search is only metadata.
+            val item = if (normalized == sourceItem.search) sourceItem else sourceItem.copy(search = normalized)
+            val trace = startTrace("INDIVIDUAL", GoWorkflowPolicy.expectedCp(item.search))
+            traceEvent("START", "target=NICKNAME")
+            launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp, checks, manualTagging, resumeSavedName, checkpointNameSaved,
+                SystemClock.elapsedRealtime(), trace, reserveKeepTag, ::result)
+            return
+        }
+        val catalog = com.example.pokemonivreader.PokemonCatalog.get(this)
         if (!OverlayGoSearch.hasNumericSpecies(normalized)) {
             val namedQuery = OverlayGoSearch.namedIndividual(normalized) { number ->
                 catalog.goSearchSpeciesName(number, null)
@@ -2098,16 +2105,6 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 return
             }
             val item = sourceItem.copy(search = namedQuery)
-            val trace = startTrace(if (continuingSequence) "INDIVIDUAL_SEQUENCE" else "INDIVIDUAL",
-                GoWorkflowPolicy.expectedCp(item.search))
-            traceEvent("START", "target=${target.name}")
-            launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp, checks, manualTagging, resumeSavedName, checkpointNameSaved,
-                SystemClock.elapsedRealtime(), trace, reserveKeepTag, ::result)
-            return
-        }
-        if (target == Target.NICKNAME) {
-            // Nickname-only handoffs never type item.search into GO; preserve filters and CP metadata.
-            val item = if (normalized == sourceItem.search) sourceItem else sourceItem.copy(search = normalized)
             val trace = startTrace(if (continuingSequence) "INDIVIDUAL_SEQUENCE" else "INDIVIDUAL",
                 GoWorkflowPolicy.expectedCp(item.search))
             traceEvent("START", "target=${target.name}")
@@ -3906,6 +3903,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             sendWorkflow?.needsClose() == true
         val needsMenu = workflow?.needsMenu() == true || readerCancelled != null || sendWorkflow?.needsMenu() == true
         val individualStage = workflow?.stage
+        val needsPencilHint = workflow?.needsPencilHint() == true
         val individualIvsNeeded = workflow?.needsIndividualIvs() == true
         val appraisalPanelExpected = workflow?.appraisalPanelExpected() == true
         val sendStage = sendWorkflow?.stage
@@ -4134,8 +4132,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         selectAllImage != null -> "template"
                         else -> "none"
                     })
-                    val nicknameHint = if (individualStage == GoIndividualWorkflow.Stage.DETAIL &&
-                        base.detail && !base.rename && !keyboard) GoWorkflowPolicy.detailNameLine(base)?.box?.let {
+                    val nicknameHint = if (needsPencilHint) GoWorkflowPolicy.pencilNameLine(base)?.box?.let {
                         GoNicknameTrigger.Hint(frame.nicknameFrame(),
                             GoButtonMatcher.Box(it.left, it.top, it.right, it.bottom))
                     } else null

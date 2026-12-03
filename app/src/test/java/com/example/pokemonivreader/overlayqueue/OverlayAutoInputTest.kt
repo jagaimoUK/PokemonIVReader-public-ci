@@ -816,7 +816,7 @@ class OverlayAutoInputTest {
         store.setWorkflowVerified(ids[3], true, true)
         callbacks[0](true, "保存確認"); drainNext()
         assertEquals(listOf(ids[1], ids[3]), calls.map { it.first })
-        assertEquals(GoTextInputAccessibilityService.Target.NICKNAME, calls.last().second)
+        assertEquals(GoTextInputAccessibilityService.Target.SEARCH, calls.last().second)
         callbacks[1](true, "保存確認"); drainNext()
         assertFalse(store.workflowVerified(ids[0], true))
         assertTrue(store.workflowCompleted(ids[3], false))
@@ -1281,6 +1281,38 @@ class OverlayAutoInputTest {
         assertFalse(store.workflowVerified(item.id, false))
         assertFalse(store.keepTagVerified(item.id))
         assertTrue(store.keepTagReserved(item.id, session))
+    }
+
+    @Test fun explicitNameButtonUsesOpenDetailEvenWithAutoAndContinuousEnabled() {
+        val session = store.importPairs(listOf(
+            OverlayPair("Mew&cp500", "AMew"),
+            OverlayPair("Quagsire&cp600", "AQuag"),
+        ))
+        val item = items().first()
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        val calls = mutableListOf<GoTextInputAccessibilityService.Target>()
+        c.individualRequester = { queued, target, done ->
+            calls += target
+            assertEquals(item.id, queued.id)
+            assertTrue(store.keepTagReserved(item.id, session))
+            done(true, "名前保存とタグ操作が完了しました")
+            true
+        }
+        c.cleanupRequester = { _, _, _ -> error("The name button must not start cleanup") }
+        c.openPanel()
+        assertTrue(buttons(panel()!!).any { it.text.toString() == "自動" })
+        assertEquals("連続 ON", continuousItem().title.toString())
+        val list = c.javaClass.getDeclaredField("list").apply { isAccessible = true }.get(c) as android.widget.ListView
+        val position = (0 until list.adapter.count).first {
+            (list.adapter.getItem(it) as OverlayQueuePresentation.Step).item?.id == item.id
+        }
+        buttons(list.adapter.getView(position, null, list))
+            .single { it.text.toString() == "名前 自動入力" }.performClick()
+        drainNext()
+        assertEquals(listOf(GoTextInputAccessibilityService.Target.NICKNAME), calls)
+        assertTrue(store.workflowCompleted(item.id, false))
+        assertFalse(store.workflowCompleted(items().last().id, false))
     }
 
     @Test fun longPressClearsOnlyManualResumeAndFreshStrictCompletionCanVerifyTag() {
