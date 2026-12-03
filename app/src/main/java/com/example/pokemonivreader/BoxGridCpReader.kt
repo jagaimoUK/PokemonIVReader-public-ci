@@ -158,10 +158,8 @@ internal object BoxGridCpReader {
         return tapX to tapY
     }
 
-    fun readRows(gridBitmap: Bitmap, done: (List<BoxRow>) -> Unit) {
-        val width = gridBitmap.width
-        val height = gridBitmap.height
-        val image = InputImage.fromBitmap(gridBitmap, 0)
+    fun readLines(bitmap: Bitmap, done: (List<RecognizedLine>) -> Unit) {
+        val image = InputImage.fromBitmap(bitmap, 0)
         recognizer.process(image)
             .addOnSuccessListener { visionText ->
                 val lines = mutableListOf<RecognizedLine>()
@@ -171,12 +169,20 @@ internal object BoxGridCpReader {
                         lines.add(RecognizedLine(line.text, box.left, box.top, box.right, box.bottom))
                     }
                 }
-                val elements = extractElementsFromLines(lines, width, height)
-                done(extractRowsFromElements(elements, width, height))
+                done(lines)
             }
             .addOnFailureListener {
                 done(emptyList())
             }
+    }
+
+    fun readRows(gridBitmap: Bitmap, done: (List<BoxRow>) -> Unit) {
+        val width = gridBitmap.width
+        val height = gridBitmap.height
+        readLines(gridBitmap) { lines ->
+            val elements = extractElementsFromLines(lines, width, height)
+            done(extractRowsFromElements(elements, width, height))
+        }
     }
 
     internal class Collector {

@@ -1458,16 +1458,37 @@ class ScreenCaptureService : Service() {
         val ocrTop = (t - topPad).coerceIn(0, height - 1)
         val ocrBottom = (b + bottomPad).coerceIn(ocrTop + 1, height)
         val ocrBounds = android.graphics.Rect(l, ocrTop, r, ocrBottom)
-        val crop = cropFactory(l, ocrTop, r - l, ocrBottom - ocrTop)
-        BoxGridCpReader.readRows(crop) { rows ->
+        val scanBitmap = cropFactory(0, ocrTop, width, height - ocrTop)
+        BoxGridCpReader.readLines(scanBitmap) { rawLines ->
+            val gridLines = rawLines.mapNotNull { line ->
+                val fullCenterY = ocrTop + line.centerY
+                if (line.centerX !in l until r || fullCenterY !in ocrTop until ocrBottom) null
+                else BoxGridCpReader.RecognizedLine(
+                    line.text,
+                    line.left - l,
+                    line.top,
+                    line.right - l,
+                    line.bottom,
+                )
+            }
+            val elements = BoxGridCpReader.extractElementsFromLines(gridLines, r - l, ocrBottom - ocrTop)
+            val rows = BoxGridCpReader.extractRowsFromElements(elements, r - l, ocrBottom - ocrTop)
+            val fullLines = rawLines.map { line ->
+                BoxGridCpReader.RecognizedLine(
+                    line.text,
+                    line.left,
+                    ocrTop + line.top,
+                    line.right,
+                    ocrTop + line.bottom,
+                )
+            }
             val grid = BoxGridSelection.grid(width, height, ocrBounds, rows)
-            val selection = if (crop.isRecycled) null else {
-                fun pixel(x: Int, y: Int) = crop.getPixel(x - l, y - ocrTop)
-                BoxGridSelection.marked(grid, ::pixel).takeIf { it.isNotEmpty() }?.let {
-                    BoxGridSelection.Marked(grid, it, BoxGridSelection.labelInk(grid, ::pixel))
+            val selection = if (scanBitmap.isRecycled) null else {
+                BoxGridSelection.detectMarked(grid, fullLines) { x, y ->
+                    scanBitmap.getPixel(x, y - ocrTop)
                 }
             }
-            if (!crop.isRecycled) crop.recycle()
+            if (!scanBitmap.isRecycled) scanBitmap.recycle()
             val tap = BoxGridCpReader.lastCardTapPoint(rows, ocrBounds)?.let { (tx, ty) ->
                 tx to ty.coerceIn(t + 10f, (b + topPad).coerceAtMost(height - 10).toFloat())
             }

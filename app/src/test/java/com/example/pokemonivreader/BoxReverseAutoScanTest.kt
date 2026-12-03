@@ -117,6 +117,41 @@ class BoxReverseAutoScanTest {
         assertFalse(BoxGridSelection.stillSameGrid(ink, BoxGridSelection.labelInk(grid) { _, _ -> white }))
     }
 
+    @Test fun normalPaleGreenBackgroundWithoutBottomTagButtonIsNeverTreatedAsSelected() {
+        val rows = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, null), 120))
+        val grid = BoxGridSelection.grid(600, 1000, Rect(0, 100, 600, 850), rows)
+        val lightGreen = 0xffc3eacb.toInt()
+        val white = 0xfffafafa.toInt()
+        fun normalPaleGreenPixel(x: Int, @Suppress("UNUSED_PARAMETER") y: Int): Int =
+            if (x < 200 || x in 280..320) lightGreen else white
+
+        // No bottom TAG (n) button -> pale green background or "TAG" in a Pokémon name must NOT trigger selection.
+        assertNull(BoxGridSelection.detectMarked(grid, emptyList(), ::normalPaleGreenPixel))
+        assertNull(BoxGridSelection.detectMarked(
+            grid,
+            listOf(
+                BoxGridCpReader.RecognizedLine("TAG (1)", 100, 400, 220, 440), // inside grid, not bottom bar
+                BoxGridCpReader.RecognizedLine("TAG", 100, 860, 180, 900),     // bare TAG without count
+                BoxGridCpReader.RecognizedLine("タグ", 240, 860, 320, 900),    // bare タグ without count
+            ),
+            ::normalPaleGreenPixel,
+        ))
+
+        // Real selection mode with bottom TAG (n) / タグ (n) / split TAG + (n) detects only the pale-green card.
+        for (bottomLines in listOf(
+            listOf(BoxGridCpReader.RecognizedLine("TAG (1)", 120, 860, 260, 905)),
+            listOf(BoxGridCpReader.RecognizedLine("タグ (2)", 120, 860, 260, 905)),
+            listOf(
+                BoxGridCpReader.RecognizedLine("TAG", 120, 860, 190, 905),
+                BoxGridCpReader.RecognizedLine("(1)", 196, 860, 250, 905),
+            ),
+        )) {
+            val detected = BoxGridSelection.detectMarked(grid, bottomLines, ::normalPaleGreenPixel)
+            assertNotNull(detected)
+            assertEquals(listOf(grid.slots.first().tap), detected!!.points)
+        }
+    }
+
     @Test fun confirmedSelectionIsClearedBeforeOpeningTheLastCardUsingTheCollectedPlan() {
         runSelectionCase(clears = true)
     }
