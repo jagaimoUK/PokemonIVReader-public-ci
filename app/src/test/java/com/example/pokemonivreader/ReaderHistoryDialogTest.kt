@@ -52,6 +52,33 @@ class ReaderHistoryDialogTest {
         assertEquals(0,ShadowToast.shownToastCount())
     }
 
+    @Test fun uncheckedRowsStayAndTheButtonTracksCounts() {
+        assertTrue(AutoIvRecords.save(context, "second", JSONObject()
+            .put("recordId", "second").put("cp", 600), insert = true))
+        ReaderHistoryDialog.show(context)
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        val delete = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        val list = dialog.listView
+        assertTrue(list.isItemChecked(0))
+        assertTrue(list.isItemChecked(1))
+        assertEquals("2 件を削除", delete.text)
+        list.performItemClick(list.getChildAt(0), 0, 0)
+        assertEquals("1 件を削除", delete.text)
+        val kept = AutoIvRecords.load(context).first().recordId
+        delete.performClick()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(listOf(kept), AutoIvRecords.load(context).map { it.recordId })
+        assertEquals(1, AutoIvRecords.undoDelete(context))
+        assertEquals(2, AutoIvRecords.load(context).size)
+    }
+
+    @Test fun tallSettingsMenuStaysInsideTheVisibleAreaOnSmallScreens() {
+        val menuTop = com.example.pokemonivreader.readerquickmenu.menuTop(24, 380, 290, 338, 356, 4)
+        assertEquals(24, menuTop)
+        assertEquals(380, menuTop + 356)
+        assertEquals(98, com.example.pokemonivreader.readerquickmenu.menuTop(24, 710, 46, 94, 280, 4))
+    }
+
     @Test fun groupsRecordsBySpeciesAndDeletesSelectedSpeciesOnly() {
         assertTrue(AutoIvRecords.save(context, "row-2", JSONObject()
             .put("recordId", "row-2").put("sourceId", "quagsire").put("source", "ヌオー")

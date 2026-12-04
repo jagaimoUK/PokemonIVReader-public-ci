@@ -304,33 +304,31 @@ internal class ReaderQuickMenuPopup(
             }
         }, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(7) })
 
-        root.addView(textButton("読み取り履歴を削除・復元") {
+        root.addView(textButton("履歴管理") {
             dismiss()
             com.example.pokemonivreader.ReaderHistoryDialog.show(context)
         }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(7) })
 
         val location = IntArray(2)
         anchor.getLocationOnScreen(location)
-        val screenWidth = context.resources.displayMetrics.widthPixels
-        val screenHeight = context.resources.displayMetrics.heightPixels
-        val width = dp(224).coerceAtMost(screenWidth)
-        val approxHeight = dp((if (autoRead != null || resumeAutoRead != null) 490 else 340) +
-            (if (boxRead != null) 55 else 0) + (if (manageDifficultSpecies != null) 51 else 0) +
-            (if (setCatchEnabled != null) 55 else 0) + (if (teachCatchSample != null) 55 else 0) + (if (liveThrow != null) 55 else 0) +
-            (if (learnButtons != null) 55 else 0))
-        val x = (location[0] + anchor.width - width).coerceIn(0, (screenWidth - width).coerceAtLeast(0))
-        val y = (location[1] + anchor.height + dp(4)).let {
-            if (it + approxHeight <= screenHeight) it
-            else (location[1] - approxHeight - dp(4)).coerceAtLeast(0)
+        val visible = android.graphics.Rect().also(anchor::getWindowVisibleDisplayFrame)
+        if (visible.isEmpty) visible.set(0, 0, context.resources.displayMetrics.widthPixels,
+            context.resources.displayMetrics.heightPixels)
+        val width = dp(224).coerceAtMost(visible.width())
+        root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        val height = root.measuredHeight.coerceIn(1, visible.height())
+        val x = (location[0] + anchor.width - width).coerceIn(visible.left, visible.right - width)
+        val y = menuTop(visible.top, visible.bottom, location[1], location[1] + anchor.height, height, dp(4))
+        val menu = ScrollView(context).apply {
+            addView(root, android.widget.FrameLayout.LayoutParams(-1, -2))
         }
-        val menu = if (approxHeight > screenHeight - dp(36)) ScrollView(context).apply { addView(root) } else root
-        val height = if (menu is ScrollView) (screenHeight - y - dp(36)).coerceAtLeast(dp(100))
-            else WindowManager.LayoutParams.WRAP_CONTENT
         val params = WindowManager.LayoutParams(
             width, height,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -338,7 +336,7 @@ internal class ReaderQuickMenuPopup(
             this.x = x
             this.y = y
         }
-        if (menu !== root) menu.setOnTouchListener { _, event ->
+        menu.setOnTouchListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) { dismiss(); true } else false
         }
         try {
@@ -362,3 +360,14 @@ internal class ReaderQuickMenuPopup(
 
 
 
+
+
+internal fun menuTop(top: Int, bottom: Int, anchorTop: Int, anchorBottom: Int, height: Int, gap: Int): Int {
+    val below = anchorBottom + gap
+    val above = anchorTop - gap - height
+    return when {
+        below + height <= bottom -> below.coerceAtLeast(top)
+        above >= top -> above.coerceAtMost(bottom - height)
+        else -> (below.coerceIn(top, bottom - height))
+    }
+}
