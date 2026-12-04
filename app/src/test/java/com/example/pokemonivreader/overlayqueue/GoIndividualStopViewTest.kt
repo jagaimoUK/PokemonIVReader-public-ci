@@ -116,4 +116,88 @@ class GoIndividualStopViewTest {
         coordinator.releaseAll()
         assertTrue(coordinator.requiresAccessibilityStopOverlay)
     }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun separatedWindowsMakeStatusPassthroughAndMoveActionOnlyOnOverlap() {
+        val activity = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
+        var stopClicks = 0
+        val overlay = GoAutomationStopOverlay(activity) { stopClicks++ }
+        try {
+            assertTrue(overlay.showIndividual("Stunky&cp131"))
+            overlay.update("Pokémon GOの検索欄と重なる位置に表示される長いステータス文です。".repeat(3))
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            val actions = checkNotNull(overlay.actionView)
+            val status = checkNotNull(overlay.statusView)
+            val aParams = actions.layoutParams as android.view.WindowManager.LayoutParams
+            val sParams = status.layoutParams as android.view.WindowManager.LayoutParams
+
+            // Separate windows: action is touchable; status is FLAG_NOT_TOUCHABLE passthrough.
+            assertNotSame(actions, status)
+            assertEquals(android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, aParams.type)
+            assertEquals(android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, sParams.type)
+            assertEquals(0, aParams.flags and android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+            assertNotEquals(0, aParams.flags and android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+            assertNotEquals(0, sParams.flags and android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+            assertNotEquals(0, sParams.flags and android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+
+            // Layout both views explicitly for deterministic coordinate assertions.
+            val dm = activity.resources.displayMetrics
+            actions.measure(
+                View.MeasureSpec.makeMeasureSpec(dm.widthPixels, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(dm.heightPixels, View.MeasureSpec.AT_MOST),
+            )
+            actions.layout(aParams.x, aParams.y, aParams.x + actions.measuredWidth, aParams.y + actions.measuredHeight)
+            status.measure(
+                View.MeasureSpec.makeMeasureSpec(dm.widthPixels, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(dm.heightPixels, View.MeasureSpec.AT_MOST),
+            )
+            status.layout(sParams.x, sParams.y, sParams.x + status.measuredWidth, sParams.y + status.measuredHeight)
+
+            // Stopping works normally via actionView; passthrough status keeps target CP and wrapped text.
+            assertTrue(actions.stopButton.performLongClick())
+            assertEquals(0, stopClicks)
+            actions.stopButton.performClick()
+            assertEquals(1, stopClicks)
+            assertEquals("処理対象 CP 131", status.cpLabel.text.toString())
+            assertEquals(View.VISIBLE, status.cpLabel.visibility)
+            assertNull(status.statusLabel.ellipsize)
+            assertEquals(Int.MAX_VALUE, status.statusLabel.maxLines)
+
+            // Capture OCR mask covers both windows when individual CP is shown, while touchableBounds excludes status.
+            val touchRect = checkNotNull(overlay.touchableBounds())
+            assertEquals(actions.width, touchRect.width())
+            assertEquals(actions.height, touchRect.height())
+            val maskRects = overlay.captureMaskRects()
+            assertEquals(2, maskRects.size)
+
+            // Search bar below actionView overlapping ONLY passthrough status needs no move and is NOT blocked.
+            val statusOnlyTarget = android.graphics.Rect(sParams.x + 4, sParams.y + 4, sParams.x + 80, sParams.y + 40)
+            if (!android.graphics.Rect.intersects(touchRect, statusOnlyTarget)) {
+                assertEquals(false, overlay.avoidTapOverlap(statusOnlyTarget))
+            }
+
+            // Target intersecting actionView itself moves ONLY actionView (and syncs status) to safe position.
+            val overlappingActionTarget = android.graphics.Rect(
+                touchRect.left,
+                touchRect.top,
+                touchRect.right,
+                touchRect.bottom,
+            )
+            assertEquals(true, overlay.avoidTapOverlap(overlappingActionTarget))
+            val movedRect = checkNotNull(overlay.touchableBounds())
+            assertFalse(android.graphics.Rect.intersects(movedRect, overlappingActionTarget))
+
+            // If every safe candidate is blocked, avoidTapOverlap fails closed (null).
+            val fullBlock = listOf(android.graphics.Rect(0, 0, dm.widthPixels, dm.heightPixels))
+            assertNull(overlay.avoidTapOverlap(movedRect, fullBlock))
+        } finally {
+            overlay.close()
+        }
+        assertNull(overlay.actionView)
+        assertNull(overlay.statusView)
+        assertNull(overlay.touchableBounds())
+        assertTrue(overlay.captureMaskRects().isEmpty())
+    }
 }

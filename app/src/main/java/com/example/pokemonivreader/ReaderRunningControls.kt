@@ -32,6 +32,7 @@ internal class ReaderRunningControls(
     initialText: String,
     onReturnToBox: (() -> Unit)?,
     onStop: () -> Unit,
+    separateStatusWindow: Boolean = false,
 ) {
     private fun dp(n: Int) = (n * contextDensity + .5f).toInt()
     private val contextDensity = context.resources.displayMetrics.density
@@ -66,19 +67,39 @@ internal class ReaderRunningControls(
         }
     }
     val status = readerStatusLabel(context, initialText)
-    val root = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        addView(LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(stop)
-            box?.let { addView(it, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) }) }
-        }, LinearLayout.LayoutParams(-2, -2))
-        addView(status, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
+    val actionsView = LinearLayout(context).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        addView(stop)
+        box?.let { addView(it, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) }) }
         addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = Unit
             override fun onViewDetachedFromWindow(v: View) = help.dismiss()
         })
     }
+    val root = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(actionsView, LinearLayout.LayoutParams(-2, -2))
+        if (!separateStatusWindow) {
+            addView(status, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
+        }
+        addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewDetachedFromWindow(v: View) = help.dismiss()
+        })
+    }
+}
+
+/** Coordinates non-blocking overlap avoidance for the external reader Stop/BOX action window. */
+internal object ReaderStopOverlayBridge {
+    @Volatile
+    private var avoidOverlap: ((android.graphics.Rect, List<android.graphics.Rect>) -> Boolean?)? = null
+
+    fun register(handler: ((android.graphics.Rect, List<android.graphics.Rect>) -> Boolean?)?) {
+        avoidOverlap = handler
+    }
+
+    fun avoidTapOverlap(target: android.graphics.Rect, blockedRegions: List<android.graphics.Rect> = emptyList()): Boolean? =
+        avoidOverlap?.invoke(target, blockedRegions) ?: false
 }
 
 /** Optional operation help shown only on long-press without disturbing normal taps. */

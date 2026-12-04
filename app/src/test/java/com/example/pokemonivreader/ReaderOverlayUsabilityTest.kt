@@ -294,5 +294,53 @@ class ReaderOverlayUsabilityTest {
             popup.dismiss()
         }
     }
+
+    @Test fun separatedReaderControlsKeepStopBoxTouchableAndStatusPassthroughUnderApi31Limit() {
+        var returned = 0
+        var stopped = 0
+        val controls = ReaderRunningControls(
+            activity,
+            "長い進捗ステータス".repeat(5),
+            onReturnToBox = { returned++ },
+            onStop = { stopped++ },
+            separateStatusWindow = true,
+        )
+        assertNull(controls.status.parent)
+        assertSame(controls.stop.parent, controls.actionsView)
+        assertSame(controls.box?.parent, controls.actionsView)
+        controls.box?.visibility = android.view.View.VISIBLE
+
+        val touchParams = com.example.pokemonivreader.overlayqueue.GoStopOverlayPlacement.touchableLayoutParams(
+            android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            12,
+            36,
+        )
+        val passParams = com.example.pokemonivreader.overlayqueue.GoStopOverlayPlacement.passthroughLayoutParams(
+            android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            12,
+            100,
+            maxObscuringOpacity = 0.8f,
+        )
+        assertEquals(0, touchParams.flags and android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+        assertNotEquals(0, passParams.flags and android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+        assertTrue(passParams.alpha < 0.8f)
+
+        // Underlying activity target covered conceptually by passthrough status remains clickable, while Stop/BOX work.
+        controls.stop.performClick()
+        controls.box!!.performClick()
+        assertEquals(1, stopped)
+        assertEquals(1, returned)
+
+        // Bridge handles overlap registration cleanly.
+        val sampleRect = android.graphics.Rect(10, 10, 80, 80)
+        assertEquals(false, ReaderStopOverlayBridge.avoidTapOverlap(sampleRect))
+        ReaderStopOverlayBridge.register { rect, _ -> rect == sampleRect }
+        try {
+            assertEquals(true, ReaderStopOverlayBridge.avoidTapOverlap(sampleRect))
+        } finally {
+            ReaderStopOverlayBridge.register(null)
+        }
+        assertEquals(false, ReaderStopOverlayBridge.avoidTapOverlap(sampleRect))
+    }
 }
 

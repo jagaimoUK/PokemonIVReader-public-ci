@@ -361,8 +361,20 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             val route = RectF()
             @Suppress("DEPRECATION")
             path.computeBounds(route, true)
-            if (foreignPipOverlaps(tapBounds ?: Rect().also { route.roundOut(it); it.inset(-1, -1) })) {
+            val resolvedBounds = tapBounds ?: Rect().also { route.roundOut(it); it.inset(-1, -1) }
+            if (foreignPipOverlaps(resolvedBounds)) {
                 traceEvent("TAP_BLOCKED", "reason=foreign_pip")
+                result(false)
+                return false
+            }
+            val movedStop = if (tapBounds != null) {
+                com.example.pokemonivreader.ReaderStopOverlayBridge.avoidTapOverlap(
+                    tapBounds,
+                    keyboardBounds() + foreignPipBounds(),
+                )
+            } else false
+            if (movedStop == null) {
+                traceEvent("TAP_BLOCKED", "reason=stop_popup")
                 result(false)
                 return false
             }
@@ -372,7 +384,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             try {
                 val accepted = dispatchGesture(GestureDescription.Builder().addStroke(
-                    GestureDescription.StrokeDescription(path, 0L, duration)).build(),
+                    GestureDescription.StrokeDescription(path, if (movedStop) 32L else 0L, duration)).build(),
                     object : GestureResultCallback() {
                         override fun onCompleted(gestureDescription: GestureDescription?) = finish(true)
                         override fun onCancelled(gestureDescription: GestureDescription?) = finish(false)
@@ -3492,13 +3504,17 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         }, if(first) 96L else 0L)
     }
 
-    private fun extractBitmap(screenshot: ScreenshotResult, mask: Rect? = null): Bitmap? {
+    private fun extractBitmap(screenshot: ScreenshotResult, masks: List<Rect> = emptyList()): Bitmap? {
         val buffer = screenshot.hardwareBuffer
         return try {
             Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)?.let { hardware ->
                 try {
-                    hardware.copy(Bitmap.Config.ARGB_8888, mask != null)?.also { bitmap ->
-                        if (mask != null) Canvas(bitmap).drawRect(mask, Paint().apply { color = Color.BLACK })
+                    hardware.copy(Bitmap.Config.ARGB_8888, masks.isNotEmpty())?.also { bitmap ->
+                        if (masks.isNotEmpty()) {
+                            val paint = Paint().apply { color = Color.BLACK }
+                            val canvas = Canvas(bitmap)
+                            masks.forEach { canvas.drawRect(it, paint) }
+                        }
                     }
                 }
                 finally { hardware.recycle() }
@@ -3513,7 +3529,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             if (individualWindowPilot != null || !gameInForeground()) { result(null); return@schedule }
             // The GO-window screenshot omits our popup. Remove its pixels from
             // display screenshots so the displayed target CP is never OCR evidence.
-            val mask = stopControl.targetPopupBounds()
+            val masks = stopControl.captureMaskRects()
             takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
                 override fun onFailure(errorCode: Int) {
                     traceEvent("DISPLAY_CAPTURE_ERROR", "code=$errorCode")
@@ -3523,11 +3539,11 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     result(null)
                 }
                 override fun onSuccess(screenshot: ScreenshotResult) {
-                    if (mask != stopControl.targetPopupBounds()) {
+                    if (masks != stopControl.captureMaskRects()) {
                         screenshot.hardwareBuffer.close()
                         observationStatus("停止ポップアップの位置または大きさが変わったため画像を再取得します")
                         result(null)
-                    } else result(extractBitmap(screenshot, mask))
+                    } else result(extractBitmap(screenshot, masks))
                 }
             })
           } catch (_: Exception) { result(null) }
@@ -4393,7 +4409,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         if(!gameInForeground()) return false
         val x = bounds.centerX()
         val y = bounds.centerY()
-        if (stopControl.targetPopupBounds()?.contains(x, y) == true) {
+        val movedStop = stopControl.avoidTapOverlap(bounds, keyboardBounds() + foreignPipBounds())
+        if (movedStop == null || stopControl.touchableBounds()?.contains(x, y) == true) {
             traceEvent("TAP_BLOCKED", "reason=stop_popup")
             return false
         }
@@ -4423,7 +4440,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         }
         return try {
             val dispatched = dispatchGesture(GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, if (firstHide) 32L else 0L, duration)).build(),
+                .addStroke(GestureDescription.StrokeDescription(path, if (firstHide || movedStop == true) 32L else 0L, duration)).build(),
                 object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
                         metrics.record("gesture",SystemClock.elapsedRealtime()-tapStart)
