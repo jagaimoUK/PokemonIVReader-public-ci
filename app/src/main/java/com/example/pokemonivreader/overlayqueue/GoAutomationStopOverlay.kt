@@ -169,3 +169,30 @@ internal class GoIndividualStopView(context: Context, stop: () -> Unit) : Linear
         statusLabel.visibility = if (status.isBlank()) View.GONE else View.VISIBLE
     }
 }
+
+/** Ensures a single active Stop UI owner across reader capture, appraisal, hold-tagging, and accessibility automation. */
+internal class GoStopOverlayCoordinator {
+    enum class Owner { NONE, READER_EXTERNAL, ACCESSIBILITY }
+
+    var owner: Owner = Owner.NONE
+        private set
+
+    val requiresAccessibilityStopOverlay: Boolean
+        get() = owner != Owner.READER_EXTERNAL
+
+    fun beginReader(showAccessibilityStopOverlay: Boolean) {
+        owner = if (showAccessibilityStopOverlay) Owner.ACCESSIBILITY else Owner.READER_EXTERNAL
+    }
+
+    fun releaseReader() {
+        owner = Owner.NONE
+    }
+
+    fun beginAccessibilityOverlay() {
+        owner = Owner.ACCESSIBILITY
+    }
+
+    fun releaseAll() {
+        owner = Owner.NONE
+    }
+}
