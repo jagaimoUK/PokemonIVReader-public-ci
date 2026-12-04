@@ -3936,10 +3936,11 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             (sendCleanupMode && sendStage == GoSendWorkflow.Stage.TAG_RETURN)
         visionWorker.execute {
             val gray by lazy { GoButtonTemplateStore.gray(bitmap) }
-            fun match(target: GoLearningTarget, left: Float, top: Float, right: Float, bottom: Float): GoWorkflowPolicy.Box? {
+            fun match(target: GoLearningTarget, left: Float, top: Float, right: Float, bottom: Float,
+                      samples: List<GoButtonMatcher.Template>? = null): GoWorkflowPolicy.Box? {
                 if (keyboard && target !in setOf(GoLearningTarget.NAME_OK, GoLearningTarget.SEARCH_CLEAR, GoLearningTarget.SEARCH_OK)) return null
                 if (bottom <= top) return null
-                val templates = buttonTemplates.load(target)
+                val templates = samples ?: buttonTemplates.load(target)
                 if (templates.isEmpty()) return null
                 val image = gray
                 val region = GoButtonMatcher.Box((image.width * left).roundToInt(), (image.height * top).roundToInt(),
@@ -4107,16 +4108,51 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             val menuBox = menu?.let { b -> val r = bitmap.width.toFloat() / detailGray!!.width
                 GoWorkflowPolicy.Box((b.left*r).roundToInt(),(b.top*r).roundToInt(),(b.right*r).roundToInt(),(b.bottom*r).roundToInt())
             }
+            var closeEvidence: String? = null
+            var closeFromShape = false
             val close = if (needsClose && base.detail && !tagged.tagList) {
+                val started = SystemClock.elapsedRealtime()
                 val labels = GoWorkflowPolicy.detailCloseLabels(base)
-                if (labels.isEmpty()) match(GoLearningTarget.DETAIL_CLOSE, .28f, .78f, .72f, 1f)
-                else labels.singleOrNull()
-            } else null
+                val templates = if (labels.isEmpty()) buttonTemplates.load(GoLearningTarget.DETAIL_CLOSE) else emptyList()
+                val template = if (templates.isNotEmpty()) {
+                    match(GoLearningTarget.DETAIL_CLOSE, .28f, .78f, .72f, 1f, templates)
+                } else null
+                val canUseShape = !keyboard && !base.rename && !base.list
+                val shape = if (labels.isEmpty() && template == null && canUseShape) GoDetailCloseShape.find(gray) else null
+                val found = labels.singleOrNull() ?: template ?: shape?.box?.let { box ->
+                    val sx = bitmap.width.toFloat() / gray.width
+                    val sy = bitmap.height.toFloat() / gray.height
+                    GoWorkflowPolicy.Box((box.left * sx).roundToInt(), (box.top * sy).roundToInt(),
+                        (box.right * sx).roundToInt(), (box.bottom * sy).roundToInt())
+                }
+                val method = when {
+                    labels.size > 1 -> "ocr_ambiguous"
+                    labels.size == 1 -> "ocr"
+                    template != null -> "learned"
+                    shape?.box != null -> "opencv"
+                    else -> shape?.reason ?: "none"
+                }
+                closeFromShape = method == "opencv"
+                closeEvidence = "frame=${bitmap.width}x${bitmap.height} window=${frame.windowId != null}" +
+                    " ocr=${labels.size} templates=${templates.size} valid=${templates.count(GoButtonMatcher::valid)}" +
+                    " ocvRoi=.35,.80..65,1 allowed=$canUseShape method=$method score=${shape?.score}" +
+                    " matchMs=${SystemClock.elapsedRealtime() - started}"
+                found
+            } else {
+                if (needsClose) closeEvidence = "skipped detail=${base.detail} list=${base.list}" +
+                    " ime=$keyboard rename=${base.rename} tagList=${tagged.tagList}"
+                null
+            }
             main.post {
                 if (requestId != generation || !gameInForeground() || !frameCurrent(frame) ||
                     SystemClock.elapsedRealtime()-frame.capturedAt > 4_000L) {
                     observationStatus("画像の処理中に画面が変わったため再取得します"); deliver(null)
                 } else {
+                    val closeOnDisplay = close?.let { frame.toDisplay(Rect(it.left, it.top, it.right, it.bottom)) }
+                    val closeCovered = closeOnDisplay?.let {
+                        OverlayCopyQueueController.isCovered(it) || foreignPipOverlaps(it)
+                    } == true
+                    closeEvidence?.let { traceEvent("DETAIL_CLOSE_TARGET", "$it covered=$closeCovered screen=$closeOnDisplay") }
                     fun map(b: GoWorkflowPolicy.Box): GoWorkflowPolicy.Box {
                         val r = frame.toDisplay(Rect(b.left,b.top,b.right,b.bottom))
                         return GoWorkflowPolicy.Box(r.left,r.top,r.right,r.bottom)
@@ -4140,7 +4176,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         cards=base.cards.map { it.copy(box=map(it.box),anchor=map(it.anchor)) }.filter { card ->
                             keyboardBounds().none { ime -> Rect.intersects(ime,Rect(card.box.left,card.box.top,card.box.right,card.box.bottom)) }
                         },
-                        close=close?.let(::map),
+                        close=closeOnDisplay?.takeUnless { closeFromShape && closeCovered }?.let {
+                            GoWorkflowPolicy.Box(it.left, it.top, it.right, it.bottom)
+                        },
                         tagCancel=if (individualStage != null) GoWorkflowPolicy.tagPickerCancel(tagged)?.let(::map) else null,
                         ok=nameOkNode?.let { GoWorkflowPolicy.Box(it.left, it.top, it.right, it.bottom) }
                             ?: (base.ok ?: nameOkImage)?.let(::map),
