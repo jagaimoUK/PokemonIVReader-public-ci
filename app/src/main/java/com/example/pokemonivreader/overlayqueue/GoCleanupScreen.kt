@@ -114,4 +114,20 @@ internal object GoCleanupScreen {
         }
         return samples.takeIf { it.isNotEmpty() && it.max() - it.min() >= 4 }
     }
+
+    /** Allow minor quantization jitter between captures while rejecting real search bar edits. */
+    fun sameSearchSignature(previous: List<Int>, current: List<Int>): Boolean {
+        val compared = minOf(previous.size, current.size)
+        if (compared == 0) return false
+        val maxLenDiff = maxOf(4, compared / 20)
+        if (abs(previous.size - current.size) > maxLenDiff) return false
+        var closeMatches = 0
+        var largeDiffs = 0
+        for (i in 0 until compared) {
+            val diff = abs(previous[i] - current[i])
+            if (diff <= 1) closeMatches++
+            else if (diff >= 3) largeDiffs++
+        }
+        return closeMatches * 100 >= compared * 94 && largeDiffs * 100 <= compared * 2
+    }
 }

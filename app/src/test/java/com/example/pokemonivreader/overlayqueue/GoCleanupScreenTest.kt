@@ -62,9 +62,65 @@ class GoCleanupScreenTest {
         val clear = Box(278, 78, 299, 100)
         assertNull(GoCleanupScreen.searchSignature(image, clear))
         for (y in 85..93) for (x in 45..55) pixels[y * width + x] = 95f
-        val before = GoCleanupScreen.searchSignature(image, clear)
-        assertNotNull(before)
+        val before = GoCleanupScreen.searchSignature(image, clear)!!
         for (y in 85..93) for (x in 120..130) pixels[y * width + x] = 95f
-        assertNotEquals(before, GoCleanupScreen.searchSignature(image, clear))
+        val after = GoCleanupScreen.searchSignature(image, clear)!!
+        assertNotEquals(before, after)
+        assertFalse(GoCleanupScreen.sameSearchSignature(before, after))
+
+        // Minor 1-bucket grayscale jitter must still be treated as consistent.
+        val jittered = before.mapIndexed { i, v -> if (i % 7 == 0) v + 1 else v }
+        assertTrue(GoCleanupScreen.sameSearchSignature(before, jittered))
+    }
+
+    @Test fun searchGuardCompletesEmptyConfirmedSearchAcrossRebindSignatureChangeWhileProtectingNonEmpty() {
+        val prevSig = listOf(20, 20, 7, 7, 20, 20, 7, 20)
+        val driftedSig = listOf(18, 12, 19, 8, 19, 10, 18, 19)
+
+        // Real-device sequence: input confirmed -> OK confirmed -> verified_rebind -> signature drift with 0 results.
+        val emptyAllowed = GoCleanupSearchGuard.evaluate(
+            scopeValid = true,
+            resultsList = true,
+            keyboardClosed = true,
+            headerMatchesQuery = false,
+            searchConfirmed = true,
+            emptyConfirmed = true,
+            sceneCountPresent = false,
+            previousSignature = prevSig,
+            currentSignature = driftedSig,
+        )
+        assertTrue(emptyAllowed.active)
+        assertTrue(emptyAllowed.signatureChanged)
+        assertEquals("signature_changed_empty_confirmed", emptyAllowed.reason)
+
+        // Non-empty bulk tag removal must NOT allow tag modification on unverified drifted signature.
+        val nonEmptyBlocked = GoCleanupSearchGuard.evaluate(
+            scopeValid = true,
+            resultsList = true,
+            keyboardClosed = true,
+            headerMatchesQuery = false,
+            searchConfirmed = true,
+            emptyConfirmed = false,
+            sceneCountPresent = false,
+            previousSignature = prevSig,
+            currentSignature = driftedSig,
+        )
+        assertFalse(nonEmptyBlocked.active)
+        assertTrue(nonEmptyBlocked.signatureChanged)
+        assertEquals("signature_changed_nonempty", nonEmptyBlocked.reason)
+
+        // Explicit scope invalidation (e.g. search editor text change or wrong foreground) always blocks.
+        val editedBlocked = GoCleanupSearchGuard.evaluate(
+            scopeValid = false,
+            resultsList = true,
+            keyboardClosed = true,
+            headerMatchesQuery = true,
+            searchConfirmed = true,
+            emptyConfirmed = true,
+            sceneCountPresent = true,
+            previousSignature = prevSig,
+            currentSignature = prevSig,
+        )
+        assertFalse(editedBlocked.active)
     }
 }
