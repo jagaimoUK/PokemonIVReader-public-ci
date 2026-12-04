@@ -448,7 +448,8 @@ class BoxReverseAutoScanTest {
         scan.start()
         advance(12_000)
 
-        assertTrue(pageReads >= 3)
+        assertEquals(2, pageReads)
+        assertEquals(3, scrolls)
         assertEquals(listOf(200, 300, 400, 500), capturedCps)
         assertTrue(doneResult?.second == true)
     }
@@ -1159,5 +1160,112 @@ class BoxReverseAutoScanTest {
         unplacedScan.start(unplacedCheckpoint)
         assertEquals("ボックスの位置確認（未認識 0件）", unplacedPort.review!!.title)
         unplacedScan.cancel()
+    }
+
+    @Test fun partialLastRowSkipsConfirmationScrollAndDuplicateBottomOcrWithMeasuredSpeedup() {
+        val main = Handler(Looper.getMainLooper())
+        val sig = signature(0x11111111)
+        val rows = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, null), 100, occupiedCount = 2))
+        var scrolls = 0
+        var pageReads = 0
+        var tapAtMs: Long? = null
+        val startMs = SystemClock.elapsedRealtime()
+        lateinit var scan: BoxReverseAutoScan
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), false)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                pageReads++
+                result(BoxReverseAutoScan.BoxPageResult(rows, 450f to 200f))
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) {
+                scrolls++
+                result(true)
+            }
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                tapAtMs = SystemClock.elapsedRealtime()
+                scan.cancel()
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = error("unexpected")
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) = error("unexpected")
+            override fun swipeRight(result: (Boolean) -> Unit) = error("unexpected")
+            override fun hint(message: String) {}
+        }
+        scan = BoxReverseAutoScan(main, port) { _, _ -> }
+        scan.start()
+        advance(2_000)
+        assertEquals(1, scrolls)
+        assertEquals(1, pageReads)
+        val elapsedMs = checkNotNull(tapAtMs) - startMs
+        assertTrue("Expected fast bottom completion (< 1500ms) but took ${elapsedMs}ms", elapsedMs < 1_500L)
+    }
+
+    @Test fun matchingExpectedTotalCountSkipsExtraScrollOnFullRowWhileMismatchKeepsConfirmation() {
+        val main = Handler(Looper.getMainLooper())
+        val sig = signature(0x11111111)
+        val fullRow = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, 300), 100, occupiedCount = 3))
+
+        var scrollsMatching = 0
+        var pageReadsMatching = 0
+        var tappedMatching = false
+        lateinit var matchingScan: BoxReverseAutoScan
+        val matchingPort = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), false)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                pageReadsMatching++
+                result(BoxReverseAutoScan.BoxPageResult(fullRow, 750f to 200f))
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) {
+                scrollsMatching++
+                result(true)
+            }
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                tappedMatching = true
+                matchingScan.cancel()
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = error("unexpected")
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) = error("unexpected")
+            override fun swipeRight(result: (Boolean) -> Unit) = error("unexpected")
+            override fun hint(message: String) {}
+        }
+        matchingScan = BoxReverseAutoScan(main, matchingPort) { _, _ -> }
+        matchingScan.start(expectedTotalCount = 3)
+        advance(2_000)
+        assertTrue(tappedMatching)
+        assertEquals(1, scrollsMatching)
+        assertEquals(1, pageReadsMatching)
+
+        // When collected count does not reach expected total (e.g. mid-box scroll stalled), safety confirmation scroll runs.
+        var scrollsMismatch = 0
+        var pageReadsMismatch = 0
+        lateinit var mismatchScan: BoxReverseAutoScan
+        val mismatchPort = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), false)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                pageReadsMismatch++
+                result(BoxReverseAutoScan.BoxPageResult(fullRow, 750f to 200f))
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) {
+                scrollsMismatch++
+                result(true)
+            }
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                mismatchScan.cancel()
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = error("unexpected")
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) = error("unexpected")
+            override fun swipeRight(result: (Boolean) -> Unit) = error("unexpected")
+            override fun hint(message: String) {}
+        }
+        mismatchScan = BoxReverseAutoScan(main, mismatchPort) { _, _ -> }
+        mismatchScan.start(expectedTotalCount = 6)
+        advance(5_000)
+        assertEquals(2, scrollsMismatch)
+        assertEquals(2, pageReadsMismatch)
     }
 }

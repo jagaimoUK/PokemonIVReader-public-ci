@@ -104,5 +104,16 @@ class GoIndividualStopViewTest {
         assertTrue(occludedTopBox.list)
         assertFalse(occludedTopBox.detail)
         assertNull(occludedTopBox.count)
+
+        val coordinator = GoStopOverlayCoordinator()
+        assertTrue(coordinator.requiresAccessibilityStopOverlay)
+        coordinator.beginReader(showAccessibilityStopOverlay = false)
+        assertFalse(coordinator.requiresAccessibilityStopOverlay)
+        coordinator.releaseReader()
+        assertTrue(coordinator.requiresAccessibilityStopOverlay)
+        coordinator.beginReader(showAccessibilityStopOverlay = true)
+        assertTrue(coordinator.requiresAccessibilityStopOverlay)
+        coordinator.releaseAll()
+        assertTrue(coordinator.requiresAccessibilityStopOverlay)
     }
 }

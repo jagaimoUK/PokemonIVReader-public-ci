@@ -158,10 +158,13 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             return true
         }
 
-        internal fun detectCurrentScreen(result: (CurrentGoScreen) -> Unit) {
+        internal fun detectCurrentScreen(result: (CurrentGoScreen) -> Unit) =
+            detectCurrentScreenWithCount { screen, _ -> result(screen) }
+
+        internal fun detectCurrentScreenWithCount(result: (CurrentGoScreen, Int?) -> Unit) {
             val service = active
             if (service == null || !service.gameInForeground()) {
-                result(CurrentGoScreen.UNAVAILABLE)
+                result(CurrentGoScreen.UNAVAILABLE, null)
                 return
             }
             service.observeScene { scene ->
@@ -172,7 +175,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     scene.list -> CurrentGoScreen.BOX_LIST
                     else -> CurrentGoScreen.OTHER
                 }
-                result(screen)
+                result(screen, scene?.count?.takeIf { it > 0 })
             }
         }
 
@@ -205,7 +208,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             if (!service.stopControl.showIndividual(value)) {
                 complete(false, "停止ボタンを表示できないため中止しました")
-            } else service.beginSearchRequest(value, verifyText = false, onResult = ::complete)
+            } else {
+                service.stopOverlayCoordinator.beginAccessibilityOverlay()
+                service.beginSearchRequest(value, verifyText = false, onResult = ::complete)
+            }
             return true
         }
 
@@ -326,6 +332,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     private var holdObservation: GoHoldWorkflow.Observation? = null
     private var readerLease = 0
     private var readerOverlayRestore: (() -> Unit)? = null
+    private val stopOverlayCoordinator = GoStopOverlayCoordinator()
 
     internal interface ReaderControl {
         fun foreground(): Boolean
@@ -343,6 +350,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         if (Build.VERSION.SDK_INT < 30 || !gameInForeground()) return null
         cancelRequest("自動読み取りへ切り替えました")
         if (showStopOverlay && !stopControl.show()) return null
+        if (!showStopOverlay) stopControl.close()
+        stopOverlayCoordinator.beginReader(showStopOverlay)
         readerOverlayRestore = OverlayCopyQueueController.pauseVisualOverlay(persistent = true)
         readerCancelled = cancelled
         val lease = ++readerLease
@@ -509,6 +518,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 if (!current()) return
                 holdWorkflow?.cancel();holdWorkflow=null;holdObservation=null
                 readerCancelled = null; readerLease++; generation++
+                stopOverlayCoordinator.releaseReader()
+                visualSession.finish()
                 readerOverlayRestore?.invoke(); readerOverlayRestore = null
                 stopControl.close()
             }
@@ -857,10 +868,17 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     private val stopControl by lazy { GoAutomationStopOverlay(this) { cancelRequest(USER_STOP) } }
     private fun holdVisualOverlay(): Boolean {
         if(visualSession.active) return false
-        if(!stopControl.show()) { cancelRequest("停止ボタンを表示できないため中止しました"); return false }
+        if (stopOverlayCoordinator.requiresAccessibilityStopOverlay && !stopControl.show()) {
+            cancelRequest("停止ボタンを表示できないため中止しました")
+            return false
+        }
         return visualSession.hide()
     }
-    private fun releaseVisualOverlay() { visualSession.finish(); stopControl.close() }
+    private fun releaseVisualOverlay() {
+        visualSession.finish()
+        stopOverlayCoordinator.releaseAll()
+        stopControl.close()
+    }
 
     private var lastObservationIssue = "画面取得の開始待ち"
     private val metrics by lazy { GoAutomationMetrics(this) }
@@ -1071,6 +1089,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         sendObservation?.capturedAt ?: 0L)) {
                         GoBottomSearchConfirm.State.ABSENT -> Unit
                         GoBottomSearchConfirm.State.CONFIRMED -> {
+                            searchConfirmed = true
                             cleanupPreferDisplayCapture = false
                             traceEvent("GO_BOTTOM_OK", "result=confirmed source=${if (nativeBottomOk != null) "native" else "ocr"}")
                         }
@@ -1103,32 +1122,39 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 }
                 val exactEditor = exactNode(expected) || (visible && verifiedSearchConnection(expected) != null)
                 val filteredList = resultsScene(scene) && (sendObservation?.searchSignature != null || exactEditor)
-                return keyboard?.advance(visible, exactEditor, cleanupImeMatchesGameQuery(expected), filteredList)
-                    ?: CleanupKeyboardStatus.Stopped("検索入力の確認が失われたため、整理を停止しました")
+                return (keyboard?.advance(visible, exactEditor, cleanupImeMatchesGameQuery(expected), filteredList)
+                    ?: CleanupKeyboardStatus.Stopped("検索入力の確認が失われたため、整理を停止しました"))
+                    .also { if (it == CleanupKeyboardStatus.Ready) searchConfirmed = true }
             }
 
             override fun searchStillActive(scene: GoWorkflowPolicy.Scene, query: String): Boolean {
                 val expected = query
-                if (!currentScope(expected) || !resultsScene(scene) || scene.keyboard ||
-                    cleanupImeVisibility() != false) return false
-                val signature = sendObservation?.searchSignature
-                val previous = searchSignature
-                if (exactNode(expected)) {
-                    if (signature != null) searchSignature = signature
-                    searchConfirmed = true
-                    return true
+                val emptyNow = sendObservation?.emptyResults == true && scene.list && !scene.keyboard &&
+                    scene.cards.isEmpty() && scene.visualCount == 0
+                val decision = GoCleanupSearchGuard.evaluate(
+                    scopeValid = currentScope(expected),
+                    resultsList = resultsScene(scene),
+                    keyboardClosed = !scene.keyboard && cleanupImeVisibility() == false,
+                    headerMatchesQuery = exactNode(expected),
+                    searchConfirmed = searchConfirmed,
+                    emptyConfirmed = emptyNow,
+                    sceneCountPresent = false,
+                    previousSignature = searchSignature,
+                    currentSignature = sendObservation?.searchSignature,
+                )
+                if (decision.signatureChanged) {
+                    traceEvent("CLEANUP_SEARCH_SIGNATURE", "reason=${decision.reason} empty=$emptyNow")
                 }
-                if (signature == null) return false
-                if (previous == null) {
-                    searchSignature = signature
-                    searchConfirmed = true
-                    traceEvent("CLEANUP_SEARCH_SCOPE", "method=android_readback_and_visual_search_header")
-                    return true
+                if (decision.updatedSignature != null) {
+                    searchSignature = decision.updatedSignature
                 }
-                if (signature == previous) return true
-                searchInvalidated = true
-                traceEvent("CLEANUP_SEARCH_SCOPE", "reason=search_header_changed")
-                return false
+                if (decision.confirmSearch) {
+                    if (decision.reason == "first_signature") {
+                        traceEvent("CLEANUP_SEARCH_SCOPE", "method=android_readback_and_visual_search_header")
+                    }
+                    searchConfirmed = true
+                }
+                return decision.active
             }
 
             override fun cleanupTrace(event: String, detail: String) = traceEvent(event, detail)
@@ -1526,9 +1552,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 observeScene { scene ->
                     lastScene = scene
                     val expected = readback?.second
-                    if (scene != null && expected != null &&
-                        (GoWorkflowPolicy.showsPrevSearch(scene, query) || exactNode(expected) ||
-                            (scene.keyboard && verifiedSearchConnection(expected) != null)) &&
+                    if (scene != null && !scene.keyboard && expected != null &&
+                        (GoWorkflowPolicy.showsPrevSearch(scene, query) || exactNode(expected)) &&
                         prevObservation?.searchSignature != null) {
                         searchSignature = prevObservation?.searchSignature
                     }
@@ -1566,6 +1591,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         GoBottomSearchConfirm.State.ABSENT -> Unit
                         GoBottomSearchConfirm.State.CONFIRMED -> {
                             bottomOkConfirmed = true
+                            searchConfirmed = true
                             cleanupPreferDisplayCapture = false
                             traceEvent("GO_BOTTOM_OK", "result=confirmed source=${if (nativeBottomOk != null) "native" else "ocr"}")
                         }
@@ -1598,42 +1624,43 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     (!visible && (bottomOkConfirmed || GoWorkflowPolicy.showsPrevSearch(scene, query)))
                 val filteredList = resultsScene(scene) &&
                     (prevObservation?.searchSignature != null || GoWorkflowPolicy.showsPrevSearch(scene, query) || exactEditor)
-                return keyboard?.advance(visible, exactEditor, cleanupImeMatchesGameQuery(expected), filteredList)
-                    ?: CleanupKeyboardStatus.Stopped("検索入力の確認が失われたため、整理を停止しました")
+                return (keyboard?.advance(visible, exactEditor, cleanupImeMatchesGameQuery(expected), filteredList)
+                    ?: CleanupKeyboardStatus.Stopped("検索入力の確認が失われたため、整理を停止しました"))
+                    .also { if (it == CleanupKeyboardStatus.Ready) searchConfirmed = true }
             }
             override fun searchStillActive(scene: GoWorkflowPolicy.Scene, query: String): Boolean {
                 val expected = GoHoldSearch.exclude(query)
-                if (!currentScope(expected) || !resultsScene(scene) || scene.keyboard ||
-                    cleanupImeVisibility() != false) return false
+                val scopeValid = currentScope(expected)
                 val headerShowsPrev = GoWorkflowPolicy.showsPrevSearch(scene, query)
                 val nodeMatches = exactNode(expected)
-                val signature = prevObservation?.searchSignature
-                val previous = searchSignature
-                if (headerShowsPrev || nodeMatches) {
-                    if (signature != null) searchSignature = signature
-                    searchConfirmed = true
-                    return true
+                val emptyNow = scene.list && !scene.keyboard && scene.cards.isEmpty() && scene.visualCount == 0 &&
+                    (scene.count == 0 || prevObservation?.emptyResults == true)
+                val decision = GoCleanupSearchGuard.evaluate(
+                    scopeValid = scopeValid,
+                    resultsList = resultsScene(scene),
+                    keyboardClosed = !scene.keyboard && cleanupImeVisibility() == false,
+                    headerMatchesQuery = headerShowsPrev || nodeMatches,
+                    searchConfirmed = searchConfirmed || bottomOkConfirmed,
+                    emptyConfirmed = emptyNow,
+                    sceneCountPresent = scene.count != null,
+                    previousSignature = searchSignature,
+                    currentSignature = prevObservation?.searchSignature,
+                )
+                if (decision.signatureChanged) {
+                    traceEvent("PREV_SEARCH_SIGNATURE", "reason=${decision.reason} empty=$emptyNow")
                 }
-                if (signature == null) {
-                    if (scene.count != null) {
-                        searchConfirmed = true
-                        return true
+                if (decision.updatedSignature != null) {
+                    searchSignature = decision.updatedSignature
+                } else if (decision.active && searchSignature == null && prevObservation?.searchSignature != null) {
+                    searchSignature = prevObservation?.searchSignature
+                }
+                if (decision.confirmSearch) {
+                    if (decision.reason == "first_signature") {
+                        traceEvent("PREV_SEARCH_SCOPE", "method=android_readback_and_visual_search_header")
                     }
-                    return false
-                }
-                if (previous == null) {
-                    searchSignature = signature
                     searchConfirmed = true
-                    traceEvent("PREV_SEARCH_SCOPE", "method=android_readback_and_visual_search_header")
-                    return true
                 }
-                if (signature == previous) {
-                    searchConfirmed = true
-                    return true
-                }
-                searchInvalidated = true
-                traceEvent("PREV_SEARCH_SCOPE", "reason=search_header_changed")
-                return false
+                return decision.active
             }
             override fun hideKeyboard() {
                 val now = SystemClock.elapsedRealtime()
@@ -2068,6 +2095,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             result(false, "停止ボタンを表示できないため中止しました")
             return
         }
+        stopOverlayCoordinator.beginAccessibilityOverlay()
         val normalized = OverlayGoSearch.normalize(sourceItem.search)
         if (target == Target.NICKNAME) {
             // The name button uses the open detail or name editor. The search is only metadata.

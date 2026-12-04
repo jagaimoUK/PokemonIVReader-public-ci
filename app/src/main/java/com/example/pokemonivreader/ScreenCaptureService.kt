@@ -967,14 +967,14 @@ class ScreenCaptureService : Service() {
 
     private fun launchUnifiedScreenDetection(automation: Boolean) {
         updateNotification("GOの画面を確認中…")
-        GoTextInputAccessibilityService.detectCurrentScreen { screen ->
+        GoTextInputAccessibilityService.detectCurrentScreenWithCount { screen, boxCount ->
             main.post {
                 if (hasStopped || autoReading) return@post
                 when (screen) {
                     GoTextInputAccessibilityService.CurrentGoScreen.BOX_LIST -> {
                         val boxGrid = com.example.pokemonivreader.overlayqueue.GoButtonTemplateStore(this).loadBoxGrid()
                         if (boxGrid != null) {
-                            startBoxReverseReading(null)
+                            startBoxReverseReading(null, expectedTotalCount = boxCount)
                         } else {
                             updateNotification("ボックス一覧の範囲が未学習です。⋯ → ボタンを学習 → 画面を囲んで登録 から設定してください")
                             Toast.makeText(this, "ボックス一覧の範囲を先に学習してください", Toast.LENGTH_LONG).show()
@@ -1233,6 +1233,7 @@ class ScreenCaptureService : Service() {
         resumeState: BoxReverseAutoScan.ResumeState?,
         appendToSession: Boolean = false,
         candidatePlan: BoxReverseAutoScan.ResumeState? = null,
+        expectedTotalCount: Int? = null,
     ) {
         if (GoTextInputAccessibilityService.isCatchTrialRunning()) {
             Toast.makeText(this, "捕獲をオフにしてから読み取ってください", Toast.LENGTH_SHORT).show()
@@ -1540,7 +1541,7 @@ class ScreenCaptureService : Service() {
                 }
         }
         boxReverseScan = scan
-        scan.start(resumeState, candidatePlan)
+        scan.start(resumeState, candidatePlan, expectedTotalCount)
     }
 
     private fun readBoxPageFromDimensions(

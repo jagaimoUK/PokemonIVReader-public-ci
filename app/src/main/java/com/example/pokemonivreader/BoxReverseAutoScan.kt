@@ -162,6 +162,7 @@ internal class BoxReverseAutoScan(
     private var returnRequested = false
     private var reviewGeneration = 0
     private var pendingCandidatePlan: ResumeState? = null
+    private var expectedTotalCount: Int? = null
     private val attempted = mutableSetOf<Int>()
     private val readSlots = mutableSetOf<Int>()
     private var carefulScroll = false
@@ -203,8 +204,13 @@ internal class BoxReverseAutoScan(
 
     private fun now() = SystemClock.elapsedRealtime()
 
-    fun start(resumeState: ResumeState? = null, candidatePlan: ResumeState? = null) {
+    fun start(
+        resumeState: ResumeState? = null,
+        candidatePlan: ResumeState? = null,
+        expectedTotalCount: Int? = null,
+    ) {
         pendingCandidatePlan = null
+        this.expectedTotalCount = expectedTotalCount?.takeIf { it > 0 }
         if (resumeState != null && resumeState.unboundedReverse) {
             collectedCps = resumeState.collectedCps
             cpIndex = -1
@@ -503,8 +509,14 @@ internal class BoxReverseAutoScan(
                 } else {
                     candidate = null
                     if (unchangedAt == 0L) unchangedAt = frame.at
-                    if (frame.at - unchangedAt >= 1000L && now() - actionAt >= 1300L) {
-                        if (bottomConfirmRetries < 1) {
+                    if (frame.at - unchangedAt >= 600L && now() - actionAt >= 750L) {
+                        if (hasReliableBottomProof(frame)) {
+                            bottomConfirmRetries = 0
+                            checkingBottom = false
+                            collectionComplete = true
+                            runCatching { saveProgress() }
+                            startIvFromPage()
+                        } else if (bottomConfirmRetries < 1) {
                             bottomConfirmRetries++
                             port.hint("最下部を確認中…（再スクロール）")
                             performBoxScroll()
@@ -1105,6 +1117,18 @@ internal class BoxReverseAutoScan(
         if (nextPendingIndex() < 0) return true
         val frame = port.frame() ?: return false
         return currentPageFrame?.sameBoxViewport(frame) == true && visibleTarget() != null
+    }
+
+    private fun hasReliableBottomProof(frame: ReaderAutoScan.Frame): Boolean {
+        val page = currentPage ?: return false
+        val offset = currentPageOffset ?: return false
+        if (unplacedCurrentPage || uncollectedPage || page.rows.isEmpty()) return false
+        if (currentPageFrame?.sameBoxViewport(frame) != true) return false
+        if (collectedCps.any { it == null } || !collector.reachesTail(page.rows, offset)) return false
+        if (visibleTarget() == null && nextPendingIndex() >= 0) return false
+        val partialLastRow = page.rows.last().occupiedCount in 1..2
+        val matchesExpectedCount = expectedTotalCount?.let { it > 0 && collectedCps.size == it } == true
+        return partialLastRow || matchesExpectedCount
     }
 
     private fun nextPendingIndex(): Int =
