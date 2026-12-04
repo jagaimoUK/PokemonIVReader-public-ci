@@ -20,6 +20,7 @@ internal class ReaderResumePopup(private val context: Context) {
     private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var root: View? = null
     private var cpInput: AlertDialog? = null
+    private val help = ReaderActionHelp(context)
 
     val isShowing: Boolean get() = root != null
 
@@ -37,6 +38,7 @@ internal class ReaderResumePopup(private val context: Context) {
         cpReport: String? = null,
         onResume: (BoxReverseCheckpoint.State) -> Unit,
         onSkip: (() -> BoxReverseCheckpoint.State?)? = null,
+        onReset: (() -> Unit)? = null,
     ) {
         if (!Settings.canDrawOverlays(context)) return
         dismiss()
@@ -117,6 +119,13 @@ internal class ReaderResumePopup(private val context: Context) {
         actions.addView(closeBtn, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
         container.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
+        if (onReset != null) {
+            container.addView(android.widget.Button(context).apply {
+                text = "CPリストをリセット"
+                setOnClickListener { dismiss(); onReset() }
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
+
         if (!stopLog.isNullOrBlank() || !cpReport.isNullOrBlank()) {
             val diagActions = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -172,25 +181,37 @@ internal class ReaderResumePopup(private val context: Context) {
             container.addView(positions, LinearLayout.LayoutParams(-1, dp((review.missing.size * 32).coerceIn(30, 100))))
         }
 
-        fun addAction(row: LinearLayout, label: String, enabled: Boolean = true, run: () -> Unit) {
+        fun addAction(row: LinearLayout, label: String, description: String, enabled: Boolean = true, run: () -> Unit) {
             row.addView(android.widget.Button(context).apply {
                 text = label
                 textSize = 12f
                 isEnabled = enabled
                 setOnClickListener { run() }
             }, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(help.icon("$label の説明", description))
         }
         val primary = LinearLayout(context)
         val secondary = LinearLayout(context)
-        addAction(primary, "現在の画面から再収集") { onDecision(BoxReverseAutoScan.BoxCpDecision.Recollect) }
-        addAction(primary, "未認識のままCP収集を続ける", review.canContinueCollection) {
+        val reset = LinearLayout(context)
+        addAction(primary, "この画面を収集", "Pokémon GOに表示されている一覧から未認識のCPを補います。") {
+            onDecision(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        }
+        addAction(primary, "操作を続ける", "取得済みCPを保持して、確認済みの位置からCP収集を再開します。", review.canContinueCollection) {
             onDecision(BoxReverseAutoScan.BoxCpDecision.ContinueCollection)
         }
-        addAction(secondary, "個体値読み取りへ進む") { onDecision(BoxReverseAutoScan.BoxCpDecision.StartIv) }
+        addAction(secondary, "個体値へ", "表示中のBOXから個体値読み取りを始めます。") {
+            onDecision(BoxReverseAutoScan.BoxCpDecision.StartIv)
+        }
         val identifiable = review.missing.groupBy { it.label }.values.mapNotNull { it.singleOrNull() }
-        addAction(secondary, "CPを手入力する", identifiable.isNotEmpty()) { showCpInput(identifiable, onDecision) }
+        addAction(secondary, "CP手入力", "周囲のCPで対象を選び、表示されているCPを入力します。", identifiable.isNotEmpty()) {
+            showCpInput(identifiable, onDecision)
+        }
+        addAction(reset, "CPリストをリセット", "今回のCP収集計画を消して停止します。個体値履歴・学習・設定は保持します。") {
+            onDecision(BoxReverseAutoScan.BoxCpDecision.Reset)
+        }
         container.addView(primary)
         container.addView(secondary)
+        container.addView(reset)
         attachBottom(container)
         return isShowing
     }
@@ -468,13 +489,21 @@ internal class ReaderResumePopup(private val context: Context) {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             y = dp(20)
         }
+        val available = (context.resources.displayMetrics.heightPixels - dp(72)).coerceAtLeast(1)
+        view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        val panel = if (view.measuredHeight > available) android.widget.ScrollView(context).apply {
+            addView(view)
+            params.height = available
+        } else view
         runCatching {
-            wm.addView(view, params)
-            root = view
+            wm.addView(panel, params)
+            root = panel
         }
     }
 
     fun dismiss() {
+        help.dismiss()
         cpInput?.dismiss()
         cpInput = null
         val view = root ?: return

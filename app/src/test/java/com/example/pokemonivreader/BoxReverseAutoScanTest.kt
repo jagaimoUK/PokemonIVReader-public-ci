@@ -769,6 +769,9 @@ class BoxReverseAutoScanTest {
         var review: BoxReverseAutoScan.BoxCpReview? = null
         var decision: ((BoxReverseAutoScan.BoxCpDecision) -> Unit)? = null
         var returnAvailable = false
+        var cachedRows: List<BoxGridCpReader.BoxRow>? = null
+        var cachedReads = 0
+        var resets = 0
 
         override fun foreground() = true
         override fun frame() = ReaderAutoScan.Frame(signature, SystemClock.elapsedRealtime(), false)
@@ -789,6 +792,15 @@ class BoxReverseAutoScanTest {
         override fun readManualBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
             manualReads++
             result(page(manualRows))
+        }
+        override fun readCachedBoxPage(result: (BoxReverseAutoScan.BoxPageResult?) -> Unit) {
+            cachedReads++
+            result(cachedRows?.let { page(it).copy(frame = frame()) })
+        }
+        override fun resetCpList(): Boolean {
+            resets++
+            checkpoint = null
+            return true
         }
         override fun reviewBoxCps(review: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
             this.review = review
@@ -905,6 +917,51 @@ class BoxReverseAutoScanTest {
         assertEquals(1, port.taps)
         assertEquals(listOf(500, 400, 300), port.checkpoint?.collectedCps)
         scan.cancel()
+    }
+
+    @Test fun continueRelocatesTheSavedTailFromTheCachedFrameWithoutRecapturing() {
+        val port = PartialBoxPort()
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        scan.start()
+        advance(50)
+        port.signature = signature(0x66666666)
+        port.cachedRows = listOf(BoxGridCpReader.BoxRow(listOf(500, null, 300), 158))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.ContinueCollection)
+        assertEquals(1, port.cachedReads)
+        assertEquals(1, port.recaptures)
+        assertEquals(0, port.manualReads)
+        assertEquals(1, port.scrolls)
+        assertEquals(listOf(500, null, 300), port.checkpoint?.collectedCps)
+        scan.cancel()
+    }
+
+    @Test fun continueWithAnUnknownPositionShowsTheTailCpAndNextAction() {
+        val port = PartialBoxPort()
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        scan.start()
+        advance(50)
+        port.signature = signature(0x66666666)
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.ContinueCollection)
+        assertEquals(1, port.cachedReads)
+        assertEquals(0, port.scrolls)
+        assertTrue(port.review!!.message!!.contains("CP300"))
+        assertTrue(port.review!!.message!!.contains("この画面を収集"))
+        scan.cancel()
+    }
+
+    @Test fun resettingTheCpPlanStopsWithoutSavingAnOldPlanOrStartingIvRead() {
+        val port = PartialBoxPort()
+        var completed: Boolean? = null
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, ok -> completed = ok }
+        scan.start()
+        advance(50)
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Reset)
+        advance(5_000)
+        assertEquals(1, port.resets)
+        assertNull(port.checkpoint)
+        assertEquals(0, port.scrolls)
+        assertEquals(0, port.taps)
+        assertEquals(false, completed)
     }
 
     @Test fun resumeRejectsAnObservedDifferentCpAndPreservesTheLastSavedLabel() {
