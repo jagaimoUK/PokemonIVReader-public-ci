@@ -44,6 +44,9 @@ internal object ReaderHistoryDialog {
         val dialog = builder.create()
         dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
         dialog.show()
+        dialog.listView?.let { list ->
+            checked.indices.forEach { list.setItemChecked(it, checked[it]) }
+        }
     }
     private fun toast(context: Context, message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
 }
