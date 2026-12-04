@@ -4118,12 +4118,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     match(GoLearningTarget.DETAIL_CLOSE, .28f, .78f, .72f, 1f, templates)
                 } else null
                 val canUseShape = !keyboard && !base.rename && !base.list
-                val shape = if (labels.isEmpty() && template == null && canUseShape) GoDetailCloseShape.find(gray) else null
+                val shape = if (labels.isEmpty() && template == null && canUseShape) GoDetailCloseShape.find(bitmap) else null
                 val found = labels.singleOrNull() ?: template ?: shape?.box?.let { box ->
-                    val sx = bitmap.width.toFloat() / gray.width
-                    val sy = bitmap.height.toFloat() / gray.height
-                    GoWorkflowPolicy.Box((box.left * sx).roundToInt(), (box.top * sy).roundToInt(),
-                        (box.right * sx).roundToInt(), (box.bottom * sy).roundToInt())
+                    GoWorkflowPolicy.Box(box.left, box.top, box.right, box.bottom)
                 }
                 val method = when {
                     labels.size > 1 -> "ocr_ambiguous"
