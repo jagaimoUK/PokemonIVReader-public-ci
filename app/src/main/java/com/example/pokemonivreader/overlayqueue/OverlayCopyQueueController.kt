@@ -18,6 +18,7 @@ import android.view.Menu
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.BaseAdapter
 import android.widget.Button
@@ -50,7 +51,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         /** Hide only our windows, not GO, for screen capture or a programmatic gesture. */
         internal fun pauseVisualOverlay(persistent: Boolean = false): () -> Unit {
             val controller = instance ?: return {}
-            val views = listOfNotNull(controller.panel, controller.bubble, controller.dropTarget)
+            val views = listOfNotNull(controller.panel, controller.bubble, controller.dropTarget, controller.pipGuideView)
                 .filter { it.isAttachedToWindow && (it.visibility == View.VISIBLE || hiddenLeases.containsKey(it)) }
             views.forEach { hiddenLeases[it] = (hiddenLeases[it] ?: 0) + 1; it.visibility = View.INVISIBLE }
             var restored = false
@@ -63,7 +64,9 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                             hiddenLeases.remove(view)
                             val current = instance
                             val wanted = current?.panel === view ||
-                                (current?.bubble === view && current.panel == null) || current?.dropTarget === view
+                                (current?.bubble === view && current.panel == null) ||
+                                current?.dropTarget === view ||
+                                current?.pipGuideView === view
                             if (wanted && view.isAttachedToWindow && view.visibility == View.INVISIBLE) view.visibility = View.VISIBLE
                         }
                     }
@@ -109,6 +112,9 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     private var bubble: TextView? = null
     private var dropTarget: TextView? = null
     private var dropParams: WindowManager.LayoutParams? = null
+    private var pipGuideView: GoPipPlacementGuideView? = null
+    private var lastPipGuideEvaluation: GoPipPlacementGuide.Evaluation? = null
+    private val pipGuideVisible: Boolean get() = pipGuideView != null
     private var panel: LinearLayout? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var list: ListView? = null
@@ -185,6 +191,10 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         GoTextInputAccessibilityService::requestAutomationEntry
     internal var sendLandingRequester: ((Boolean, String) -> Unit) -> Boolean =
         GoTextInputAccessibilityService::requestSendLanding
+    internal var foreignPipBoundsProvider: () -> List<Rect> =
+        GoTextInputAccessibilityService::activeForeignPipBounds
+    internal var keyboardBoundsProvider: () -> List<Rect> =
+        GoTextInputAccessibilityService::activeKeyboardBounds
 
     private val itemsById = mutableMapOf<Long, OverlayQueueStore.Item>()
     private val itemPositions = mutableMapOf<Long, Int>()
@@ -1366,6 +1376,10 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                     }
                 }
             }
+            action(if (pipGuideVisible) "小窓の配置ガイドを隠す" else "小窓の配置ガイド",
+                !controlsLocked || pipGuideVisible) {
+                togglePipGuide()
+            }
             action(if (continuous) "連続 ON" else "連続 OFF", !controlsLocked) {
                 if (!controlsLocked) {
                     stopContinuous()
@@ -1514,8 +1528,105 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         SearchOverlayVisibility.setActive(false)
     }
     fun togglePanel() { if (panel == null) openPanel() else closePanel() }
+
+    private fun systemBarInsets(): GoPipPlacementGuide.RectBox {
+        if (Build.VERSION.SDK_INT >= 30) {
+            runCatching {
+                val insets = manager.maximumWindowMetrics.windowInsets
+                    .getInsetsIgnoringVisibility(WindowInsets.Type.systemBars())
+                return GoPipPlacementGuide.RectBox(insets.left, insets.top, insets.right, insets.bottom)
+            }
+        }
+        fun dimenPx(name: String): Int = runCatching {
+            val id = app.resources.getIdentifier(name, "dimen", "android")
+            if (id > 0) app.resources.getDimensionPixelSize(id) else 0
+        }.getOrDefault(0)
+        return GoPipPlacementGuide.RectBox(0, dimenPx("status_bar_height"), 0, dimenPx("navigation_bar_height"))
+    }
+
+    internal fun evaluatePipGuide(): GoPipPlacementGuide.Evaluation {
+        val m = app.resources.displayMetrics
+        val storeTemplates = GoButtonTemplateStore(app)
+        val yRatios = buildMap<GoLearningTarget, List<Float>> {
+            for (target in GoLearningTarget.entries) {
+                if (target.isRegionTarget) continue
+                val ratios = storeTemplates.load(target).map { it.yRatio }
+                if (ratios.isNotEmpty()) put(target, ratios)
+            }
+        }
+        val dynamic = GoPipPlacementGuide.DynamicInput(
+            firstCardNorm = storeTemplates.loadFirstCard(),
+            learnedYRatios = yRatios,
+        )
+        val ime = keyboardBoundsProvider().map {
+            GoPipPlacementGuide.RectBox(it.left, it.top, it.right, it.bottom)
+        }
+        val pips = foreignPipBoundsProvider().map {
+            GoPipPlacementGuide.RectBox(it.left, it.top, it.right, it.bottom)
+        }
+        return GoPipPlacementGuide.evaluate(
+            screenWidth = m.widthPixels,
+            screenHeight = m.heightPixels,
+            density = m.density,
+            safeInsets = systemBarInsets(),
+            keyboardBounds = ime,
+            activePipBounds = pips,
+            dynamicInput = dynamic,
+        )
+    }
+
+    private fun togglePipGuide() {
+        if (pipGuideVisible) hidePipGuide() else showPipGuide()
+    }
+
+    private fun showPipGuide() {
+        if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(app)) {
+            toast("ガイド表示にはオーバーレイの表示権限が必要です")
+            return
+        }
+        val eval = evaluatePipGuide()
+        lastPipGuideEvaluation = eval
+        val view = pipGuideView ?: GoPipPlacementGuideView(app)
+        view.update(eval)
+        if (pipGuideView == null) {
+            val type = if (Build.VERSION.SDK_INT >= 26) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            }
+            val p = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                type,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
+            )
+            try {
+                manager.addView(view, p)
+                pipGuideView = view
+            } catch (e: Exception) {
+                toast("小窓配置ガイドを表示できません: ${e.localizedMessage}")
+                return
+            }
+        }
+        setInputStatus(GoPipPlacementGuide.summaryMessage(eval))
+    }
+
+    private fun hidePipGuide(notifyStatus: Boolean = true) {
+        pipGuideView?.let { view ->
+            hiddenLeases.remove(view)
+            try { manager.removeView(view) } catch (_: Exception) {}
+        }
+        pipGuideView = null
+        if (notifyStatus) setInputStatus("小窓の配置ガイドを閉じました")
+    }
+
     /** Stop both windows; leave SQLite history and the independent OCR service intact. */
     fun hide() {
+        hidePipGuide(notifyStatus = false)
         hideDropTarget()
         closePanel()
         bubble?.let { try { manager.removeView(it) } catch (_: Exception) {} }
