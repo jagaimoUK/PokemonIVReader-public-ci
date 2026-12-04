@@ -21,6 +21,12 @@ trademarks, or any other rights belonging to separate owners.
   Existing full notice: `app/src/main/assets/licenses/regibot-models.txt`.
   The build fetches three pinned model files and checks their SHA-256 hashes.
 
+- **OpenCV** 4.13.0, Apache-2.0. The official Android AAR from Maven
+  Central supplies local shape recognition for the detail close button.
+  The app includes the upstream notice at `app/src/main/assets/licenses/opencv.txt`.
+  Upstream:
+  https://github.com/opencv/opencv/blob/4.13.0/LICENSE
+
 ## Not yet cleared or fully assessed
 
 - **Pokémon intellectual property**: upstream software licenses do not grant
