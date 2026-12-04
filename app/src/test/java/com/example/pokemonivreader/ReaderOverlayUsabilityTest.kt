@@ -213,6 +213,7 @@ class ReaderOverlayUsabilityTest {
             popup.destroy()
         }
     }
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     @Test fun runningStatusWrapsAndBoxAndStopHaveIndependentActions() {
         val context = org.robolectric.RuntimeEnvironment.getApplication()
         var stopped = 0
@@ -225,6 +226,7 @@ class ReaderOverlayUsabilityTest {
             android.view.View.MeasureSpec.makeMeasureSpec(260, android.view.View.MeasureSpec.AT_MOST),
             android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED),
         )
+        controls.root.layout(0, 0, controls.root.measuredWidth, controls.root.measuredHeight)
         assertSame(controls.stop.parent, box.parent)
         assertEquals("BOX", box.text)
         assertEquals("停止", controls.stop.text)
