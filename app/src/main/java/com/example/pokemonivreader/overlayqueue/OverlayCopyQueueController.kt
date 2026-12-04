@@ -40,7 +40,10 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             ?: synchronized(this) { instance ?: OverlayCopyQueueController(context.applicationContext).also { instance = it } }
         internal fun coveredRects(): List<Rect> = instance?.let { controller ->
             listOfNotNull(controller.panel, controller.bubble).mapNotNull { view ->
-                if (view.visibility != View.VISIBLE || !view.isAttachedToWindow) null else {
+                val touchable = (view.layoutParams as? WindowManager.LayoutParams)?.let {
+                    it.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE == 0
+                } ?: true
+                if (!touchable || view.visibility != View.VISIBLE || !view.isAttachedToWindow) null else {
                     val xy = IntArray(2); view.getLocationOnScreen(xy)
                     Rect(xy[0], xy[1], xy[0] + view.width, xy[1] + view.height)
                 }

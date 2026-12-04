@@ -17,6 +17,7 @@ import android.graphics.PixelFormat
 import android.graphics.Point
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.hardware.input.InputManager
 import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
@@ -1760,7 +1761,14 @@ class ScreenCaptureService : Service() {
     }
 
     private var runningStopRoot: View? = null
+    private var runningStatusRoot: View? = null
+    private var runningStopParams: WindowManager.LayoutParams? = null
+    private var runningStatusParams: WindowManager.LayoutParams? = null
     private var runningBoxAction: TextView? = null
+
+    private fun maxObscuringOpacityForTouch(): Float? = if (Build.VERSION.SDK_INT >= 31) {
+        getSystemService(InputManager::class.java)?.maximumObscuringOpacityForTouch ?: 0.8f
+    } else null
 
     private fun showRunningStopOverlay(
         initialText: String,
@@ -1769,26 +1777,114 @@ class ScreenCaptureService : Service() {
     ): Boolean {
         dismissRunningStopOverlay()
         if (!Settings.canDrawOverlays(this)) return false
+        val manager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return false
         val density = resources.displayMetrics.density
-        val controls = ReaderRunningControls(this, initialText, onReturnToBox, onStop)
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+        val x = (12 * density).toInt()
+        val y = (36 * density).toInt()
+        val controls = ReaderRunningControls(this, initialText, onReturnToBox, onStop, separateStatusWindow = true)
+        controls.status.visibility = if (initialText.isBlank()) View.GONE else View.VISIBLE
+        val actionParams = com.example.pokemonivreader.overlayqueue.GoStopOverlayPlacement.touchableLayoutParams(
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = (12 * density).toInt()
-            y = (36 * density).toInt()
+            x,
+            y,
+        )
+        val statusParams = com.example.pokemonivreader.overlayqueue.GoStopOverlayPlacement.passthroughLayoutParams(
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            x,
+            y + (52 * density).toInt(),
+            maxObscuringOpacity = maxObscuringOpacityForTouch(),
+        )
+        val addedActions = runCatching { manager.addView(controls.actionsView, actionParams); true }.getOrDefault(false)
+        if (!addedActions) return false
+        val addedStatus = runCatching { manager.addView(controls.status, statusParams); true }.getOrDefault(false)
+        if (!addedStatus) {
+            runCatching { manager.removeViewImmediate(controls.actionsView) }
+            return false
         }
-        return runCatching {
-            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).addView(controls.root, params)
-            runningStopOverlay = controls.status
-            runningBoxAction = controls.box
-            runningStopRoot = controls.root
-            true
-        }.getOrDefault(false)
+        runningStopOverlay = controls.status
+        runningBoxAction = controls.box
+        runningStopRoot = controls.actionsView
+        runningStatusRoot = controls.status
+        runningStopParams = actionParams
+        runningStatusParams = statusParams
+        controls.actionsView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncRunningStatusPosition() }
+        controls.status.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncRunningStatusPosition() }
+        ReaderStopOverlayBridge.register(::avoidReaderStopOverlap)
+        syncRunningStatusPosition()
+        return true
+    }
+
+    private fun screenBoundsOf(v: View?, params: WindowManager.LayoutParams?): Rect? {
+        if (v == null || !v.isShown || v.width <= 0 || v.height <= 0) return null
+        if (params != null && params.gravity == (Gravity.TOP or Gravity.START)) {
+            return Rect(params.x, params.y, params.x + v.width, params.y + v.height)
+        }
+        val xy = IntArray(2)
+        v.getLocationOnScreen(xy)
+        return Rect(xy[0], xy[1], xy[0] + v.width, xy[1] + v.height)
+    }
+
+    private fun syncRunningStatusPosition() {
+        val actions = runningStopRoot ?: return
+        val status = runningStatusRoot ?: return
+        val aParams = runningStopParams ?: return
+        val sParams = runningStatusParams ?: return
+        if (!status.isAttachedToWindow || status.visibility != View.VISIBLE) return
+        val manager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        val density = resources.displayMetrics.density
+        val anchor = screenBoundsOf(actions, aParams) ?: Rect(
+            aParams.x,
+            aParams.y,
+            aParams.x + actions.measuredWidth.coerceAtLeast((56 * density).toInt()),
+            aParams.y + actions.measuredHeight.coerceAtLeast((48 * density).toInt()),
+        )
+        val metrics = resources.displayMetrics
+        val statusW = (status.width.takeIf { it > 0 } ?: status.measuredWidth).coerceAtLeast(1)
+        val statusH = (status.height.takeIf { it > 0 } ?: status.measuredHeight).coerceAtLeast(1)
+        val (nx, ny) = com.example.pokemonivreader.overlayqueue.GoStopOverlayPlacement.statusOffsetBelowOrAbove(
+            anchorRect = anchor,
+            statusWidth = statusW,
+            statusHeight = statusH,
+            screenWidth = metrics.widthPixels,
+            screenHeight = metrics.heightPixels,
+            gapPx = (4 * density).toInt(),
+            marginPx = (8 * density).toInt(),
+        )
+        if (sParams.x != nx || sParams.y != ny) {
+            sParams.x = nx
+            sParams.y = ny
+            runCatching { manager.updateViewLayout(status, sParams) }
+        }
+    }
+
+    private fun avoidReaderStopOverlap(target: Rect, blockedRegions: List<Rect>): Boolean? {
+        val actions = runningStopRoot ?: return false
+        val params = runningStopParams ?: return false
+        val current = screenBoundsOf(actions, params) ?: return false
+        if (!Rect.intersects(current, target)) return false
+        val manager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return null
+        val density = resources.displayMetrics.density
+        val metrics = resources.displayMetrics
+        val nextOrigin = com.example.pokemonivreader.overlayqueue.GoStopOverlayPlacement.chooseNonOverlappingActionOrigin(
+            currentRect = current,
+            buttonWidth = actions.width.coerceAtLeast(1),
+            buttonHeight = actions.height.coerceAtLeast(1),
+            screenWidth = metrics.widthPixels,
+            screenHeight = metrics.heightPixels,
+            defaultX = (12 * density).toInt(),
+            defaultY = (36 * density).toInt(),
+            marginPx = (10 * density).toInt(),
+            avoidTargets = listOf(target),
+            blockedRegions = blockedRegions,
+        ) ?: return null
+        if (nextOrigin.first == params.x && nextOrigin.second == params.y) {
+            return if (Rect.intersects(current, target)) null else false
+        }
+        params.x = nextOrigin.first
+        params.y = nextOrigin.second
+        runCatching { manager.updateViewLayout(actions, params) }
+        syncRunningStatusPosition()
+        return true
     }
 
     private fun updateRunningStopOverlay(text: String) {
@@ -1796,18 +1892,25 @@ class ScreenCaptureService : Service() {
         main.post {
             if (runningStopOverlay === pill) {
                 pill.text = text
+                pill.visibility = if (text.isBlank()) View.GONE else View.VISIBLE
+                syncRunningStatusPosition()
             }
         }
     }
 
     private fun dismissRunningStopOverlay() {
+        ReaderStopOverlayBridge.register(null)
         runningBoxAction = null
-        val root = runningStopRoot ?: return
+        val actions = runningStopRoot
+        val status = runningStatusRoot
         runningStopRoot = null
+        runningStatusRoot = null
+        runningStopParams = null
+        runningStatusParams = null
         runningStopOverlay = null
-        runCatching {
-            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeViewImmediate(root)
-        }
+        val manager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        actions?.let { runCatching { manager.removeViewImmediate(it) } }
+        status?.let { runCatching { manager.removeViewImmediate(it) } }
     }
 
     private fun removeOverlay() {
