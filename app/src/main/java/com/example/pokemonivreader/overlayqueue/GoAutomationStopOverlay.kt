@@ -11,6 +11,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.example.pokemonivreader.ReaderActionHelp
 import com.example.pokemonivreader.readerStatusLabel
 
 /** A separate, always reachable stop control with live status while the search panel is hidden. */
@@ -98,6 +99,7 @@ internal class GoStopPopupContent {
 /** Show the current status below the independent stop control. */
 internal class GoIndividualStopView(context: Context, stop: () -> Unit) : LinearLayout(context) {
     private fun dp(value: Int) = (resources.displayMetrics.density * value).toInt()
+    private val help = ReaderActionHelp(context)
 
     internal val stopButton = Button(context).apply {
         text = "⏹ 停止"
@@ -110,14 +112,21 @@ internal class GoIndividualStopView(context: Context, stop: () -> Unit) : Linear
         stateListAnimator = null
         elevation = 0f
         setTextColor(Color.WHITE)
-        setPadding(dp(6), dp(4), dp(6), dp(4))
-        setBackgroundColor(Color.TRANSPARENT)
+        setPadding(dp(8), dp(4), dp(8), dp(4))
+        background = GradientDrawable().apply {
+            setColor(Color.rgb(168, 42, 42))
+            cornerRadius = dp(18).toFloat()
+        }
         contentDescription = "自動操作を停止"
         setOnClickListener { stop() }
+        help.attachLongPress(this, "自動操作・自動入力を安全に停止します。")
     }
     internal val cpLabel = TextView(context).apply {
         setTextColor(Color.WHITE)
         textSize = 12f
+        ellipsize = null
+        maxLines = Int.MAX_VALUE
+        setHorizontallyScrolling(false)
         setPadding(dp(8), 0, dp(8), dp(3))
     }
     internal val statusLabel = readerStatusLabel(context).apply {
@@ -128,11 +137,18 @@ internal class GoIndividualStopView(context: Context, stop: () -> Unit) : Linear
         orientation = VERTICAL
         background = GradientDrawable().apply {
             setColor(Color.argb(232, 46, 79, 64))
-            cornerRadius = dp(12).toFloat()
+            cornerRadius = dp(14).toFloat()
         }
+        setPadding(dp(4), dp(4), dp(4), dp(4))
         addView(stopButton, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         addView(cpLabel, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        addView(statusLabel, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        addView(statusLabel, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(2)
+        })
+        addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewDetachedFromWindow(v: View) = help.dismiss()
+        })
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {

@@ -108,8 +108,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         internal fun catchTrialStatus(): String = lastCatchTrialStatus
         internal fun stopCatchTrial() { active?.catchTrial?.stop("捕獲を停止しました") }
 
-        internal fun beginReaderAutomation(cancelled: () -> Unit): ReaderControl? =
-            active?.startReaderControl(cancelled)
+        internal fun beginReaderAutomation(
+            showStopOverlay: Boolean = false,
+            cancelled: () -> Unit,
+        ): ReaderControl? = active?.startReaderControl(showStopOverlay, cancelled)
 
         fun cancel() { active?.cancelRequest("自動入力を中止しました") }
         internal fun stopByUser() { active?.cancelRequest(USER_STOP) }
@@ -337,10 +339,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         fun close()
     }
 
-    private fun startReaderControl(cancelled: () -> Unit): ReaderControl? {
+    private fun startReaderControl(showStopOverlay: Boolean, cancelled: () -> Unit): ReaderControl? {
         if (Build.VERSION.SDK_INT < 30 || !gameInForeground()) return null
         cancelRequest("自動読み取りへ切り替えました")
-        if (!stopControl.show()) return null
+        if (showStopOverlay && !stopControl.show()) return null
         readerOverlayRestore = OverlayCopyQueueController.pauseVisualOverlay(persistent = true)
         readerCancelled = cancelled
         val lease = ++readerLease

@@ -237,5 +237,62 @@ class ReaderOverlayUsabilityTest {
         assertEquals(1, returned)
         assertEquals(1, stopped)
     }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test fun boxGapPopupAndRunningControlsRemoveInfoIconsUseRoundedStyleAndWrapFullText() {
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)
+        fun collectViews(v: android.view.View): List<android.view.View> =
+            listOf(v) + if (v is android.view.ViewGroup) (0 until v.childCount).flatMap { collectViews(v.getChildAt(it)) } else emptyList()
+
+        var stopped = 0
+        var returned = 0
+        val controls = ReaderRunningControls(activity, "ステータス\n2行目".repeat(4), { returned++ }, { stopped++ })
+        val controlViews = collectViews(controls.root)
+        assertTrue(controlViews.filterIsInstance<TextView>().none { it.text.toString() == "ⓘ" })
+        assertTrue((controls.status.background as GradientDrawable).cornerRadius > 0f)
+        assertTrue((controls.stop.background as GradientDrawable).cornerRadius > 0f)
+        assertNull(controls.status.ellipsize)
+        assertEquals(Int.MAX_VALUE, controls.status.maxLines)
+        assertTrue(controls.stop.performLongClick())
+        assertEquals(0, stopped)
+        controls.box!!.visibility = android.view.View.VISIBLE
+        assertTrue(controls.box!!.performLongClick())
+        assertEquals(0, returned)
+
+        val popup = ReaderResumePopup(activity)
+        val decisions = mutableListOf<BoxReverseAutoScan.BoxCpDecision>()
+        try {
+            val review = BoxReverseAutoScan.BoxCpReview(
+                missing = (1..5).map { BoxReverseAutoScan.MissingCp(it, "位置 $it / 前後CPを表示") },
+                message = "案内の全文を省略せず表示します。".repeat(3),
+                canContinueCollection = true,
+                title = "ボックスの位置確認（未認識 0件）",
+            )
+            assertTrue(popup.showBoxCpGaps(review) { decisions += it })
+            val rootField = popup.javaClass.getDeclaredField("root").apply { isAccessible = true }
+            val rootView = rootField.get(popup) as android.view.View
+            val allViews = collectViews(rootView)
+            val textViews = allViews.filterIsInstance<TextView>()
+            assertTrue(textViews.any { it.text.toString() == "ボックスの位置確認（未認識 0件）" })
+            assertTrue(textViews.none { it.text.toString() == "ⓘ" })
+            assertTrue(allViews.none { it is android.widget.ScrollView })
+            assertTrue((rootView.background as GradientDrawable).cornerRadius > 0f)
+            val missingView = textViews.single { it.text.toString().contains("位置 5 / 前後CPを表示") }
+            assertNull(missingView.ellipsize)
+            assertEquals(Int.MAX_VALUE, missingView.maxLines)
+
+            val continueBtn = textViews.single { it.text.toString() == "操作を続ける" }
+            assertTrue((continueBtn.background as GradientDrawable).cornerRadius > 0f)
+            assertTrue(continueBtn.performLongClick())
+            assertTrue(decisions.isEmpty())
+            val helpField = popup.javaClass.getDeclaredField("help").apply { isAccessible = true }
+            val help = helpField.get(popup) as ReaderActionHelp
+            assertTrue(help.lastShownText!!.contains("取得済みCPを保持"))
+            continueBtn.performClick()
+            assertEquals(listOf(BoxReverseAutoScan.BoxCpDecision.ContinueCollection), decisions)
+        } finally {
+            popup.dismiss()
+        }
+    }
 }
 
