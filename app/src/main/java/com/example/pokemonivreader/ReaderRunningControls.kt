@@ -2,13 +2,30 @@ package com.example.pokemonivreader
 
 import android.content.Context
 import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
+
+internal fun readerStatusLabel(context: Context, initialText: String = "") = TextView(context).apply {
+    fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
+
+    text = initialText
+    textSize = 12f
+    setTextColor(Color.WHITE)
+    background = GradientDrawable().apply {
+        setColor(Color.argb(225, 32, 45, 39))
+        cornerRadius = dp(14).toFloat()
+    }
+    setPadding(dp(10), dp(6), dp(10), dp(6))
+    ellipsize = null
+    maxLines = Int.MAX_VALUE
+    isSingleLine = false
+    setHorizontallyScrolling(false)
+    maxWidth = (resources.displayMetrics.widthPixels - dp(24)).coerceIn(1, dp(360))
+}
 
 internal class ReaderRunningControls(
     context: Context,
@@ -26,7 +43,11 @@ internal class ReaderRunningControls(
         minWidth = dp(48)
         minHeight = dp(48)
         textSize = 13f
+        setPadding(dp(12), dp(6), dp(12), dp(6))
         setTextColor(Color.WHITE)
+        ellipsize = null
+        maxLines = Int.MAX_VALUE
+        setHorizontallyScrolling(false)
         background = GradientDrawable().apply {
             setColor(color)
             cornerRadius = dp(24).toFloat()
@@ -34,33 +55,25 @@ internal class ReaderRunningControls(
         setOnClickListener { run() }
     }
 
-    val stop = action(context, "停止", Color.rgb(168, 42, 42), onStop)
+    val stop = action(context, "停止", Color.rgb(168, 42, 42), onStop).apply {
+        help.attachLongPress(this, "現在の読み取り・自動操作を停止します。")
+    }
     val box = onReturnToBox?.let {
         action(context, "BOX", Color.rgb(46, 92, 74), it).apply {
             contentDescription = "BOXのCP収集に戻る"
             visibility = View.GONE
+            help.attachLongPress(this, "取得済みの進捗を保持してボックスCP収集に戻ります。")
         }
     }
-    val status = TextView(context).apply {
-        text = initialText
-        textSize = 12f
-        setTextColor(Color.WHITE)
-        setBackgroundColor(Color.argb(225, 32, 45, 39))
-        setPadding(dp(8), dp(4), dp(8), dp(4))
-        setHorizontallyScrolling(false)
-        maxWidth = (context.resources.displayMetrics.widthPixels - dp(24)).coerceIn(1, dp(360))
-    }
+    val status = readerStatusLabel(context, initialText)
     val root = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         addView(LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             addView(stop)
-            box?.let { addView(it, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4) }) }
-            val description = if (box == null) "停止は現在の読み取りを終了します。"
-                else "停止は読み取りを終了します。BOXは取得済みの進捗を保持してCP収集に戻ります。"
-            addView(help.icon("読み取りの操作説明", description))
+            box?.let { addView(it, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) }) }
         }, LinearLayout.LayoutParams(-2, -2))
-        addView(status, LinearLayout.LayoutParams(-2, -2))
+        addView(status, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
         addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = Unit
             override fun onViewDetachedFromWindow(v: View) = help.dismiss()
@@ -68,43 +81,47 @@ internal class ReaderRunningControls(
     }
 }
 
-/** Short, optional help anchored to a separately tappable icon. */
+/** Optional operation help shown only on long-press without disturbing normal taps. */
 internal class ReaderActionHelp(private val context: Context) {
     private var popup: PopupWindow? = null
+    internal var lastShownText: String? = null
+        private set
+
     private fun dp(n: Int) = (n * context.resources.displayMetrics.density + .5f).toInt()
 
-    fun icon(label: String, description: String) = TextView(context).apply {
-        text = "ⓘ"
-        textSize = 17f
-        gravity = Gravity.CENTER
-        minWidth = dp(48)
-        minHeight = dp(48)
-        setTextColor(Color.WHITE)
-        background = GradientDrawable().apply {
-            setColor(Color.rgb(50, 70, 62))
-            cornerRadius = dp(24).toFloat()
+    fun attachLongPress(target: View, description: String) {
+        target.isLongClickable = true
+        target.setOnLongClickListener { anchor ->
+            showFor(anchor, description)
+            true
         }
-        contentDescription = label
-        setOnClickListener { anchor ->
-            val wasOpen = popup?.isShowing == true
-            dismiss()
-            if (wasOpen) return@setOnClickListener
-            val text = TextView(context).apply {
-                this.text = description
-                textSize = 14f
-                setTextColor(Color.WHITE)
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                setHorizontallyScrolling(false)
-            }
-            val width = (context.resources.displayMetrics.widthPixels - dp(24)).coerceIn(1, dp(260))
-            val window = PopupWindow(text, width, -2, true).apply {
-                isOutsideTouchable = true
-                isClippingEnabled = true
-                setBackgroundDrawable(ColorDrawable(Color.rgb(36, 53, 46)))
-            }
-            if (anchor.isAttachedToWindow) runCatching { window.showAsDropDown(anchor, 0, 0, Gravity.END) }
-            popup = window
+    }
+
+    fun showFor(anchor: View, description: String) {
+        val wasOpen = popup?.isShowing == true && lastShownText == description
+        dismiss()
+        if (wasOpen) return
+        val text = TextView(context).apply {
+            this.text = description
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            ellipsize = null
+            maxLines = Int.MAX_VALUE
+            setHorizontallyScrolling(false)
         }
+        val width = (context.resources.displayMetrics.widthPixels - dp(24)).coerceIn(1, dp(260))
+        val window = PopupWindow(text, width, -2, true).apply {
+            isOutsideTouchable = true
+            isClippingEnabled = true
+            setBackgroundDrawable(GradientDrawable().apply {
+                setColor(Color.rgb(36, 53, 46))
+                cornerRadius = dp(14).toFloat()
+            })
+        }
+        lastShownText = description
+        popup = window
+        if (anchor.isAttachedToWindow) runCatching { window.showAsDropDown(anchor, 0, dp(4), Gravity.START) }
     }
 
     fun dismiss() {

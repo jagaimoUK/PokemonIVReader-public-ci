@@ -98,4 +98,18 @@ class BoxReverseCheckpointTest {
         assertTrue(old.collectionComplete)
         assertNull(old.readSlots)
     }
+
+    @Test fun archivePreservesPreviousPlanIndependentlyFromClear() {
+        val state = BoxReverseCheckpoint.State(
+            collectedCps = listOf(1500, 1200, 900),
+            cpIndex = 1,
+            saved = 1,
+            collectingCps = false,
+            collectionComplete = true,
+            readSlots = setOf(2),
+        )
+        assertTrue(checkpoint.archive(state))
+        assertTrue(checkpoint.clear())
+        assertEquals(state, checkpoint.loadArchived())
+    }
 }

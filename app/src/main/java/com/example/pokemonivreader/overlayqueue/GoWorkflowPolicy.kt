@@ -112,8 +112,11 @@ internal object GoWorkflowPolicy {
         val suggestionHeadings=tokens.filter{it.box.cy>height*.18f && it.box.cy<height*.80f}
             .map{normalized(it.text)}.filter{it in setOf("favorite","favorites","recommended","recent","see more","お気に入り","おすすめ","最近","もっと見る")}.toSet()
         val suggestions=suggestionHeadings.size>=2 && suggestionHeadings.any{it in setOf("recommended","おすすめ","see more","もっと見る")}
+        val gridCpCount = cpLines.count { it.box.top > height * .16f && it.box.bottom < height * .86f }
+        val gridEvidence = gridCpCount >= 2 && (visualBars.size >= 2 || gridCpCount >= 3)
         val list = !suggestions && !rename && !detailEvidence && (header || evolution ||
-            (count != null && (visualBars.isNotEmpty() || cpLines.any { it.box.top > height * .14f })))
+            (count != null && (visualBars.isNotEmpty() || cpLines.any { it.box.top > height * .14f })) ||
+            gridEvidence)
         val detail = !list && !rename && detailEvidence
         val searchBottom = tokens.filter { it.box.top > height * .08f && it.box.bottom < height * .35f &&
             (it.text.contains('&') || GoInputLabels.isSearch(it.text) ||

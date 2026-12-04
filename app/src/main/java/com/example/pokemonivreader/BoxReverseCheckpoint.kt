@@ -74,8 +74,12 @@ internal class BoxReverseCheckpoint(context: Context) {
         }
     }
 
-    fun load(): State? = runCatching {
-        val raw = prefs.getString(KEY, null) ?: return null
+    fun load(): State? = loadFromKey(KEY)
+
+    fun loadArchived(): State? = loadFromKey(ARCHIVED_KEY)
+
+    private fun loadFromKey(key: String): State? = runCatching {
+        val raw = prefs.getString(key, null) ?: return null
         val obj = JSONObject(raw)
         val arr = obj.getJSONArray("cps")
         val cps = List(arr.length()) { idx ->
@@ -97,7 +101,11 @@ internal class BoxReverseCheckpoint(context: Context) {
             obj.optBoolean("pendingPage", false))
     }.getOrNull()
 
-    fun save(state: State): Boolean {
+    fun save(state: State): Boolean = saveToKey(KEY, state)
+
+    fun archive(state: State): Boolean = saveToKey(ARCHIVED_KEY, state)
+
+    private fun saveToKey(key: String, state: State): Boolean {
         if (state.cpIndex !in state.collectedCps.indices && !(state.collectingCps && state.cpIndex == -1)) return false
         val cpsJson = JSONArray()
         for (cp in state.collectedCps) {
@@ -118,7 +126,7 @@ internal class BoxReverseCheckpoint(context: Context) {
         state.lastSavedLabel?.takeIf { it.isNotBlank() }?.let {
             obj.put("lastSavedLabel", it)
         }
-        return prefs.edit().putString(KEY, obj.toString()).commit()
+        return prefs.edit().putString(key, obj.toString()).commit()
     }
 
     fun clear(): Boolean = prefs.edit().remove(KEY).commit()
@@ -157,6 +165,7 @@ internal class BoxReverseCheckpoint(context: Context) {
         }
 
         private const val KEY = "box_reverse_checkpoint_v1"
+        private const val ARCHIVED_KEY = "box_reverse_checkpoint_archived_v1"
         private const val LAST_REPORT_KEY = "box_reverse_last_report_v1"
     }
 }

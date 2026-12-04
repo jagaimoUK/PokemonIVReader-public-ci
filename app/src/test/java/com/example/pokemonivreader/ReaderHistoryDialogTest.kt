@@ -52,24 +52,49 @@ class ReaderHistoryDialogTest {
         assertEquals(0,ShadowToast.shownToastCount())
     }
 
-    @Test fun uncheckedRowsStayAndTheButtonTracksCounts() {
-        assertTrue(AutoIvRecords.save(context, "second", JSONObject()
-            .put("recordId", "second").put("cp", 600), insert = true))
+    @Test fun uncheckedSpeciesStayAndTheButtonCountsSelectedIndividuals() {
+        saveQuagsire("row-2", 500)
+        saveQuagsire("row-3", 600)
+
         ReaderHistoryDialog.show(context)
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
         val delete = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
         val list = dialog.listView
+        assertEquals(2, list.count)
+        assertEquals("ヌオー（2件）", list.adapter.getItem(0).toString())
+        assertEquals("未認識（1件）", list.adapter.getItem(1).toString())
         assertTrue(list.isItemChecked(0))
         assertTrue(list.isItemChecked(1))
-        assertEquals("2 件を削除", delete.text)
+        assertEquals("3 件を削除", delete.text)
+
         list.performItemClick(list.getChildAt(0), 0, 0)
         assertEquals("1 件を削除", delete.text)
-        val kept = AutoIvRecords.load(context).first().recordId
+        list.performItemClick(list.getChildAt(1), 1, 1)
+        assertEquals("0 件を削除", delete.text)
+        assertFalse(delete.isEnabled)
+        list.performItemClick(list.getChildAt(1), 1, 1)
+        assertTrue(delete.isEnabled)
         delete.performClick()
         shadowOf(android.os.Looper.getMainLooper()).idle()
-        assertEquals(listOf(kept), AutoIvRecords.load(context).map { it.recordId })
+
+        assertEquals(setOf("row-2", "row-3"), AutoIvRecords.load(context).map { it.recordId }.toSet())
         assertEquals(1, AutoIvRecords.undoDelete(context))
-        assertEquals(2, AutoIvRecords.load(context).size)
+        assertEquals(setOf("quiet-delete", "row-2", "row-3"), AutoIvRecords.load(context).map { it.recordId }.toSet())
+    }
+
+    @Test fun deletingAllDisplayedSpeciesKeepsLaterRecordsOfTheSameSpecies() {
+        saveQuagsire("row-2", 500)
+        saveQuagsire("row-3", 600)
+        ReaderHistoryDialog.show(context)
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        saveQuagsire("later", 700)
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(listOf("later"), AutoIvRecords.load(context).map { it.recordId })
+        assertEquals(3, AutoIvRecords.undoDelete(context))
+        assertEquals(setOf("quiet-delete", "row-2", "row-3", "later"),
+            AutoIvRecords.load(context).map { it.recordId }.toSet())
     }
 
     @Test fun tallSettingsMenuStaysInsideTheVisibleAreaOnSmallScreens() {
@@ -80,12 +105,8 @@ class ReaderHistoryDialogTest {
     }
 
     @Test fun groupsRecordsBySpeciesAndDeletesSelectedSpeciesOnly() {
-        assertTrue(AutoIvRecords.save(context, "row-2", JSONObject()
-            .put("recordId", "row-2").put("sourceId", "quagsire").put("source", "ヌオー")
-            .put("cp", 500).put("attack", 0).put("defense", 15).put("hp", 15), insert = true))
-        assertTrue(AutoIvRecords.save(context, "row-3", JSONObject()
-            .put("recordId", "row-3").put("sourceId", "quagsire").put("source", "ヌオー")
-            .put("cp", 600).put("attack", 1).put("defense", 14).put("hp", 14), insert = true))
+        saveQuagsire("row-2", 500)
+        saveQuagsire("row-3", 600)
 
         val groups = AutoIvRecords.speciesGroups(context)
         assertEquals(2, groups.size)
@@ -96,5 +117,11 @@ class ReaderHistoryDialogTest {
         val remaining = AutoIvRecords.speciesGroups(context)
         assertEquals(1, remaining.size)
         assertNotEquals("ヌオー", remaining.single().species)
+    }
+
+    private fun saveQuagsire(id: String, cp: Int) {
+        assertTrue(AutoIvRecords.save(context, id, JSONObject()
+            .put("recordId", id).put("sourceId", "quagsire").put("source", "ヌオー")
+            .put("cp", cp).put("attack", 1).put("defense", 14).put("hp", 14), insert = true))
     }
 }

@@ -79,6 +79,7 @@ internal class BoxReverseAutoScan(
         val missing: List<MissingCp>,
         val message: String?,
         val canContinueCollection: Boolean,
+        val title: String? = null,
     )
 
     interface Port {
@@ -124,6 +125,7 @@ internal class BoxReverseAutoScan(
         fun swipeRight(result: (Boolean) -> Unit)
         fun saved(recordId: String) {}
         fun saveCheckpoint(state: ResumeState) {}
+        fun archiveCheckpoint(state: ResumeState): Boolean = true
         fun clearCheckpoint() {}
         fun hint(message: String)
         fun stopped(stage: Stage, reason: StopReason, saved: Int, collectedCps: Int) {}
@@ -159,6 +161,7 @@ internal class BoxReverseAutoScan(
     private var reviewAfterUnplacedPage = false
     private var returnRequested = false
     private var reviewGeneration = 0
+    private var pendingCandidatePlan: ResumeState? = null
     private val attempted = mutableSetOf<Int>()
     private val readSlots = mutableSetOf<Int>()
     private var carefulScroll = false
@@ -200,7 +203,8 @@ internal class BoxReverseAutoScan(
 
     private fun now() = SystemClock.elapsedRealtime()
 
-    fun start(resumeState: ResumeState? = null) {
+    fun start(resumeState: ResumeState? = null, candidatePlan: ResumeState? = null) {
+        pendingCandidatePlan = null
         if (resumeState != null && resumeState.unboundedReverse) {
             collectedCps = resumeState.collectedCps
             cpIndex = -1
@@ -254,6 +258,15 @@ internal class BoxReverseAutoScan(
                 cp == null || collectedCps.count { it == cp } > 1
             }
             if (collectingCps) {
+                val hasMissing = collectedCps.any { it == null }
+                if (!hasMissing && !uncollectedPage && !reviewAfterUnplacedPage) {
+                    if (collectionComplete && nextPendingIndex() < 0) {
+                        stop("ボックスCP逆順読み取りを完了しました", StopReason.COMPLETED)
+                        return
+                    }
+                    restoreCollectionPosition()
+                    return
+                }
                 val target = nextPendingIndex().takeIf { it >= 0 }?.let {
                     "\n個体値読み取りの次の目印: " + BoxReverseCheckpoint.missingCpPosition(collectedCps, it)
                 }.orEmpty()
@@ -274,6 +287,7 @@ internal class BoxReverseAutoScan(
             schedule(0)
             return
         }
+        pendingCandidatePlan = candidatePlan?.takeIf { !it.unboundedReverse && it.collectedCps.isNotEmpty() }
         port.hint("ボックスCPを読み取り中…")
         schedule(0)
     }
@@ -475,7 +489,7 @@ internal class BoxReverseAutoScan(
                     stop("スクロール後のボックス一覧が安定しませんでした", StopReason.FRAME_UNAVAILABLE)
                     return
                 }
-                if (!before.signature.same(frame.signature)) {
+                if (!before.sameBoxViewport(frame)) {
                     unchangedAt = 0L
                     val prev = candidate
                     if (prev != null && prev.signature.same(frame.signature) && frame.at - prev.at >= 350L) {
@@ -655,27 +669,109 @@ internal class BoxReverseAutoScan(
         pagesScanned++
         recordBoxOcr(page.diagnostics)
         val actualFrame = page.frame ?: frame
-        val placed = placePage(page, actualFrame)
-        if (placed != null) usePage(page, actualFrame, placed)
-        val missing = BoxGridCpReader.missingSlots(page.rows).filterTo(mutableSetOf()) { slot ->
-            if (placed == null) true else {
-                val index = (placed + slot.row) * 3 + slot.column
-                index in collectedCps.indices && collectedCps[index] == null && attempted.add(index)
+        val candidatePlan = pendingCandidatePlan
+        if (candidatePlan != null) {
+            pendingCandidatePlan = null
+            val restoredOffset = tryRestoreCandidate(candidatePlan, page)
+            if (restoredOffset != null) {
+                usePage(page, actualFrame, restoredOffset)
+                val missing = missingOnPage(page, restoredOffset)
+                if (missing.isEmpty() || page.recover == null) {
+                    if (missing.isNotEmpty() || page.rows.isEmpty()) recapture(page, actualFrame, missing)
+                    else afterCandidateRestored(page, restoredOffset)
+                } else {
+                    recoverMissingSlots(page, actualFrame, restoredOffset, missing)
+                }
+                return
             }
         }
+        val placed = placePage(page, actualFrame)
+        if (placed != null) usePage(page, actualFrame, placed)
+        val missing = missingOnPage(page, placed)
         if (missing.isEmpty() || page.recover == null) {
             if (placed == null) usePage(page, actualFrame, null)
             if (missing.isNotEmpty() || page.rows.isEmpty()) recapture(page, actualFrame, missing)
             else afterRecovery()
             return
         }
+        recoverMissingSlots(page, actualFrame, placed, missing)
+    }
+
+    private fun missingOnPage(page: BoxPageResult, offset: Int?): MutableSet<BoxGridCpReader.Slot> =
+        BoxGridCpReader.missingSlots(page.rows).filterTo(mutableSetOf()) { slot ->
+            if (offset == null) true else {
+                val index = (offset + slot.row) * 3 + slot.column
+                index in collectedCps.indices && collectedCps[index] == null && attempted.add(index)
+            }
+        }
+
+    private fun tryRestoreCandidate(candidate: ResumeState, page: BoxPageResult): Int? {
+        if (page.rows.isEmpty()) {
+            port.archiveCheckpoint(candidate)
+            return null
+        }
+        val probe = BoxGridCpReader.Collector()
+        probe.restore(candidate.collectedCps)
+        val offset = probe.locatePage(page.rows, allowExtend = !candidate.collectionComplete)
+        if (offset == null) {
+            port.archiveCheckpoint(candidate)
+            return null
+        }
+        collector.restore(candidate.collectedCps)
+        collector.repairPage(page.rows, offset)
+        saved = candidate.saved
+        lastSavedLabel = candidate.lastSavedLabel
+        collectionComplete = candidate.collectionComplete
+        uncollectedPage = candidate.uncollectedPage
+        reviewAfterUnplacedPage = candidate.pendingPage
+        val oldSuffix = (candidate.cpIndex + 1 until candidate.collectedCps.size).toSet()
+        readSlots.clear()
+        readSlots.addAll(candidate.readSlots ?: oldSuffix.takeIf { it.size == candidate.saved }.orEmpty())
+        attempted.clear()
+        val restored = collector.flattenedCps()
+        attempted.addAll(restored.indices.filter { restored[it] == null })
+        checkingBottom = false
+        return offset
+    }
+
+    private fun afterCandidateRestored(page: BoxPageResult, offset: Int) {
+        if (collectedCps.none { it == null } && !uncollectedPage && !reviewAfterUnplacedPage) {
+            if (collectionComplete) {
+                if (nextPendingIndex() < 0 || visibleTarget() != null) {
+                    startIvFromPage()
+                } else {
+                    val target = nextPendingIndex().takeIf { it >= 0 }?.let {
+                        BoxReverseCheckpoint.missingCpPosition(collectedCps, it)
+                    } ?: "末尾"
+                    reviewBoxCps(
+                        "保存済みのボックスCP計画と一致しました。個体値読み取りを始める枠（$target）を表示してください。",
+                        title = "ボックスCP収集完了（未認識 0件）",
+                    )
+                }
+                return
+            }
+            if (!collector.reachesTail(page.rows, offset)) {
+                reviewBoxCps(collectionPositionGuide())
+                return
+            }
+        }
+        afterRecovery()
+    }
+
+    private fun recoverMissingSlots(
+        page: BoxPageResult,
+        actualFrame: ReaderAutoScan.Frame,
+        placed: Int?,
+        missing: Set<BoxGridCpReader.Slot>,
+    ) {
+        val recover = page.recover ?: return
         if (placed == null) {
             reviewAfterUnplacedPage = true
             runCatching { saveProgress() }
         }
         busy = true
         handler.postDelayed(captureTimeout, 20_000L)
-        page.recover.invoke(missing) { recovered ->
+        recover.invoke(missing) { recovered ->
             if (stage != Stage.READING_BOX_PAGE) return@invoke
             handler.removeCallbacks(captureTimeout)
             busy = false
@@ -702,7 +798,7 @@ internal class BoxReverseAutoScan(
             }
         }
         collector.appendPage(page.rows, requireOverlap = collector.rowCount() > 0 && !uncollectedPage,
-            sameScreen = currentPageOffset != null && currentPageFrame?.signature?.same(frame.signature) == true)
+            sameScreen = currentPageOffset != null && currentPageFrame?.sameBoxViewport(frame) == true)
         return collector.lastPageOffset.takeIf { it >= 0 }
     }
 
@@ -781,16 +877,24 @@ internal class BoxReverseAutoScan(
             stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
             return
         }
-        if (checkingBottom && !unplacedCurrentPage &&
-            currentPage?.let { page -> currentPageOffset?.let { collector.reachesTail(page.rows, it) } } == true) {
+        if (checkingBottom && !unplacedCurrentPage) {
+            val atTail = currentPage?.let { page ->
+                currentPageOffset?.let { collector.reachesTail(page.rows, it) }
+            } == true
             checkingBottom = false
-            collectionComplete = true
-            runCatching { saveProgress() }
+            if (atTail) {
+                collectionComplete = true
+                runCatching { saveProgress() }
+            }
         }
-        if (needsReview || unplacedCurrentPage || checkingBottom || collectionComplete &&
-            (collectedCps.any { it == null } || uncollectedPage)) {
+        val hasMissing = collectedCps.any { it == null }
+        val shouldReview = needsReview || unplacedCurrentPage ||
+            (collectionComplete && (hasMissing || uncollectedPage))
+        if (shouldReview) {
             if (unplacedCurrentPage) reviewAfterUnplacedPage = true
-            reviewBoxCps(if (unplacedCurrentPage) "一覧の位置を確認できません。周囲のCPが見える画面で再収集できます。" else null)
+            reviewBoxCps(
+                if (unplacedCurrentPage) "一覧の位置を確認できません。周囲のCPが見える画面で再収集できます。" else null
+            )
         } else if (collectionComplete) {
             startIvFromPage()
         } else {
@@ -838,11 +942,27 @@ internal class BoxReverseAutoScan(
             val frame = page?.frame
             val currentFrame = port.frame()
             val offset = page?.let { collector.locatePage(it.rows) }
-            if (page != null && frame != null && currentFrame?.sameBoxViewport(frame) == true &&
-                offset != null && collector.reachesTail(page.rows, offset)) {
-                collector.repairPage(page.rows, offset)
-                usePage(page, frame, offset)
-                if (checkingBottom) afterRecovery() else scrollFrom(page, frame)
+            val ready = page != null && frame != null && currentFrame?.sameBoxViewport(frame) == true && offset != null &&
+                if (collectionComplete) {
+                    collector.repairPage(page.rows, offset)
+                    true
+                } else {
+                    collector.reachesTail(page.rows, offset)
+                }
+            if (ready) {
+                val matchedPage = page!!
+                val matchedFrame = frame!!
+                val matchedOffset = offset!!
+                if (!collectionComplete) collector.repairPage(matchedPage.rows, matchedOffset)
+                usePage(matchedPage, matchedFrame, matchedOffset)
+                if (collectionComplete) {
+                    if (visibleTarget() != null || nextPendingIndex() < 0) startIvFromPage()
+                    else reviewBoxCps(collectionPositionGuide())
+                } else if (checkingBottom) {
+                    afterRecovery()
+                } else {
+                    scrollFrom(matchedPage, matchedFrame)
+                }
             } else {
                 reviewBoxCps(collectionPositionGuide())
             }
@@ -876,7 +996,7 @@ internal class BoxReverseAutoScan(
         if (busy) schedule()
     }
 
-    private fun reviewBoxCps(message: String? = null) {
+    private fun reviewBoxCps(message: String? = null, title: String? = null) {
         stage = Stage.REVIEW_BOX_CPS
         collectingCps = true
         port.showReturnToBox(false)
@@ -885,7 +1005,13 @@ internal class BoxReverseAutoScan(
         val missing = collectedCps.indices.filter { collectedCps[it] == null }.map {
             MissingCp(it, BoxReverseCheckpoint.missingCpPosition(collectedCps, it))
         }
-        port.reviewBoxCps(BoxCpReview(missing, message, !collectionComplete)) { decision ->
+        val resolvedTitle = title ?: when {
+            missing.isNotEmpty() -> "ボックスCP未認識 ${missing.size}件"
+            unplacedCurrentPage || reviewAfterUnplacedPage -> "ボックスの位置確認（未認識 0件）"
+            uncollectedPage || !collectionComplete -> "ボックスCP収集の再開（未認識 0件）"
+            else -> "ボックスCP収集完了（未認識 0件）"
+        }
+        port.reviewBoxCps(BoxCpReview(missing, message, !collectionComplete, resolvedTitle)) { decision ->
             if (stage != Stage.REVIEW_BOX_CPS || reviewGeneration != generation) return@reviewBoxCps
             if (!port.foreground()) {
                 stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
@@ -909,7 +1035,11 @@ internal class BoxReverseAutoScan(
                         collector.fill(decision.index, decision.cp)) {
                         collectedCps = collector.flattenedCps()
                         runCatching { saveProgress() }
-                        if (canAutoStartAfterRepair()) startIvFromPage() else reviewBoxCps()
+                        val canAutoContinue = !collectionComplete && !uncollectedPage && !unplacedCurrentPage &&
+                            collectedCps.none { it == null } && currentPage != null
+                        if (canAutoStartAfterRepair()) startIvFromPage()
+                        else if (canAutoContinue) continueCollection(recoverPosition = true)
+                        else reviewBoxCps()
                     } else reviewBoxCps("CPを確認してください。")
                 }
             }
@@ -950,10 +1080,22 @@ internal class BoxReverseAutoScan(
                 collectionComplete = true
                 runCatching { saveProgress() }
             }
+            val canAutoContinue = !collectionComplete && !uncollectedPage && !unplacedCurrentPage &&
+                collectedCps.none { it == null }
             if (canAutoStartAfterRepair()) {
                 startIvFromPage()
+            } else if (canAutoContinue) {
+                continueCollection(recoverPosition = true)
             } else {
-                reviewBoxCps(if (before > remaining) "${before - remaining}件のCPを補完しました。" else null)
+                val filled = if (before > remaining) "${before - remaining}件のCPを補完しました。" else null
+                val note = when {
+                    remaining == 0 && uncollectedPage ->
+                        listOfNotNull(filled, "未収集の続きが残っています。収集を続けるか、このまま個体値読み取りを開始できます。").joinToString("\n")
+                    remaining == 0 && !collectionComplete ->
+                        listOfNotNull(filled, "未認識のCPはありません。収集を続けるか、個体値読み取りを開始できます。").joinToString("\n")
+                    else -> filled
+                }
+                reviewBoxCps(note)
             }
         }
     }

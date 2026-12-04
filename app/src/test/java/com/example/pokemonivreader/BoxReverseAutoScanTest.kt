@@ -892,7 +892,8 @@ class BoxReverseAutoScanTest {
         assertEquals(listOf(500, 400, 300), port.checkpoint?.collectedCps)
         port.manualRows = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, 300), 160))
         port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
-        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.StartIv)
+        assertEquals(1, port.scrolls)
+        advance(5_000)
         assertEquals(1, port.taps)
         assertTrue(port.returnAvailable)
         resumed.requestBoxCollection()
@@ -1000,4 +1001,163 @@ class BoxReverseAutoScanTest {
         assertEquals(true, completed)
     }
 
+    @Test fun topAreaChangesWhileBoxViewportStableStillConfirmsBottomAndStartsIv() {
+        val main = Handler(Looper.getMainLooper())
+        var frameSeed = 0
+        var appraisal = false
+        val stableViewport = signature(0x12345678)
+        val rows = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, 300), 120))
+        val captures = mutableListOf<Int?>()
+        var completed: Boolean? = null
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame(): ReaderAutoScan.Frame {
+                val topSig = if (appraisal) signature(0x44444444 + captures.size * 0x11111111)
+                    else signature(0x10000000 + (++frameSeed) * 0x01010101)
+                return ReaderAutoScan.Frame(
+                    signature = topSig,
+                    at = SystemClock.elapsedRealtime(),
+                    appraisal = appraisal,
+                    boxViewport = if (appraisal) null else stableViewport,
+                )
+            }
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                result(
+                    BoxReverseAutoScan.BoxPageResult(
+                        rows = rows,
+                        lastTapPoint = 700f to 280f,
+                        cardTapPoint = { _, col -> (100f + col * 300f) to 280f },
+                        frame = frame(),
+                    )
+                )
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                appraisal = true
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = result(true)
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
+                captures += cpOverride
+                result(OverlayIvProcessor.Outcome("ok", true, "0,15,15", cpOverride, OverlayIvProcessor.Phase.SAVED, recordId))
+            }
+            override fun swipeRight(result: (Boolean) -> Unit) = result(true)
+            override fun hint(message: String) {}
+        }
+        BoxReverseAutoScan(main, port) { _, ok -> completed = ok }.start()
+        advance(12_000)
+        assertEquals(true, completed)
+        assertEquals(listOf(300, 400, 500), captures)
+    }
+
+    @Test fun candidatePlanArchivesMismatchedOldBoxAndMergesMatchingCurrentBox() {
+        val main = Handler(Looper.getMainLooper())
+        val rows = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, 300), 120))
+        val archived = mutableListOf<BoxReverseAutoScan.ResumeState>()
+        val captures = mutableListOf<Int?>()
+        var sig = signature(0x11111111)
+        var appraisal = false
+        var completed: Boolean? = null
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), appraisal)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                result(
+                    BoxReverseAutoScan.BoxPageResult(
+                        rows = rows,
+                        lastTapPoint = 700f to 280f,
+                        cardTapPoint = { _, col -> (100f + col * 300f) to 280f },
+                    )
+                )
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                appraisal = true
+                sig = signature(0x22222222)
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = result(true)
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
+                captures += cpOverride
+                result(OverlayIvProcessor.Outcome("ok", true, "0,15,15", cpOverride, OverlayIvProcessor.Phase.SAVED, recordId))
+            }
+            override fun swipeRight(result: (Boolean) -> Unit) {
+                sig = signature(0x33333333 + captures.size * 0x11111111)
+                result(true)
+            }
+            override fun archiveCheckpoint(state: BoxReverseAutoScan.ResumeState): Boolean {
+                archived += state
+                return true
+            }
+            override fun reviewBoxCps(review: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) =
+                error("Unexpected review stop: ${review.title}")
+            override fun hint(message: String) {}
+        }
+
+        val oldPlan = BoxReverseAutoScan.ResumeState(listOf(1900, 1800, 1700), 2, 0, collectingCps = true)
+        BoxReverseAutoScan(main, port) { _, ok -> completed = ok }.start(resumeState = null, candidatePlan = oldPlan)
+        advance(12_000)
+        assertEquals(1, archived.size)
+        assertEquals(listOf(1900, 1800, 1700), archived.single().collectedCps)
+        assertEquals(listOf(300, 400, 500), captures)
+        assertEquals(true, completed)
+
+        captures.clear()
+        archived.clear()
+        appraisal = false
+        completed = null
+        sig = signature(0x11111111)
+        val matchingPlan = BoxReverseAutoScan.ResumeState(
+            collectedCps = listOf(500, 400, 300),
+            cpIndex = 1,
+            saved = 1,
+            collectingCps = true,
+            collectionComplete = true,
+            readSlots = setOf(2),
+        )
+        BoxReverseAutoScan(main, port) { _, ok -> completed = ok }.start(resumeState = null, candidatePlan = matchingPlan)
+        advance(12_000)
+        assertTrue(archived.isEmpty())
+        assertEquals(listOf(400, 500), captures)
+        assertEquals(true, completed)
+    }
+
+    @Test fun missingZeroIncompleteAutoContinuesAndUnplacedZeroUsesPositionTitle() {
+        val port = PartialBoxPort()
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        // Resuming an incomplete plan with 0 missing and no cached frame opens position guide with non-zero-missing heading.
+        val incompleteClean = BoxReverseAutoScan.ResumeState(
+            collectedCps = listOf(500, 400, 300),
+            cpIndex = 2,
+            saved = 0,
+            collectingCps = true,
+            collectionComplete = false,
+        )
+        scan.start(incompleteClean)
+        assertEquals("ボックスCP収集の再開（未認識 0件）", port.review!!.title)
+        port.manualRows = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, 300), 160))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        // Automatically continues collection and transitions to IV after reaching bottom.
+        assertEquals(1, port.scrolls)
+        advance(5_000)
+        assertEquals(1, port.taps)
+        scan.cancel()
+
+        // Unplaced page with 0 missing on screen asks for position confirmation instead of "未認識 0件".
+        val unplacedPort = PartialBoxPort().apply {
+            manualRows = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, 300), 160))
+        }
+        val unplacedCheckpoint = BoxReverseAutoScan.ResumeState(
+            collectedCps = listOf(500, 400, 300),
+            cpIndex = 2,
+            saved = 0,
+            collectingCps = true,
+            collectionComplete = false,
+            pendingPage = true,
+        )
+        val unplacedScan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), unplacedPort) { _, _ -> }
+        unplacedScan.start(unplacedCheckpoint)
+        assertEquals("ボックスの位置確認（未認識 0件）", unplacedPort.review!!.title)
+        unplacedScan.cancel()
+    }
 }

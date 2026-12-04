@@ -31,6 +31,49 @@ internal class ReaderResumePopup(private val context: Context) {
         cornerRadius = dp(radiusDp).toFloat()
     }
 
+    private fun wrappedText(
+        sizeSp: Float,
+        color: Int,
+        bold: Boolean = false,
+        initialText: String = "",
+    ) = TextView(context).apply {
+        text = initialText
+        textSize = sizeSp
+        setTextColor(color)
+        if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
+        ellipsize = null
+        maxLines = Int.MAX_VALUE
+        setHorizontallyScrolling(false)
+    }
+
+    private fun roundedButton(
+        label: String,
+        color: Int,
+        description: String? = null,
+        sizeSp: Float = 12f,
+        bold: Boolean = false,
+        enabled: Boolean = true,
+        onClick: () -> Unit,
+    ) = TextView(context).apply {
+        text = label
+        textSize = sizeSp
+        gravity = Gravity.CENTER
+        minHeight = dp(42)
+        setPadding(dp(10), dp(6), dp(10), dp(6))
+        setTextColor(Color.WHITE)
+        if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
+        ellipsize = null
+        maxLines = Int.MAX_VALUE
+        setHorizontallyScrolling(false)
+        background = rounded(color, 12)
+        isEnabled = enabled
+        alpha = if (enabled) 1f else 0.45f
+        setOnClickListener { if (isEnabled) onClick() }
+        if (!description.isNullOrBlank()) {
+            help.attachLongPress(this, description)
+        }
+    }
+
     fun showBoxResume(
         state: BoxReverseCheckpoint.State,
         stopReasonText: String,
@@ -43,15 +86,8 @@ internal class ReaderResumePopup(private val context: Context) {
         if (!Settings.canDrawOverlays(context)) return
         dismiss()
         var currentState = state
-        val titleView = TextView(context).apply {
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-        }
-        val guideView = TextView(context).apply {
-            textSize = 12f
-            setTextColor(Color.rgb(214, 232, 222))
-        }
+        val titleView = wrappedText(13f, Color.WHITE, bold = true)
+        val guideView = wrappedText(12f, Color.rgb(214, 232, 222))
         lateinit var skipBtn: TextView
         fun bind(s: BoxReverseCheckpoint.State) {
             currentState = s
@@ -120,10 +156,15 @@ internal class ReaderResumePopup(private val context: Context) {
         container.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
         if (onReset != null) {
-            container.addView(android.widget.Button(context).apply {
-                text = "CPリストをリセット"
-                setOnClickListener { dismiss(); onReset() }
-            }, LinearLayout.LayoutParams(-1, -2))
+            container.addView(
+                roundedButton(
+                    label = "CPリストをリセット",
+                    color = Color.rgb(122, 60, 60),
+                    description = "今回のCP収集計画を消して停止します。個体値履歴・学習・設定は保持します。",
+                    onClick = { dismiss(); onReset() },
+                ),
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
+            )
         }
 
         if (!stopLog.isNullOrBlank() || !cpReport.isNullOrBlank()) {
@@ -157,61 +198,100 @@ internal class ReaderResumePopup(private val context: Context) {
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = rounded(Color.argb(245, 34, 49, 42), 16)
         }
-        container.addView(TextView(context).apply {
-            text = "ボックスCP未認識 ${review.missing.size}件"
-            textSize = 14f
-            setTextColor(Color.WHITE)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-        })
+        container.addView(wrappedText(
+            sizeSp = 14f,
+            color = Color.WHITE,
+            bold = true,
+            initialText = review.title ?: "ボックスCP未認識 ${review.missing.size}件",
+        ))
         review.message?.let { message ->
-            container.addView(TextView(context).apply {
-                text = message
-                textSize = 12f
-                setTextColor(Color.rgb(214, 232, 222))
-            })
+            container.addView(wrappedText(
+                sizeSp = 12f,
+                color = Color.rgb(214, 232, 222),
+                initialText = message,
+            ), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
         }
         if (review.missing.isNotEmpty()) {
-            val positions = android.widget.ScrollView(context).apply {
-                addView(TextView(context).apply {
-                    text = review.missing.joinToString("\n") { it.label }
-                    textSize = 12f
-                    setTextColor(Color.WHITE)
-                })
-            }
-            container.addView(positions, LinearLayout.LayoutParams(-1, dp((review.missing.size * 32).coerceIn(30, 100))))
+            container.addView(wrappedText(
+                sizeSp = 12f,
+                color = Color.WHITE,
+                initialText = review.missing.joinToString("\n") { it.label },
+            ), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         }
 
-        fun addAction(row: LinearLayout, label: String, description: String, enabled: Boolean = true, run: () -> Unit) {
-            row.addView(android.widget.Button(context).apply {
-                text = label
-                textSize = 12f
-                isEnabled = enabled
-                setOnClickListener { run() }
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(help.icon("$label の説明", description))
+        fun addAction(
+            row: LinearLayout,
+            label: String,
+            description: String,
+            color: Int,
+            enabled: Boolean = true,
+            marginStartDp: Int = 0,
+            run: () -> Unit,
+        ) {
+            row.addView(
+                roundedButton(
+                    label = label,
+                    color = color,
+                    description = description,
+                    enabled = enabled,
+                    onClick = run,
+                ),
+                LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    if (marginStartDp > 0) marginStart = dp(marginStartDp)
+                },
+            )
         }
         val primary = LinearLayout(context)
         val secondary = LinearLayout(context)
         val reset = LinearLayout(context)
-        addAction(primary, "この画面を収集", "Pokémon GOに表示されている一覧から未認識のCPを補います。") {
+        addAction(
+            primary,
+            "この画面を収集",
+            "Pokémon GOに表示されている一覧から未認識のCPを補います。",
+            Color.rgb(46, 139, 87),
+        ) {
             onDecision(BoxReverseAutoScan.BoxCpDecision.Recollect)
         }
-        addAction(primary, "操作を続ける", "取得済みCPを保持して、確認済みの位置からCP収集を再開します。", review.canContinueCollection) {
+        addAction(
+            primary,
+            "操作を続ける",
+            "取得済みCPを保持して、確認済みの位置からCP収集を再開します。",
+            Color.rgb(66, 98, 128),
+            review.canContinueCollection,
+            marginStartDp = 6,
+        ) {
             onDecision(BoxReverseAutoScan.BoxCpDecision.ContinueCollection)
         }
-        addAction(secondary, "個体値へ", "表示中のBOXから個体値読み取りを始めます。") {
+        addAction(
+            secondary,
+            "個体値へ",
+            "表示中のBOXから個体値読み取りを始めます。",
+            Color.rgb(73, 99, 86),
+        ) {
             onDecision(BoxReverseAutoScan.BoxCpDecision.StartIv)
         }
         val identifiable = review.missing.groupBy { it.label }.values.mapNotNull { it.singleOrNull() }
-        addAction(secondary, "CP手入力", "周囲のCPで対象を選び、表示されているCPを入力します。", identifiable.isNotEmpty()) {
+        addAction(
+            secondary,
+            "CP手入力",
+            "周囲のCPで対象を選び、表示されているCPを入力します。",
+            Color.rgb(88, 114, 148),
+            identifiable.isNotEmpty(),
+            marginStartDp = 6,
+        ) {
             showCpInput(identifiable, onDecision)
         }
-        addAction(reset, "CPリストをリセット", "今回のCP収集計画を消して停止します。個体値履歴・学習・設定は保持します。") {
+        addAction(
+            reset,
+            "CPリストをリセット",
+            "今回のCP収集計画を消して停止します。個体値履歴・学習・設定は保持します。",
+            Color.rgb(122, 60, 60),
+        ) {
             onDecision(BoxReverseAutoScan.BoxCpDecision.Reset)
         }
-        container.addView(primary)
-        container.addView(secondary)
-        container.addView(reset)
+        container.addView(primary, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        container.addView(secondary, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        container.addView(reset, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         attachBottom(container)
         return isShowing
     }
@@ -272,22 +352,14 @@ internal class ReaderResumePopup(private val context: Context) {
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = rounded(Color.argb(238, 34, 49, 42), 16)
         }
-        val titleView = TextView(context).apply {
-            text = "ボックス読取 完了（保存 ${savedCount}体 / 収集CP ${collectedCount}件）"
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-        }
-        val guideView = TextView(context).apply {
-            text = buildString {
-                append(reasonDetail)
-                if (showContinueButton && onContinueRemaining != null) {
-                    append("\nまだ上に個体が残っている場合は、GOの詳細/評価画面で「残りを先頭まで続ける」を押してください。")
-                }
+        val titleView = wrappedText(13f, Color.WHITE, bold = true,
+            initialText = "ボックス読取 完了（保存 ${savedCount}体 / 収集CP ${collectedCount}件）")
+        val guideView = wrappedText(12f, Color.rgb(214, 232, 222), initialText = buildString {
+            append(reasonDetail)
+            if (showContinueButton && onContinueRemaining != null) {
+                append("\nまだ上に個体が残っている場合は、GOの詳細/評価画面で「残りを先頭まで続ける」を押してください。")
             }
-            textSize = 12f
-            setTextColor(Color.rgb(214, 232, 222))
-        }
+        })
         container.addView(titleView)
         container.addView(guideView, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3) })
 
@@ -346,17 +418,12 @@ internal class ReaderResumePopup(private val context: Context) {
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = rounded(Color.argb(238, 34, 49, 42), 16)
         }
-        val titleView = TextView(context).apply {
-            text = "自動読取 停止（保存 ${savedCount}体）"
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-        }
-        val guideView = TextView(context).apply {
-            text = "止まった個体の詳細/評価画面を開いて「評価を開いて再開」\n($stopMessage)"
-            textSize = 12f
-            setTextColor(Color.rgb(214, 232, 222))
-        }
+        val titleView = wrappedText(13f, Color.WHITE, bold = true, initialText = "自動読取 停止（保存 ${savedCount}体）")
+        val guideView = wrappedText(
+            12f,
+            Color.rgb(214, 232, 222),
+            initialText = "止まった個体の詳細/評価画面を開いて「評価を開いて再開」\n($stopMessage)",
+        )
         val actions = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -408,17 +475,8 @@ internal class ReaderResumePopup(private val context: Context) {
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = rounded(Color.argb(238, 34, 49, 42), 16)
         }
-        val titleView = TextView(context).apply {
-            text = title
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-        }
-        val guideView = TextView(context).apply {
-            text = message
-            textSize = 12f
-            setTextColor(Color.rgb(214, 232, 222))
-        }
+        val titleView = wrappedText(13f, Color.WHITE, bold = true, initialText = title)
+        val guideView = wrappedText(12f, Color.rgb(214, 232, 222), initialText = message)
         val actions = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
@@ -451,6 +509,9 @@ internal class ReaderResumePopup(private val context: Context) {
         minHeight = dp(40)
         setPadding(dp(8), dp(6), dp(8), dp(6))
         setTextColor(Color.WHITE)
+        ellipsize = null
+        maxLines = Int.MAX_VALUE
+        setHorizontallyScrolling(false)
         background = rounded(Color.rgb(66, 98, 128), 12)
         setOnClickListener {
             runCatching {
@@ -458,6 +519,7 @@ internal class ReaderResumePopup(private val context: Context) {
                 android.widget.Toast.makeText(context, "停止ログをコピーしました", android.widget.Toast.LENGTH_SHORT).show()
             }
         }
+        help.attachLongPress(this, "停止時の診断ログをクリップボードへコピーします。")
     }
 
     private fun copyCpReportButton(cpReport: String) = TextView(context).apply {
@@ -467,6 +529,9 @@ internal class ReaderResumePopup(private val context: Context) {
         minHeight = dp(40)
         setPadding(dp(8), dp(6), dp(8), dp(6))
         setTextColor(Color.WHITE)
+        ellipsize = null
+        maxLines = Int.MAX_VALUE
+        setHorizontallyScrolling(false)
         background = rounded(Color.rgb(88, 114, 148), 12)
         setOnClickListener {
             runCatching {
@@ -474,6 +539,7 @@ internal class ReaderResumePopup(private val context: Context) {
                 android.widget.Toast.makeText(context, "読み取ったCPリストをコピーしました", android.widget.Toast.LENGTH_SHORT).show()
             }
         }
+        help.attachLongPress(this, "収集済みCPリストをクリップボードへコピーします。")
     }
 
     private fun attachBottom(view: View) {
