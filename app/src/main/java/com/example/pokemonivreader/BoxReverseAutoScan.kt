@@ -25,6 +25,7 @@ internal class BoxReverseAutoScan(
         val recover: ((Set<BoxGridCpReader.Slot>, (BoxPageResult) -> Unit) -> Unit)? = null,
         val rowTolerance: Int = 12,
         val frame: ReaderAutoScan.Frame? = null,
+        val diagnostics: List<String> = emptyList(),
     )
     data class ResumeState(
         val collectedCps: List<Int?>,
@@ -159,6 +160,14 @@ internal class BoxReverseAutoScan(
     private val readSlots = mutableSetOf<Int>()
     private var carefulScroll = false
     private val captureHistory = mutableListOf<String>()
+    private val boxOcrHistory = ArrayDeque<String>()
+
+    private fun recordBoxOcr(lines: List<String>) {
+        for (line in lines) {
+            if (boxOcrHistory.size == 96) boxOcrHistory.removeFirst()
+            boxOcrHistory.addLast(line)
+        }
+    }
 
     private var scrollBaseline: ReaderAutoScan.Frame? = null
     private var detailBaseline: ReaderAutoScan.Frame? = null
@@ -327,6 +336,11 @@ internal class BoxReverseAutoScan(
         appendLine("保存数: $saved 体 / 収集CP数: ${collectedCps.size} 件 / 読取ページ: $pagesScanned / スクロール: $scrollAttempts 回")
         appendLine("残インデックス: ${if (cpIndex >= 0) "${cpIndex + 1}体残" else "0体残"}")
         appendLine()
+        if (boxOcrHistory.isNotEmpty()) {
+            appendLine("[BOX認識工程（座標・件数）]")
+            boxOcrHistory.forEach { appendLine(it) }
+            appendLine()
+        }
         appendLine("[収集CPリスト（上から順 / 計${collectedCps.size}件）]")
         if (collectedCps.isEmpty()) {
             appendLine("（なし）")
@@ -635,6 +649,7 @@ internal class BoxReverseAutoScan(
 
     private fun handleBoxPage(page: BoxPageResult, frame: ReaderAutoScan.Frame) {
         pagesScanned++
+        recordBoxOcr(page.diagnostics)
         val actualFrame = page.frame ?: frame
         val placed = placePage(page, actualFrame)
         if (placed != null) usePage(page, actualFrame, placed)
@@ -660,8 +675,9 @@ internal class BoxReverseAutoScan(
             if (stage != Stage.READING_BOX_PAGE) return@invoke
             handler.removeCallbacks(captureTimeout)
             busy = false
+            recordBoxOcr(recovered.diagnostics)
             val offset = if (placed != null) {
-                applyRecovery(recovered, placed, missing)
+                recordBoxOcr(listOf("partial_applied=${applyRecovery(recovered, placed, missing)}"))
                 placed
             } else placePage(recovered, actualFrame)
             usePage(recovered, actualFrame, offset)
@@ -690,15 +706,14 @@ internal class BoxReverseAutoScan(
         val original = currentPage ?: return null
         val offset = currentPageOffset ?: return null
         if (frame == null || currentPageFrame?.sameBoxViewport(frame) != true) return null
-        return offset.takeIf { collector.alignRecapture(original.rows, page.rows, offset, page.rowTolerance) }
+        return offset.takeIf { collector.recaptureMismatch(original.rows, page.rows, offset, page.rowTolerance) == null }
     }
 
-    private fun applyRecovery(page: BoxPageResult, offset: Int, slots: Set<BoxGridCpReader.Slot>) {
-        for (slot in slots) {
-            val cp = page.rows.getOrNull(slot.row)?.cps?.getOrNull(slot.column) ?: continue
+    private fun applyRecovery(page: BoxPageResult, offset: Int, slots: Set<BoxGridCpReader.Slot>): Int =
+        slots.count { slot ->
+            val cp = page.rows.getOrNull(slot.row)?.cps?.getOrNull(slot.column) ?: return@count false
             collector.fill((offset + slot.row) * 3 + slot.column, cp)
         }
-    }
 
     private fun usePage(page: BoxPageResult, frame: ReaderAutoScan.Frame?, offset: Int?) {
         currentPage = page.copy(recover = null)
@@ -725,14 +740,29 @@ internal class BoxReverseAutoScan(
                 stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
                 return@recaptureBoxPage
             }
-            if (latest != null && frame.sameBoxViewport(latest)) {
-                if (offset != null && collector.alignRecapture(page.rows, fresh.rows, offset, page.rowTolerance)) {
-                    applyRecovery(fresh, offset, missing)
-                    usePage(fresh, latest, offset)
-                } else if (offset == null && fresh.rows.isNotEmpty()) {
-                    val placed = placePage(fresh, latest)
-                    if (placed != null) usePage(fresh, latest, placed)
+            recordBoxOcr(fresh.diagnostics.map { "recapture $it" })
+            if (latest == null || !frame.sameBoxViewport(latest)) {
+                recordBoxOcr(listOf("recapture_rejected=viewport"))
+            } else if (offset != null) {
+                val mismatch = collector.recaptureMismatch(page.rows, fresh.rows, offset, page.rowTolerance, fillingOnly = true)
+                if (mismatch == null) {
+                    val applied = applyRecovery(fresh, offset, missing)
+                    val mergedRows = page.rows.toMutableList()
+                    for ((row, column) in missing) {
+                        val cp = fresh.rows[row].cps.getOrNull(column) ?: continue
+                        mergedRows[row] = mergedRows[row].fill(column, cp)
+                    }
+                    usePage(page.copy(rows = mergedRows, selection = fresh.selection, cardTapPoint = { row, column ->
+                        page.cardTapPoint(row, column) ?: fresh.cardTapPoint(row, column)
+                    }), latest, offset)
+                    recordBoxOcr(listOf("recapture_applied=$applied"))
+                } else {
+                    recordBoxOcr(listOf("recapture_rejected=$mismatch"))
                 }
+            } else if (fresh.rows.isNotEmpty()) {
+                val placed = placePage(fresh, latest)
+                if (placed != null) usePage(fresh, latest, placed)
+                else recordBoxOcr(listOf("recapture_rejected=placement"))
             }
             val remaining = offset != null && missing.any {
                 collectedCps.getOrNull((offset + it.row) * 3 + it.column) == null

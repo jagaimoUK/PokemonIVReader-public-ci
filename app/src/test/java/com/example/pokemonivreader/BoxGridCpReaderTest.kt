@@ -74,6 +74,94 @@ class BoxGridCpReaderTest {
         assertEquals(listOf(1497, 593), cps)
     }
 
+    @Test fun mergedOcrLineYieldsThreeCardsAtTheirOwnPositionsIncludingDuplicateCp() {
+        val line = BoxGridCpReader.RecognizedLine("ＣＰ 1200 CP:900 CP1200", 124, 70, 1005, 100,
+            parts = listOf(
+                BoxGridCpReader.RecognizedLine("ＣＰ", 124, 70, 150, 100),
+                BoxGridCpReader.RecognizedLine("1200", 157, 70, 207, 100),
+                BoxGridCpReader.RecognizedLine("CP:900", 445, 72, 538, 98),
+                BoxGridCpReader.RecognizedLine("CP1200", 930, 71, 1005, 99),
+            ))
+        val bounds = Rect(100, 0, 1002, 500)
+        val positioned = BoxGridCpReader.positionCpLines(listOf(line))
+        val elements = BoxGridCpReader.extractElementsFromLines(
+            BoxGridCpReader.linesInGrid(positioned, bounds), bounds.width(), bounds.height())
+        assertEquals(listOf(65, 391, 867), elements.map { it.centerX })
+        assertEquals(listOf(1200, 900, 1200),
+            BoxGridCpReader.extractRowsFromElements(elements, bounds.width(), bounds.height()).single().cps)
+
+        // Moving the learned edge before the right CP's center reports it outside the grid.
+        assertEquals(2, BoxGridCpReader.linesInGrid(positioned, Rect(100, 0, 960, 500)).size)
+        assertTrue(BoxGridCpReader.positionCpLines(listOf(line.copy(parts = emptyList()))).isEmpty())
+    }
+
+    @Test fun onlyTheIndividualCpCenterDeterminesWhetherItIsWithinTheLearnedGrid() {
+        val expected = BoxGridCpReader.RecognizedLine("CP400", 520, 80, 600, 110)
+        val line = BoxGridCpReader.RecognizedLine("CP900 CP400", 5, 80, 600, 110, listOf(
+            BoxGridCpReader.RecognizedLine("CP900", 5, 80, 80, 110),
+            expected,
+        ))
+        val bounds = Rect(400, 0, 600, 400)
+        assertFalse(bounds.contains(line.centerX, line.centerY))
+        val gridLines = BoxGridCpReader.linesInGrid(BoxGridCpReader.positionCpLines(listOf(line)), bounds)
+        val cps = BoxGridCpReader.extractElementsFromLines(gridLines, bounds.width(), bounds.height())
+        assertEquals(listOf(null, null, 400),
+            BoxGridCpReader.extractRowsFromElements(cps, bounds.width(), bounds.height()).single().cps)
+    }
+
+    @Test fun mergedElementUsesSymbolBoxesAndDoesNotPairDistantDigits() {
+        val text = "CP500CP999"
+        val symbols = text.mapIndexed { i, char ->
+            val x = if (i < 5) 30 + i * 12 else 630 + (i - 5) * 12
+            BoxGridCpReader.RecognizedLine(char.toString(), x, 50, x + 10, 67)
+        }
+        val element = BoxGridCpReader.RecognizedLine(text, 30, 50, 688, 67, symbols)
+        val positioned = BoxGridCpReader.positionCpLines(listOf(element.copy(parts = listOf(element))))
+        val elements = BoxGridCpReader.extractElementsFromLines(positioned, 900, 500)
+        assertEquals(listOf(500, null, 999), BoxGridCpReader.extractRowsFromElements(elements, 900, 500).single().cps)
+
+        val distant = BoxGridCpReader.RecognizedLine("CP 2026", 100, 50, 520, 67, listOf(
+            BoxGridCpReader.RecognizedLine("CP", 100, 50, 124, 67),
+            BoxGridCpReader.RecognizedLine("2026", 460, 50, 520, 67),
+        ))
+        assertTrue(BoxGridCpReader.extractElementsFromLines(listOf(distant), 900, 500).isEmpty())
+    }
+
+    @Test fun rightRecoveryUsesSameBoundariesAsColumnAssignmentAtDifferentWidths() {
+        for (width in listOf(600, 901, 902, 1102)) {
+            val gridLeft = 17
+            val rightStart = BoxGridCpReader.columnEdge(2, width)
+            assertEquals(1, BoxGridCpReader.columnAt(rightStart - 1, width))
+            assertEquals(2, BoxGridCpReader.columnAt(rightStart, width))
+            assertEquals(2, BoxGridCpReader.columnAt(width - 1, width))
+            assertNull(BoxGridCpReader.columnAt(width, width))
+            val image = Bitmap.createBitmap(gridLeft + width + 11, 500, Bitmap.Config.ARGB_8888)
+            val rows = listOf(BoxGridCpReader.BoxRow(listOf(900, 800, null), 150, occupiedCount = 3))
+            val report = mutableListOf<String>()
+            var recovered: List<BoxGridCpReader.BoxRow>? = null
+            BoxGridCpReader.recoverSlots(image, gridLeft, width, 500, rows, BoxGridCpReader.missingSlots(rows),
+                report = { report.add(it) }, read = { crop, emit ->
+                    assertEquals(width - rightStart, crop.width)
+                    emit(listOf(BoxGridCpReader.RecognizedLine("CP700", crop.width - 52, crop.height / 2 - 6,
+                        crop.width - 1, crop.height / 2 + 6)))
+                }) { recovered = it }
+            assertTrue(report.single().contains("crop=[${gridLeft + rightStart},"))
+            assertEquals(listOf(900, 800, 700), recovered?.single()?.cps)
+            image.recycle()
+        }
+    }
+
+    @Test fun conflictingCpsInOneColumnLeaveThatSlotForRecovery() {
+        val elements = listOf(
+            BoxGridCpReader.CpElement(123, 70, 20, 140, 55),
+            BoxGridCpReader.CpElement(777, 710, 20, 780, 55),
+            BoxGridCpReader.CpElement(999, 810, 20, 870, 55),
+        )
+        val row = BoxGridCpReader.extractRowsFromElements(elements, 900, 500).single()
+        assertEquals(listOf(123, null, null), row.cps)
+        assertEquals(3, row.occupiedCount)
+    }
+
     @Test fun collectorBackfillsMissingColumnAndRecoversFromClippedTopRow() {
         val page1 = listOf(
             BoxGridCpReader.BoxRow(listOf(1497, 593, 563), 100),

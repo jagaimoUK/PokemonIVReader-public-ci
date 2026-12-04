@@ -400,15 +400,22 @@ class BoxReverseAutoScanTest {
             override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), appraisal)
             override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
                 pageReads++
-                val rows = if (pageReads == 1) {
-                    listOf(BoxGridCpReader.BoxRow(listOf(500, 400, 300), 100))
-                } else {
-                    listOf(
-                        BoxGridCpReader.BoxRow(listOf(500, 400, 300), 100),
-                        BoxGridCpReader.BoxRow(listOf(200, null, null), 300),
-                    )
-                }
+                val middle = BoxGridCpReader.RecognizedLine("CP400", 350, 80, 440, 120)
+                val right = BoxGridCpReader.RecognizedLine("CP300", 720, 80, 820, 120)
+                val lines = mutableListOf(
+                    BoxGridCpReader.RecognizedLine("CP500", 35, 80, 120, 120),
+                    BoxGridCpReader.RecognizedLine("CP400 CP300", 350, 80, 820, 120, listOf(middle, right)),
+                )
+                if (pageReads > 1) lines.add(BoxGridCpReader.RecognizedLine("CP200", 35, 280, 120, 320))
+                val elements = BoxGridCpReader.extractElementsFromLines(lines, 900, 500)
+                val rows = BoxGridCpReader.extractRowsFromElements(elements, 900, 500)
                 result(BoxReverseAutoScan.BoxPageResult(rows, 250f to 350f))
+            }
+            override fun recaptureBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                error("A merged OCR line does not require another capture")
+            }
+            override fun reviewBoxCps(review: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
+                error("The right CP was already recognized and the BOX should keep scrolling")
             }
             override fun scrollBoxDown(result: (Boolean) -> Unit) {
                 scrolls++
@@ -840,9 +847,9 @@ class BoxReverseAutoScanTest {
         scan.cancel()
     }
 
-    @Test fun recaptureFillsOnlyTheRequestedSlotAndDoesNotShowManualOptions() {
+    @Test fun recaptureFillsOnlyTheRequestedSlotWhenItsOccupancyEstimateDropsAKnownCard() {
         val port = PartialBoxPort().apply {
-            recaptured = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, 300), 102))
+            recaptured = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, null), 102))
         }
         val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
         scan.start()

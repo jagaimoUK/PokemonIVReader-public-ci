@@ -23,7 +23,14 @@ internal object BoxGridCpReader {
         val centerY: Int get() = (top + bottom) / 2
     }
 
-    data class RecognizedLine(val text: String, val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    data class RecognizedLine(
+        val text: String,
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int,
+        val parts: List<RecognizedLine> = emptyList(),
+    ) {
         val centerX: Int get() = (left + right) / 2
         val centerY: Int get() = (top + bottom) / 2
         val height: Int get() = (bottom - top).coerceAtLeast(1)
@@ -33,7 +40,15 @@ internal object BoxGridCpReader {
         val cps: List<Int?>,
         val centerY: Int,
         val occupiedCount: Int = cps.indexOfLast { it != null } + 1,
-    )
+    ) {
+        fun fill(column: Int, cp: Int): BoxRow {
+            if (cps.getOrNull(column) != null) return this
+            return copy(
+                cps = List(3) { if (it == column) cp else cps.getOrNull(it) },
+                occupiedCount = maxOf(occupiedCount, column + 1),
+            )
+        }
+    }
 
     data class Slot(val row: Int, val column: Int)
 
@@ -56,6 +71,7 @@ internal object BoxGridCpReader {
     )
 
     private val cpPattern = Regex("(?:CP|ＣＰ)\\s*[:：]?\\s*([0-9０-９]{1,5})(?![0-9０-９])", RegexOption.IGNORE_CASE)
+    private val cpSpanPattern = Regex("CP\\s*:?\\s*(?:[0-9]{1,5}(?![0-9]))?", RegexOption.IGNORE_CASE)
     private val cpLabelOnlyPattern = Regex("^(?:CP|ＣＰ)\\s*[:：]?$", RegexOption.IGNORE_CASE)
     private val digitsOnlyPattern = Regex("^([0-9０-９]{1,5})$")
 
@@ -75,15 +91,78 @@ internal object BoxGridCpReader {
         return match.groupValues[1].toIntOrNull()?.takeIf { it in 10..99999 }
     }
 
+    private fun normalized(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKC)
+
+    private fun RecognizedLine.leaves(): List<RecognizedLine> =
+        if (parts.isEmpty()) listOf(this) else parts.flatMap { it.leaves() }
+
+    fun cpSpanCount(line: RecognizedLine): Int = cpSpanPattern.findAll(normalized(line.text)).count()
+
+    /** Resolve each CP span to its own OCR boxes before applying the learned grid bounds. */
+    fun positionCpLines(lines: List<RecognizedLine>): List<RecognizedLine> = lines.flatMap(::positionCpLine)
+
+    fun linesInGrid(positioned: List<RecognizedLine>, bounds: Rect): List<RecognizedLine> =
+        positioned.mapNotNull { line ->
+            if (!bounds.contains(line.centerX, line.centerY)) null
+            else line.copy(left = line.left - bounds.left, right = line.right - bounds.left,
+                top = line.top - bounds.top, bottom = line.bottom - bounds.top, parts = emptyList())
+        }
+
+    private fun positionCpLine(line: RecognizedLine): List<RecognizedLine> {
+        val content = normalized(line.text).trim()
+        if (digitsOnlyPattern.matches(content)) return listOf(line)
+        val spans = cpSpanPattern.findAll(content).toList()
+        if (spans.isEmpty()) return emptyList()
+        val atoms = line.leaves()
+        val glyphs = atoms.flatMap { part ->
+            normalized(part.text).filterNot(Char::isWhitespace).map { it to part }
+        }
+        if (glyphs.map { it.first }.joinToString("") != content.filterNot(Char::isWhitespace)) {
+            // A line box is sufficient only when its entire text belongs to one CP.
+            return if (cpPattern.matches(content) || cpLabelOnlyPattern.matches(content)) listOf(line) else emptyList()
+        }
+        val offsets = IntArray(content.length + 1)
+        content.forEachIndexed { index, char -> offsets[index + 1] = offsets[index] + if (char.isWhitespace()) 0 else 1 }
+        return spans.mapNotNull { span ->
+            val text = span.value.trimEnd()
+            if (cpLabelOnlyPattern.matches(text) && spans.size == 1 && !cpLabelOnlyPattern.matches(content)) {
+                return@mapNotNull null
+            }
+            val start = offsets[span.range.first]
+            val end = offsets[span.range.first + text.length]
+            val boxes = glyphs.subList(start, end).map { it.second }
+            // Without symbol boxes, two CPs can share a single element box. Its location is ambiguous.
+            if (boxes.first() === glyphs.getOrNull(start - 1)?.second || boxes.last() === glyphs.getOrNull(end)?.second) {
+                return@mapNotNull null
+            }
+            if (boxes.zipWithNext().any { (left, right) ->
+                    right.left - left.right > 2 * maxOf(left.height, right.height)
+                }) return@mapNotNull null
+            RecognizedLine(text, boxes.minOf { it.left }, boxes.minOf { it.top },
+                boxes.maxOf { it.right }, boxes.maxOf { it.bottom })
+        }
+    }
+
+    // Half-open columns share their pixel boundaries with the crops used for partial OCR.
+    internal fun columnEdge(column: Int, width: Int): Int = (width * column + 2) / 3
+
+    internal fun columnAt(x: Int, width: Int): Int? = when {
+        x !in 0 until width -> null
+        x < columnEdge(1, width) -> 0
+        x < columnEdge(2, width) -> 1
+        else -> 2
+    }
+
     /**
      * Converts ML Kit lines into CP elements, also pairing standalone "CP" labels with
      * an immediately adjacent numeric line when the font size splits them into two lines.
      */
     fun extractElementsFromLines(
-        lines: List<RecognizedLine>,
+        rawLines: List<RecognizedLine>,
         gridWidth: Int,
         gridHeight: Int,
     ): List<CpElement> {
+        val lines = positionCpLines(rawLines)
         if (lines.isEmpty() || gridWidth <= 0 || gridHeight <= 0) return emptyList()
         val consumed = BooleanArray(lines.size)
         val elements = mutableListOf<CpElement>()
@@ -107,6 +186,7 @@ internal object BoxGridCpReader {
                 if (consumed[j] || i == j) continue
                 val num = lines[j]
                 val cp = parseDigitsOnly(num.text) ?: continue
+                if (columnAt(label.centerX, gridWidth) != columnAt(num.centerX, gridWidth)) continue
                 val yDiff = abs(num.centerY - label.centerY)
                 if (yDiff > maxYDiff) continue
                 val xGap = num.left - label.right
@@ -154,15 +234,13 @@ internal object BoxGridCpReader {
             }
         }
         return groups.mapNotNull { group ->
-            val cols = arrayOfNulls<Int>(3)
-            for (el in group.sortedBy { it.centerX }) {
-                val col = ((el.centerX * 3) / gridWidth).coerceIn(0, 2)
-                if (cols[col] == null) {
-                    cols[col] = el.cp
-                }
-            }
-            if (cols.all { it == null }) null
-            else BoxRow(cols.toList(), group.map { it.centerY }.average().roundToInt())
+            val byColumn = group.mapNotNull { element ->
+                columnAt(element.centerX, gridWidth)?.let { it to element }
+            }.groupBy({ it.first }, { it.second })
+            if (byColumn.isEmpty()) return@mapNotNull null
+            val cps = List(3) { column -> byColumn[column]?.map { it.cp }?.distinct()?.singleOrNull() }
+            BoxRow(cps, byColumn.values.flatten().map { it.centerY }.average().roundToInt(),
+                occupiedCount = byColumn.keys.max() + 1)
         }
     }
 
@@ -184,7 +262,7 @@ internal object BoxGridCpReader {
         for (line in lines) {
             val label = Normalizer.normalize(line.text, Normalizer.Form.NFKC).trim()
             if (!cpLabelOnlyPattern.matches(label)) continue
-            val column = ((line.centerX * 3) / width).coerceIn(0, 2)
+            val column = columnAt(line.centerX, width) ?: continue
             val index = anchors.indexOfFirst { abs(it.centerY - line.centerY) <= labelRadius }
             if (index < 0) anchors.add(BoxRow(List(3) { null }, line.centerY, column + 1))
             else {
@@ -265,6 +343,7 @@ internal object BoxGridCpReader {
         gridHeight: Int,
         rows: List<BoxRow>,
         slots: Set<Slot>,
+        report: (String) -> Unit = {},
         read: (Bitmap, (List<RecognizedLine>) -> Unit) -> Unit = ::readLines,
         done: (List<BoxRow>) -> Unit,
     ) {
@@ -280,8 +359,8 @@ internal object BoxGridCpReader {
             }
             val (rowIndex, column) = pending.next()
             val row = updated[rowIndex]
-            val left = gridLeft + (columnWidth * column).roundToInt()
-            val right = gridLeft + (columnWidth * (column + 1)).roundToInt()
+            val left = gridLeft + columnEdge(column, gridWidth)
+            val right = gridLeft + columnEdge(column + 1, gridWidth)
             val top = (row.centerY - radius).coerceAtLeast(0)
             val bottom = (row.centerY + radius + 1).coerceAtMost(gridHeight)
             if (right <= left || bottom <= top) {
@@ -293,18 +372,19 @@ internal object BoxGridCpReader {
                 read(image) { lines ->
                     val values = extractElementsFromLines(lines, image.width, image.height)
                         .filter { abs(it.centerY - image.height / 2) <= image.height * .35f }
-                        .map { it.cp }.distinct()
-                    result(values.singleOrNull())
+                    result(values.singleOrNull()?.cp)
                 }
             }
             fun finish(cp: Int?) {
                 if (crop !== bitmap) crop.recycle()
                 if (cp != null) {
-                    updated[rowIndex] = row.copy(cps = List(3) { col -> if (col == column) cp else row.cps.getOrNull(col) })
+                    updated[rowIndex] = row.fill(column, cp)
                 }
                 recoverNext()
             }
+            val area = "row=$rowIndex col=${column + 1} crop=[$left,$top,$right,$bottom)"
             readLabel(crop) { cp ->
+                report("$area partial=${cp != null}")
                 if (cp != null) {
                     finish(cp)
                 } else {
@@ -319,6 +399,7 @@ internal object BoxGridCpReader {
                     }
                     Canvas(adjusted).drawBitmap(crop, null, Rect(0, 0, adjusted.width, adjusted.height), paint)
                     readLabel(adjusted) { enhanced ->
+                        report("$area enhanced=${enhanced != null}")
                         adjusted.recycle()
                         finish(enhanced)
                     }
@@ -336,7 +417,18 @@ internal object BoxGridCpReader {
                 for (block in visionText.textBlocks) {
                     for (line in block.lines) {
                         val box = line.boundingBox ?: continue
-                        lines.add(RecognizedLine(line.text, box.left, box.top, box.right, box.bottom))
+                        val parts = line.elements.mapNotNull { element ->
+                            val bounds = element.boundingBox ?: return@mapNotNull null
+                            val symbols = element.symbols.mapNotNull symbolBox@{ symbol ->
+                                val glyph = symbol.boundingBox ?: return@symbolBox null
+                                RecognizedLine(symbol.text, glyph.left, glyph.top, glyph.right, glyph.bottom)
+                            }
+                            val complete = normalized(symbols.joinToString("") { it.text }).filterNot(Char::isWhitespace) ==
+                                normalized(element.text).filterNot(Char::isWhitespace)
+                            RecognizedLine(element.text, bounds.left, bounds.top, bounds.right, bounds.bottom,
+                                if (complete) symbols else emptyList())
+                        }
+                        lines.add(RecognizedLine(line.text, box.left, box.top, box.right, box.bottom, parts))
                     }
                 }
                 done(lines)
@@ -375,7 +467,7 @@ internal object BoxGridCpReader {
             val row = allRows.getOrNull(rowIndex) ?: return false
             if (row.cps.getOrNull(column) != null ||
                 (rowIndex == allRows.lastIndex && column >= row.occupiedCount)) return false
-            allRows[rowIndex] = row.copy(cps = List(3) { if (it == column) cp else row.cps.getOrNull(it) })
+            allRows[rowIndex] = row.fill(column, cp)
             return true
         }
         private val snapshots = mutableListOf<PageSnapshot>()
@@ -515,14 +607,24 @@ internal object BoxGridCpReader {
             return page.indices.none { i -> conflicts(allRows[offset + i], page[i]) }
         }
 
-        fun alignRecapture(original: List<BoxRow>, incoming: List<BoxRow>, offset: Int, maxDrift: Int): Boolean {
-            if (original.size != incoming.size || !matchesAt(incoming, offset)) return false
-            val anchors = original.zip(incoming).flatMap { (old, new) ->
-                if (old.occupiedCount != new.occupiedCount || abs(old.centerY - new.centerY) > maxDrift) return false
-                old.cps.mapIndexedNotNull { column, cp -> cp?.takeIf { new.cps.getOrNull(column) == it } }
-            }.distinct()
-            // The caller has also matched the screen fingerprint at the original coordinates.
-            return anchors.isNotEmpty() || original.all { row -> row.cps.all { it == null } }
+        /** A stable viewport and matching known CPs identify the rows. Occupancy may be
+         * estimated differently by OCR in the one-shot recovery, which only fills requested slots. */
+        fun recaptureMismatch(
+            original: List<BoxRow>,
+            incoming: List<BoxRow>,
+            offset: Int,
+            maxDrift: Int,
+            fillingOnly: Boolean = false,
+        ): String? {
+            if (original.size != incoming.size) return "row_count"
+            if (!matchesAt(incoming, offset)) return "plan_conflict"
+            var hasAnchor = false
+            for ((old, new) in original.zip(incoming)) {
+                if (abs(old.centerY - new.centerY) > maxDrift) return "row_position"
+                if (!fillingOnly && old.occupiedCount != new.occupiedCount) return "occupancy"
+                hasAnchor = hasAnchor || matchedCount(old, new) > 0
+            }
+            return if (hasAnchor || original.all { row -> row.cps.all { it == null } }) null else "no_cp_anchor"
         }
 
         fun repairPage(page: List<BoxRow>, offset: Int) {
