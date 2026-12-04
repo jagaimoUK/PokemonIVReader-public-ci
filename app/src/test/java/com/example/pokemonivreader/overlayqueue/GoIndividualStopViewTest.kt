@@ -76,4 +76,33 @@ class GoIndividualStopViewTest {
         assertEquals("次の個体を確認中", popup.statusLabel.text.toString())
         assertEquals(View.VISIBLE, popup.statusLabel.visibility)
     }
+
+    @Test fun stopButtonLongPressShowsHelpWithoutStoppingAndPolicyRecognizesOccludedTopCountBox() {
+        var stopped = 0
+        val popup = GoIndividualStopView(RuntimeEnvironment.getApplication()) { stopped++ }
+        assertTrue(popup.stopButton.performLongClick())
+        assertEquals(0, stopped)
+        assertTrue((popup.background as android.graphics.drawable.GradientDrawable).cornerRadius > 0f)
+        assertTrue((popup.stopButton.background as android.graphics.drawable.GradientDrawable).cornerRadius > 0f)
+
+        val gridBars = listOf(
+            GoWorkflowPolicy.Box(40, 400, 200, 412),
+            GoWorkflowPolicy.Box(340, 400, 500, 412),
+            GoWorkflowPolicy.Box(640, 400, 800, 412),
+        )
+        val occludedTopBox = GoWorkflowPolicy.observe(
+            lines = listOf(
+                GoWorkflowPolicy.Line("CP1500", GoWorkflowPolicy.Box(80, 310, 160, 335)),
+                GoWorkflowPolicy.Line("CP1400", GoWorkflowPolicy.Box(380, 310, 460, 335)),
+            ),
+            width = 900,
+            height = 1800,
+            keyboard = false,
+            close = null,
+            visualBars = gridBars,
+        )
+        assertTrue(occludedTopBox.list)
+        assertFalse(occludedTopBox.detail)
+        assertNull(occludedTopBox.count)
+    }
 }

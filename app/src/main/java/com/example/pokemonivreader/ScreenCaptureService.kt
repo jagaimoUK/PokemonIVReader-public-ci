@@ -1045,7 +1045,14 @@ class ScreenCaptureService : Service() {
         captureGate.clear();previousScene=null;cpFrames.clear()
         // Keep MediaProjection sampling active while our own reader is invisible.
         shadowOverlayRoot?.visibility = android.view.View.INVISIBLE
-        showRunningStopOverlay("自動読取中…") { autoScan?.cancel() }
+        if (!showRunningStopOverlay("自動読取中…") { autoScan?.cancel() }) {
+            autoReading = false
+            readerControl = null
+            control.close()
+            shadowOverlayRoot?.visibility = android.view.View.VISIBLE
+            updateNotification("停止ボタンを表示できないため開始を中止しました")
+            return
+        }
         var lastStopReason: ReaderAutoScan.StopReason? = null
         var lastStopSaved = 0
         autoScan = ReaderAutoScan(main, object : ReaderAutoScan.Port {
@@ -1216,12 +1223,16 @@ class ScreenCaptureService : Service() {
     }
 
     private fun startBoxReverseReading() =
-        startBoxReverseReading(BoxReverseCheckpoint(this).load()?.toResumeState()?.copy(collectingCps = true),
-            appendToSession = false)
+        startBoxReverseReading(
+            resumeState = null,
+            appendToSession = false,
+            candidatePlan = BoxReverseCheckpoint(this).load()?.toResumeState(),
+        )
 
     private fun startBoxReverseReading(
         resumeState: BoxReverseAutoScan.ResumeState?,
         appendToSession: Boolean = false,
+        candidatePlan: BoxReverseAutoScan.ResumeState? = null,
     ) {
         if (GoTextInputAccessibilityService.isCatchTrialRunning()) {
             Toast.makeText(this, "捕獲をオフにしてから読み取ってください", Toast.LENGTH_SHORT).show()
@@ -1267,8 +1278,17 @@ class ScreenCaptureService : Service() {
         automaticFrame = initialScene?.let { ReaderAutoScan.Frame(it, SystemClock.elapsedRealtime(), false) }
         autoReading = true
         shadowOverlayRoot?.visibility = android.view.View.INVISIBLE
-        showRunningStopOverlay("ボックスCP収集中…", onReturnToBox = { boxReverseScan?.requestBoxCollection() }) {
+        if (!showRunningStopOverlay("ボックスCP収集中…", onReturnToBox = { boxReverseScan?.requestBoxCollection() }) {
             boxReverseScan?.cancel()
+        }) {
+            autoReading = false
+            activeBoxGrid = null
+            automaticFrame = null
+            readerControl = null
+            control.close()
+            shadowOverlayRoot?.visibility = android.view.View.VISIBLE
+            updateNotification("停止ボタンを表示できないため開始を中止しました")
+            return
         }
         val port = object : BoxReverseAutoScan.Port {
             override fun foreground() = projection != null && control.foreground()
@@ -1405,6 +1425,12 @@ class ScreenCaptureService : Service() {
                     state.collectingCps, state.collectionComplete, state.uncollectedPage, state.readSlots, state.pendingPage
                 ))
             }
+            override fun archiveCheckpoint(state: BoxReverseAutoScan.ResumeState): Boolean {
+                return boxCheckpoint.archive(BoxReverseCheckpoint.State(
+                    state.collectedCps, state.cpIndex, state.saved, state.lastTapPoint, state.lastSavedLabel,
+                    state.collectingCps, state.collectionComplete, state.uncollectedPage, state.readSlots, state.pendingPage
+                ))
+            }
             override fun clearCheckpoint() {
                 boxCheckpoint.clear()
             }
@@ -1514,7 +1540,7 @@ class ScreenCaptureService : Service() {
                 }
         }
         boxReverseScan = scan
-        scan.start(resumeState)
+        scan.start(resumeState, candidatePlan)
     }
 
     private fun readBoxPageFromDimensions(
@@ -1735,9 +1761,13 @@ class ScreenCaptureService : Service() {
     private var runningStopRoot: View? = null
     private var runningBoxAction: TextView? = null
 
-    private fun showRunningStopOverlay(initialText: String, onReturnToBox: (() -> Unit)? = null, onStop: () -> Unit) {
+    private fun showRunningStopOverlay(
+        initialText: String,
+        onReturnToBox: (() -> Unit)? = null,
+        onStop: () -> Unit,
+    ): Boolean {
         dismissRunningStopOverlay()
-        if (!Settings.canDrawOverlays(this)) return
+        if (!Settings.canDrawOverlays(this)) return false
         val density = resources.displayMetrics.density
         val controls = ReaderRunningControls(this, initialText, onReturnToBox, onStop)
         val params = WindowManager.LayoutParams(
@@ -1751,12 +1781,13 @@ class ScreenCaptureService : Service() {
             x = (12 * density).toInt()
             y = (36 * density).toInt()
         }
-        runCatching {
+        return runCatching {
             (getSystemService(Context.WINDOW_SERVICE) as WindowManager).addView(controls.root, params)
             runningStopOverlay = controls.status
             runningBoxAction = controls.box
             runningStopRoot = controls.root
-        }
+            true
+        }.getOrDefault(false)
     }
 
     private fun updateRunningStopOverlay(text: String) {
