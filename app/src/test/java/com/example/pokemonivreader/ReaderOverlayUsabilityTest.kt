@@ -213,5 +213,29 @@ class ReaderOverlayUsabilityTest {
             popup.destroy()
         }
     }
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test fun runningStatusWrapsAndBoxAndStopHaveIndependentActions() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        var stopped = 0
+        var returned = 0
+        val message = "現在の処理状況を表示します。".repeat(14)
+        val controls = ReaderRunningControls(context, message, { returned++ }, { stopped++ })
+        val box = checkNotNull(controls.box)
+        box.visibility = android.view.View.VISIBLE
+        controls.root.measure(
+            android.view.View.MeasureSpec.makeMeasureSpec(260, android.view.View.MeasureSpec.AT_MOST),
+            android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED),
+        )
+        controls.root.layout(0, 0, controls.root.measuredWidth, controls.root.measuredHeight)
+        assertSame(controls.stop.parent, box.parent)
+        assertEquals("BOX", box.text)
+        assertEquals("停止", controls.stop.text)
+        assertEquals(message, controls.status.text)
+        assertTrue(controls.status.lineCount > 1)
+        box.performClick()
+        controls.stop.performClick()
+        assertEquals(1, returned)
+        assertEquals(1, stopped)
+    }
 }
 

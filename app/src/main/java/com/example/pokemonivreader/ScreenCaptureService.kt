@@ -947,9 +947,8 @@ class ScreenCaptureService : Service() {
                 .setPositiveButton("続きから再開") { _, _ ->
                     startBoxReverseReading(boxSaved.toResumeState())
                 }
-                .setNeutralButton("破棄して最初から") { _, _ ->
-                    BoxReverseCheckpoint(this).clear()
-                    launchUnifiedScreenDetection(automation)
+                .setNeutralButton("CPリストをリセット") { _, _ ->
+                    resetSavedBoxList(BoxReverseCheckpoint(this))
                 }
                 .setNegativeButton("キャンセル", null)
                 .create()
@@ -958,6 +957,12 @@ class ScreenCaptureService : Service() {
             return
         }
         launchUnifiedScreenDetection(automation)
+    }
+
+    private fun resetSavedBoxList(checkpoint: BoxReverseCheckpoint) {
+        val message = if (checkpoint.clear()) "CPリストをリセットしました" else "CPリストをリセットできませんでした"
+        updateNotification(message)
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
     private fun launchUnifiedScreenDetection(automation: Boolean) {
@@ -1277,6 +1282,38 @@ class ScreenCaptureService : Service() {
             override fun readManualBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) =
                 requestBoxPage(allowRecovery = false, allowCached = false, result = result)
 
+            override fun resetCpList(): Boolean = boxCheckpoint.clear()
+
+            override fun readCachedBoxPage(result: (BoxReverseAutoScan.BoxPageResult?) -> Unit) {
+                val grid = boxGrid ?: return result(null)
+                val (bitmap, frame) = cachedBoxFrame() ?: return result(null)
+                try {
+                    readCachedBitmap(bitmap, frame, grid, allowRecovery = false, result)
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+
+            private fun cachedBoxFrame(): Pair<Bitmap, ReaderAutoScan.Frame?>? = synchronized(boxBitmapLock) {
+                lastBoxScreenBitmap?.takeIf {
+                    !it.isRecycled && SystemClock.elapsedRealtime() - lastBoxScreenCapturedAt in 0..700
+                }?.copy(Bitmap.Config.ARGB_8888, false)?.let { it to lastBoxBitmapFrame }
+            }
+
+            private fun readCachedBitmap(
+                bitmap: Bitmap,
+                frame: ReaderAutoScan.Frame?,
+                grid: DoubleArray,
+                allowRecovery: Boolean,
+                result: (BoxReverseAutoScan.BoxPageResult) -> Unit,
+            ) {
+                readBoxPageFromDimensions(bitmap.width, bitmap.height, grid, allowRecovery, frame, "cached_projection", result) { l, t, w, h ->
+                    Bitmap.createBitmap(bitmap, l, t, w, h).let {
+                        if (it === bitmap) checkNotNull(it.copy(Bitmap.Config.ARGB_8888, false)) else it
+                    }
+                }
+            }
+
             private fun requestBoxPage(
                 allowRecovery: Boolean,
                 allowCached: Boolean,
@@ -1291,20 +1328,14 @@ class ScreenCaptureService : Service() {
                 if (!allowCached) return
                 main.postDelayed({
                     if (boxPageRequest.get() !== request) return@postDelayed
-                    val fallback = synchronized(boxBitmapLock) {
-                        lastBoxScreenBitmap?.takeIf {
-                            !it.isRecycled && SystemClock.elapsedRealtime() - lastBoxScreenCapturedAt in 0..700
-                        }?.copy(Bitmap.Config.ARGB_8888, false)?.let { it to lastBoxBitmapFrame }
-                    } ?: return@postDelayed
-                    val (bitmap, frame) = fallback
-                    if (boxPageRequest.compareAndSet(request, null)) {
-                        readBoxPageFromDimensions(bitmap.width, bitmap.height, grid, allowRecovery, frame, "cached_projection", result) { l, t, w, h ->
-                            Bitmap.createBitmap(bitmap, l, t, w, h).let {
-                                if (it === bitmap) checkNotNull(it.copy(Bitmap.Config.ARGB_8888, false)) else it
-                            }
+                    val (bitmap, frame) = cachedBoxFrame() ?: return@postDelayed
+                    try {
+                        if (boxPageRequest.compareAndSet(request, null)) {
+                            readCachedBitmap(bitmap, frame, grid, allowRecovery, result)
                         }
+                    } finally {
+                        bitmap.recycle()
                     }
-                    bitmap.recycle()
                 }, 250L)
             }
             override fun scrollBoxDown(result: (Boolean) -> Unit) = control.scrollBox(false, false, result)
@@ -1394,7 +1425,9 @@ class ScreenCaptureService : Service() {
             }
             override fun finished(summary: BoxReverseAutoScan.ScanSummary) {
                 lastSummary = summary
-                boxCheckpoint.saveLastScanReport(summary.verificationReport)
+                if (summary.reason != BoxReverseAutoScan.StopReason.CP_RESET) {
+                    boxCheckpoint.saveLastScanReport(summary.verificationReport)
+                }
             }
             fun formatStopLog(message: String, savedBox: BoxReverseCheckpoint.State?): String {
                 val ts = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.US)
@@ -1429,7 +1462,9 @@ class ScreenCaptureService : Service() {
                 val summary = port.lastSummary
                 val cpReport = summary?.verificationReport ?: boxCheckpoint.loadLastScanReport()
                 val popup = resumePopup ?: ReaderResumePopup(this).also { resumePopup = it }
-                if (completed) {
+                if (summary?.reason == BoxReverseAutoScan.StopReason.CP_RESET) {
+                    Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                } else if (completed) {
                     val isUnbounded = resumeState?.unboundedReverse == true
                     popup.showBoxCompleted(
                         savedCount = summary?.savedCount ?: port.lastSaved,
@@ -1460,6 +1495,7 @@ class ScreenCaptureService : Service() {
                             stopLog = stopLog,
                             cpReport = cpReport,
                             onResume = { resumeTarget -> startBoxReverseReading(resumeTarget.toResumeState()) },
+                            onReset = { resetSavedBoxList(boxCheckpoint) },
                             onSkip = {
                                 val current = boxCheckpoint.load() ?: return@showBoxResume null
                                 val next = current.skipped()
@@ -1703,19 +1739,7 @@ class ScreenCaptureService : Service() {
         dismissRunningStopOverlay()
         if (!Settings.canDrawOverlays(this)) return
         val density = resources.displayMetrics.density
-        val pill = TextView(this).apply {
-            text = "⏹ 停止 | $initialText"
-            textSize = 12f
-            setTextColor(Color.WHITE)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setPadding((12 * density).toInt(), (7 * density).toInt(), (12 * density).toInt(), (7 * density).toInt())
-            background = GradientDrawable().apply {
-                setColor(Color.argb(232, 168, 42, 42))
-                cornerRadius = 18f * density
-            }
-            contentDescription = "自動読み取りを停止"
-            setOnClickListener { onStop() }
-        }
+        val controls = ReaderRunningControls(this, initialText, onReturnToBox, onStop)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -1727,25 +1751,11 @@ class ScreenCaptureService : Service() {
             x = (12 * density).toInt()
             y = (36 * density).toInt()
         }
-        val root = if (onReturnToBox == null) pill else android.widget.LinearLayout(this).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            addView(pill)
-            val action = TextView(this@ScreenCaptureService).apply {
-                text = "ボックスCP収集に戻る"
-                textSize = 12f
-                setTextColor(Color.WHITE)
-                setBackgroundColor(Color.rgb(46, 92, 74))
-                setPadding((12 * density).toInt(), (9 * density).toInt(), (12 * density).toInt(), (9 * density).toInt())
-                visibility = View.GONE
-                setOnClickListener { onReturnToBox() }
-            }
-            addView(action)
-            runningBoxAction = action
-        }
         runCatching {
-            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).addView(root, params)
-            runningStopOverlay = pill
-            runningStopRoot = root
+            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).addView(controls.root, params)
+            runningStopOverlay = controls.status
+            runningBoxAction = controls.box
+            runningStopRoot = controls.root
         }
     }
 
@@ -1753,7 +1763,7 @@ class ScreenCaptureService : Service() {
         val pill = runningStopOverlay ?: return
         main.post {
             if (runningStopOverlay === pill) {
-                pill.text = "⏹ 停止 | $text"
+                pill.text = text
             }
         }
     }

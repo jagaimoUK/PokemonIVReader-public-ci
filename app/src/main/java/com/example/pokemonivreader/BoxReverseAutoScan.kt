@@ -56,7 +56,7 @@ internal class BoxReverseAutoScan(
     enum class StopReason {
         COMPLETED, USER_STOP, FOREGROUND_LOST, BOX_EMPTY, SCROLL_FAILED,
         TAP_FAILED, FRAME_UNAVAILABLE, READ_FAILED, SWIPE_FAILED, CAPTURE_TIMEOUT, INDIVIDUAL_CHANGED,
-        BOX_SELECTION_UNRESOLVED, BOX_INCOMPLETE
+        BOX_SELECTION_UNRESOLVED, BOX_INCOMPLETE, CP_RESET
     }
 
     enum class Stage {
@@ -69,6 +69,7 @@ internal class BoxReverseAutoScan(
         data object Recollect : BoxCpDecision
         data object ContinueCollection : BoxCpDecision
         data object StartIv : BoxCpDecision
+        data object Reset : BoxCpDecision
         data class EnterCp(val index: Int, val cp: Int) : BoxCpDecision
     }
 
@@ -96,6 +97,8 @@ internal class BoxReverseAutoScan(
                           result: (OverlayIvProcessor.Outcome) -> Unit) = capture(recordId, cpOverride, result)
         fun recaptureBoxPage(result: (BoxPageResult) -> Unit) = readBoxPage(result)
         fun readManualBoxPage(result: (BoxPageResult) -> Unit) = readBoxPage(result)
+        fun readCachedBoxPage(result: (BoxPageResult?) -> Unit) = result(null)
+        fun resetCpList(): Boolean = false
         fun reviewBoxCps(review: BoxCpReview, result: (BoxCpDecision) -> Unit) = result(BoxCpDecision.Stop)
         fun dismissBoxCpReview() {}
         fun showReturnToBox(available: Boolean) {}
@@ -369,7 +372,8 @@ internal class BoxReverseAutoScan(
         val stoppedAtStage = stage
         if (reason == StopReason.COMPLETED) {
             runCatching { port.clearCheckpoint() }
-        } else if (collectedCps.isNotEmpty() || uncollectedPage || unplacedCurrentPage) {
+        } else if (reason != StopReason.CP_RESET &&
+            (collectedCps.isNotEmpty() || uncollectedPage || unplacedCurrentPage)) {
             runCatching { saveProgress() }
         }
         val reasonDetail = buildReasonDetail(message, reason)
@@ -794,22 +798,22 @@ internal class BoxReverseAutoScan(
         }
     }
 
-    private fun continueCollection() {
+    private fun continueCollection(recoverPosition: Boolean = false) {
         val page = currentPage
         val frame = port.frame()
         if (page == null || frame == null || currentPageFrame?.sameBoxViewport(frame) != true ||
-            (!unplacedCurrentPage && currentPageOffset?.let { collector.reachesTail(page.rows, it) } != true)) {
-            reviewBoxCps("Pokémon GOで収集済み範囲の末尾を表示し、現在の画面から再収集してください。")
+            unplacedCurrentPage || currentPageOffset?.let { collector.reachesTail(page.rows, it) } != true) {
+            if (recoverPosition) restoreCollectionPosition() else reviewBoxCps(collectionPositionGuide())
             return
         }
-        if (unplacedCurrentPage || checkingBottom) {
-            uncollectedPage = true
-            reviewAfterUnplacedPage = false
-            if (checkingBottom) {
-                stop("一覧の末尾を特定できません。取得済みCPと未収集箇所を保存しました", StopReason.BOX_INCOMPLETE)
-                return
-            }
+        if (checkingBottom) {
+            afterRecovery()
+            return
         }
+        scrollFrom(page, frame)
+    }
+
+    private fun scrollFrom(page: BoxPageResult, frame: ReaderAutoScan.Frame) {
         runCatching { saveProgress() }
         bottomConfirmRetries = 0
         carefulScroll = page.rows.lastOrNull()?.let { it.occupiedCount < 3 || it.cps.any { cp -> cp == null } } ?: true
@@ -819,6 +823,38 @@ internal class BoxReverseAutoScan(
             port.hint("ボックスCP収集中（${collectedCps.count { it != null }}件）")
             performBoxScroll()
         }
+    }
+
+    private fun restoreCollectionPosition() {
+        stage = Stage.READING_BOX_PAGE
+        handler.postDelayed(captureTimeout, 20_000L)
+        port.readCachedBoxPage { page ->
+            if (stage != Stage.READING_BOX_PAGE) return@readCachedBoxPage
+            handler.removeCallbacks(captureTimeout)
+            if (!port.foreground()) {
+                stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
+                return@readCachedBoxPage
+            }
+            val frame = page?.frame
+            val currentFrame = port.frame()
+            val offset = page?.let { collector.locatePage(it.rows) }
+            if (page != null && frame != null && currentFrame?.sameBoxViewport(frame) == true &&
+                offset != null && collector.reachesTail(page.rows, offset)) {
+                collector.repairPage(page.rows, offset)
+                usePage(page, frame, offset)
+                if (checkingBottom) afterRecovery() else scrollFrom(page, frame)
+            } else {
+                reviewBoxCps(collectionPositionGuide())
+            }
+        }
+    }
+
+    private fun collectionPositionGuide(): String {
+        val tail = collectedCps.lastIndex
+        val anchor = if (tail >= 0) {
+            "末尾の目印は ${BoxReverseCheckpoint.missingCpPosition(collectedCps, tail)} です。"
+        } else ""
+        return "$anchor\nPokémon GOで同じBOXと並び順を表示し、目印と前後のCPが見えるまでスクロールしてください。\n読み取りアプリの「この画面を収集」で位置を合わせ、「操作を続ける」を押してください。".trimStart()
     }
 
     private fun performBoxScroll() {
@@ -859,8 +895,15 @@ internal class BoxReverseAutoScan(
             when (decision) {
                 BoxCpDecision.Stop -> cancel()
                 BoxCpDecision.Recollect -> recollectCurrentPage()
-                BoxCpDecision.ContinueCollection -> if (!collectionComplete) continueCollection()
+                BoxCpDecision.ContinueCollection -> if (!collectionComplete) continueCollection(recoverPosition = true)
                 BoxCpDecision.StartIv -> startIvFromPage()
+                BoxCpDecision.Reset -> {
+                    if (runCatching { port.resetCpList() }.getOrDefault(false)) {
+                        collectedCps = emptyList()
+                        cpIndex = -1
+                        stop("CPリストをリセットしました", StopReason.CP_RESET)
+                    } else reviewBoxCps("CPリストをリセットできませんでした。")
+                }
                 is BoxCpDecision.EnterCp -> {
                     if (decision.index in collectedCps.indices && decision.cp in 10..99999 &&
                         collector.fill(decision.index, decision.cp)) {

@@ -33,6 +33,16 @@ class GoIndividualStopViewTest {
         assertTrue(stopped)
     }
 
+    @Test fun statusWithoutAnIndividualIsAlsoShownSeparatelyFromStop() {
+        val popup = GoIndividualStopView(RuntimeEnvironment.getApplication()) {}
+        val content = GoStopPopupContent().apply { update("進捗を確認しています。") }
+        popup.render(content)
+        assertEquals(View.GONE, popup.cpLabel.visibility)
+        assertEquals("進捗を確認しています。", popup.statusLabel.text.toString())
+        assertNull(popup.statusLabel.ellipsize)
+        assertEquals("⏹ 停止", popup.stopButton.text.toString())
+    }
+
     @Test fun nextIndividualAndMissingCpClearThePreviousContent() {
         val popup = GoIndividualStopView(RuntimeEnvironment.getApplication()) {}
         val content = GoStopPopupContent()

@@ -16,25 +16,22 @@ import android.widget.Button
 /** A separate, always reachable stop control with live status while the search panel is hidden. */
 internal class GoAutomationStopOverlay(private val context: Context, private val stop: () -> Unit) {
     private val manager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private var view: View? = null
+    private var view: GoIndividualStopView? = null
     private val content = GoStopPopupContent()
 
     fun showIndividual(search: String): Boolean {
         content.beginIndividual(search)
         val current = view
-        if (current is GoIndividualStopView) {
+        if (current != null) {
             current.render(content)
             return true
-        }
-        if (current != null) {
-            runCatching { manager.removeViewImmediate(current) }.getOrElse { return false }
-            view = null
         }
         return show()
     }
 
     fun targetPopupBounds(): Rect? {
-        val popup = view as? GoIndividualStopView ?: return null
+        if (!content.isIndividual) return null
+        val popup = view ?: return null
         if (!popup.isShown || popup.width <= 0 || popup.height <= 0) return null
         val location = IntArray(2)
         popup.getLocationOnScreen(location)
@@ -43,30 +40,7 @@ internal class GoAutomationStopOverlay(private val context: Context, private val
     fun show(): Boolean {
         if (view != null) return true
         val density = context.resources.displayMetrics.density
-        val popup = if (content.isIndividual) GoIndividualStopView(context, stop).apply { render(content) }
-        else Button(context).apply {
-            text = content.text()
-            maxWidth = (context.resources.displayMetrics.widthPixels * .72f).toInt()
-                .coerceAtLeast((140 * density).toInt())
-            stateListAnimator = null
-            elevation = 0f
-            textSize = 11.5f
-            isAllCaps = false
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setTextColor(Color.WHITE)
-            setPadding((10 * density).toInt(), (4 * density).toInt(), (10 * density).toInt(), (4 * density).toInt())
-            minWidth = (48 * density).toInt()
-            minimumWidth = (48 * density).toInt()
-            minHeight = (36 * density).toInt()
-            minimumHeight = (36 * density).toInt()
-            background = GradientDrawable().apply {
-                setColor(Color.argb(232, 46, 79, 64))
-                cornerRadius = 18 * density
-            }
-            contentDescription = "自動操作を停止"
-            setOnClickListener { stop() }
-        }
+        val popup = GoIndividualStopView(context, stop).apply { render(content) }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -82,10 +56,7 @@ internal class GoAutomationStopOverlay(private val context: Context, private val
     }
     fun update(status: String) {
         content.update(status)
-        when (val popup = view) {
-            is GoIndividualStopView -> popup.render(content)
-            is Button -> popup.text = content.text()
-        }
+        view?.render(content)
     }
 
     fun close() {
@@ -153,11 +124,12 @@ internal class GoIndividualStopView(context: Context, stop: () -> Unit) : Linear
         setTextColor(Color.WHITE)
         textSize = 11.5f
         setPadding(dp(8), 0, dp(8), dp(6))
+        setHorizontallyScrolling(false)
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
     internal val statusScroll = object : ScrollView(context) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val heightLimit = (resources.displayMetrics.heightPixels * .28f).toInt()
+            val heightLimit = (resources.displayMetrics.heightPixels * .55f).toInt()
             val incoming = MeasureSpec.getSize(heightMeasureSpec)
             val limit = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) heightLimit
                 else minOf(heightLimit, incoming)
