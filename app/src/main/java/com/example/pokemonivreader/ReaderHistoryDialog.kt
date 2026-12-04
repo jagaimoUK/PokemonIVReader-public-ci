@@ -9,29 +9,24 @@ import android.widget.Toast
 /** Reuse the existing atomic delete/undo store without leaving the game. */
 internal object ReaderHistoryDialog {
     fun show(context: Context) {
-        val rows = AutoIvRecords.load(context)
-        val entries = rows.groupBy { it.selectionKey }.values.toList()
-        val checked = BooleanArray(entries.size) { true }
-        val labels = entries.map { records ->
-            val row = records.first()
-            val cp = if (row.cp > 0) "CP${row.cp}" else "CP未認識"
-            val count = if (records.size > 1) "（同じ記録 ${records.size}件）" else ""
-            "${row.source.ifBlank { "未認識" }}  $cp  IV ${row.iv}$count"
-        }.toTypedArray()
+        val groups = AutoIvRecords.speciesGroups(context)
+        val total = groups.sumOf { it.count }
+        val checked = BooleanArray(groups.size) { true }
+        val labels = groups.map { "${it.species}（${it.count}件）" }.toTypedArray()
         val builder = AlertDialog.Builder(ContextThemeWrapper(context, android.R.style.Theme_Material_Dialog_Alert))
-            .setTitle("履歴管理（全 ${rows.size}件）")
+            .setTitle("履歴管理（全 ${total}件）")
             .setNegativeButton("キャンセル", null)
-        if (entries.isNotEmpty()) {
+        if (groups.isNotEmpty()) {
             builder.setMultiChoiceItems(labels, checked) { dialog, which, isChecked ->
                 checked[which] = isChecked
-                val selected = entries.indices.sumOf { if (checked[it]) entries[it].size else 0 }
+                val selected = groups.indices.sumOf { if (checked[it]) groups[it].count else 0 }
                 (dialog as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE).apply {
                     text = "$selected 件を削除"
                     isEnabled = selected > 0
                 }
             }
-            builder.setPositiveButton("${rows.size} 件を削除") { _, _ ->
-                val keys = entries.indices.filter { checked[it] }.map { entries[it].first().selectionKey }.toSet()
+            builder.setPositiveButton("$total 件を削除") { _, _ ->
+                val keys = groups.indices.filter { checked[it] }.flatMap { groups[it].keys }.toSet()
                 if (AutoIvRecords.deleteMany(context, keys) < 0) toast(context, "履歴を削除できませんでした")
             }
         } else {
