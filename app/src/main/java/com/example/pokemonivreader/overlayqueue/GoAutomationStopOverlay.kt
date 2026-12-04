@@ -6,12 +6,12 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
-import android.view.WindowManager
 import android.view.View
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
+import android.view.WindowManager
 import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.example.pokemonivreader.readerStatusLabel
 
 /** A separate, always reachable stop control with live status while the search panel is hidden. */
 internal class GoAutomationStopOverlay(private val context: Context, private val stop: () -> Unit) {
@@ -95,7 +95,7 @@ internal class GoStopPopupContent {
     fun text(): String = if (status.isBlank()) prefix() else "${prefix()} | $status"
 }
 
-/** Keep Stop reachable even when a long status needs to scroll. */
+/** Show the current status below the independent stop control. */
 internal class GoIndividualStopView(context: Context, stop: () -> Unit) : LinearLayout(context) {
     private fun dp(value: Int) = (resources.displayMetrics.density * value).toInt()
 
@@ -120,23 +120,8 @@ internal class GoIndividualStopView(context: Context, stop: () -> Unit) : Linear
         textSize = 12f
         setPadding(dp(8), 0, dp(8), dp(3))
     }
-    internal val statusLabel = TextView(context).apply {
-        setTextColor(Color.WHITE)
-        textSize = 11.5f
-        setPadding(dp(8), 0, dp(8), dp(6))
-        setHorizontallyScrolling(false)
+    internal val statusLabel = readerStatusLabel(context).apply {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-    }
-    internal val statusScroll = object : ScrollView(context) {
-        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val heightLimit = (resources.displayMetrics.heightPixels * .55f).toInt()
-            val incoming = MeasureSpec.getSize(heightMeasureSpec)
-            val limit = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) heightLimit
-                else minOf(heightLimit, incoming)
-            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
-        }
-    }.apply {
-        addView(statusLabel, android.widget.FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
 
     init {
@@ -147,10 +132,11 @@ internal class GoIndividualStopView(context: Context, stop: () -> Unit) : Linear
         }
         addView(stopButton, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         addView(cpLabel, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        addView(statusScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(statusLabel, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        // Keep the stop overlay within its existing horizontal footprint over GO.
         val width = resources.displayMetrics.widthPixels
         val maxWidth = (width * .56f).toInt().coerceAtLeast(dp(140)).coerceAtMost(width)
         val constrained = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) maxWidth
@@ -163,10 +149,7 @@ internal class GoIndividualStopView(context: Context, stop: () -> Unit) : Linear
         cpLabel.text = cp.orEmpty()
         cpLabel.visibility = if (cp == null) View.GONE else View.VISIBLE
         val status = content.status
-        if (statusLabel.text.toString() != status) {
-            statusLabel.text = status
-            statusScroll.scrollTo(0, 0)
-        }
-        statusScroll.visibility = if (status.isBlank()) View.GONE else View.VISIBLE
+        if (statusLabel.text.toString() != status) statusLabel.text = status
+        statusLabel.visibility = if (status.isBlank()) View.GONE else View.VISIBLE
     }
 }

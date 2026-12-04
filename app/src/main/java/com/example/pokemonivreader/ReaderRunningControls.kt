@@ -10,6 +10,18 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
 
+internal fun readerStatusLabel(context: Context, initialText: String = "") = TextView(context).apply {
+    fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
+
+    text = initialText
+    textSize = 12f
+    setTextColor(Color.WHITE)
+    setBackgroundColor(Color.argb(225, 32, 45, 39))
+    setPadding(dp(8), dp(4), dp(8), dp(4))
+    setHorizontallyScrolling(false)
+    maxWidth = (resources.displayMetrics.widthPixels - dp(24)).coerceIn(1, dp(360))
+}
+
 internal class ReaderRunningControls(
     context: Context,
     initialText: String,
@@ -41,15 +53,7 @@ internal class ReaderRunningControls(
             visibility = View.GONE
         }
     }
-    val status = TextView(context).apply {
-        text = initialText
-        textSize = 12f
-        setTextColor(Color.WHITE)
-        setBackgroundColor(Color.argb(225, 32, 45, 39))
-        setPadding(dp(8), dp(4), dp(8), dp(4))
-        setHorizontallyScrolling(false)
-        maxWidth = (context.resources.displayMetrics.widthPixels - dp(24)).coerceIn(1, dp(360))
-    }
+    val status = readerStatusLabel(context, initialText)
     val root = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         addView(LinearLayout(context).apply {
