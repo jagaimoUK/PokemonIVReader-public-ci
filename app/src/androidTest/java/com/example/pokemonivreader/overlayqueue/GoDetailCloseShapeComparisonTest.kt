@@ -1,10 +1,17 @@
 package com.example.pokemonivreader.overlayqueue
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
+import org.opencv.android.OpenCVLoader
+import org.opencv.core.Core
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -61,11 +68,173 @@ class GoDetailCloseShapeComparisonTest {
             return detected to falseDetected
         }
         val old = measure("legacy", ::legacy)
-        val shape = measure("opencv") { GoDetailCloseShape.find(it.image).box }
-        val combined = measure("combined") { legacy(it) ?: GoDetailCloseShape.find(it.image).box }
+        val shape = measure("previous_on_legacy_fixtures") { PreviousGoDetailCloseShape.find(it.image).box }
+        val combined = measure("learned_and_previous") { legacy(it) ?: PreviousGoDetailCloseShape.find(it.image).box }
+        val bitmaps = frames.associateWith { scene ->
+            val image = scene.image
+            val colors = IntArray(image.pixels.size) { i ->
+                val value = image.pixels[i].roundToInt()
+                Color.rgb(value, value, value)
+            }
+            Bitmap.createBitmap(colors, image.width, image.height, Bitmap.Config.ARGB_8888)
+        }
+        try {
+            val composite = measure("composite_on_legacy_fixtures") { GoDetailCloseShape.find(bitmaps.getValue(it)).box }
+            assertEquals(shape.second, composite.second)
+        } finally {
+            bitmaps.values.forEach(Bitmap::recycle)
+        }
         assertEquals(4 to 0, shape)
         assertTrue(combined.first > old.first)
         assertEquals(old.second, combined.second)
+    }
+
+    private enum class Glyph { X, PLUS, MENU, SLASH, DISK, X_WITHOUT_DISK, TWO_X }
+    private enum class Cover { NONE, RIM, TIP, HALF }
+    private data class NativeFixture(
+        val name: String,
+        val width: Int = 720,
+        val x: Double = .50,
+        val y: Double = .915,
+        val glyph: Glyph = Glyph.X,
+        val cover: Cover = Cover.NONE,
+        val radius: Double = .056,
+        val background: Int = Color.rgb(132, 174, 119),
+        val disk: Int = Color.rgb(42, 84, 64),
+        val foreground: Int = Color.rgb(231, 252, 231),
+        val expected: Boolean = true,
+    ) {
+        val height = (width * 2.12).roundToInt()
+        val cx = (width * x).toFloat()
+        val cy = (height * y).toFloat()
+
+        fun render(): Bitmap {
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            canvas.drawColor(background)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+            fun button(x: Float, y: Float, kind: Glyph) {
+                val r = (radius * width).toFloat()
+                val arm = (.012 * width).toFloat()
+                val stroke = (.004 * width).toFloat()
+                if (kind != Glyph.X_WITHOUT_DISK) {
+                    paint.color = disk
+                    canvas.drawCircle(x, y, r, paint)
+                }
+                paint.color = foreground
+                paint.strokeWidth = stroke
+                when (kind) {
+                    Glyph.X, Glyph.X_WITHOUT_DISK -> {
+                        canvas.drawLine(x - arm, y - arm, x + arm, y + arm, paint)
+                        canvas.drawLine(x - arm, y + arm, x + arm, y - arm, paint)
+                    }
+                    Glyph.PLUS -> {
+                        canvas.drawLine(x - arm, y, x + arm, y, paint)
+                        canvas.drawLine(x, y - arm, x, y + arm, paint)
+                    }
+                    Glyph.MENU -> for (row in -1..1) {
+                        val lineY = y + row * arm * .72f
+                        canvas.drawLine(x - arm, lineY, x + arm, lineY, paint)
+                    }
+                    Glyph.SLASH -> canvas.drawLine(x - arm, y + arm, x + arm, y - arm, paint)
+                    Glyph.DISK, Glyph.TWO_X -> Unit
+                }
+                paint.color = background
+                when (cover) {
+                    Cover.NONE -> Unit
+                    Cover.RIM -> canvas.drawRect(x - r, y - r - 1, x - r * .44f, y + r + 1, paint)
+                    Cover.TIP -> canvas.drawRect(x + arm * .72f, y - arm - stroke, x + arm + stroke, y - arm * .70f, paint)
+                    Cover.HALF -> canvas.drawRect(x, y - r - 1, x + r + 1, y + r + 1, paint)
+                }
+            }
+            if (glyph == Glyph.TWO_X) {
+                button(cx - .06f * width, cy, Glyph.X)
+                button(cx + .06f * width, cy, Glyph.X)
+            } else button(cx, cy, glyph)
+            return bitmap
+        }
+    }
+
+    @Test fun comparePreviousAndCompositeOnIdenticalNativeFrames() {
+        assertTrue(OpenCVLoader.initLocal())
+        val threads = Core.getNumThreads()
+        Core.setNumThreads(1)
+        val fixtures = listOf(
+            NativeFixture("native_1220", width = 1220),
+            NativeFixture("small_360", width = 360),
+            NativeFixture("below_blur_boundary", width = 639),
+            NativeFixture("at_blur_boundary", width = 640),
+            NativeFixture("moved", x = .54, y = .944),
+            NativeFixture("darkened", foreground = Color.rgb(151, 170, 151), background = Color.rgb(84, 113, 79),
+                disk = Color.rgb(26, 61, 46)),
+            NativeFixture("grayscale", background = Color.rgb(160, 160, 160), disk = Color.rgb(60, 60, 60),
+                foreground = Color.rgb(230, 230, 230)),
+            NativeFixture("partial_rim", cover = Cover.RIM),
+            NativeFixture("partial_stroke", cover = Cover.TIP),
+            NativeFixture("plus", glyph = Glyph.PLUS, expected = false),
+            NativeFixture("menu", glyph = Glyph.MENU, expected = false),
+            NativeFixture("single_slash", glyph = Glyph.SLASH, expected = false),
+            NativeFixture("empty_disk", glyph = Glyph.DISK, expected = false),
+            NativeFixture("no_disk", glyph = Glyph.X_WITHOUT_DISK, expected = false),
+            NativeFixture("half_covered", cover = Cover.HALF, expected = false),
+            NativeFixture("outside_center", x = .63, expected = false),
+            NativeFixture("outside_vertical_band", y = .83, expected = false),
+            NativeFixture("competing", glyph = Glyph.TWO_X, radius = .044, expected = false),
+        )
+        val images = fixtures.map(NativeFixture::render)
+        data class Measurement(val hits: Int, val falseHits: Int)
+
+        fun benchmark(label: String, detect: (Bitmap) -> GoDetailCloseShape.Result): Measurement {
+            val samples = mutableListOf<Long>()
+            var hits = 0
+            var falseHits = 0
+            repeat(4) { round ->
+                for ((index, fixture) in fixtures.withIndex()) {
+                    val start = System.nanoTime()
+                    val result = detect(images[index])
+                    val elapsed = System.nanoTime() - start
+                    val box = result.box
+                    if (round != 0) {
+                        samples += elapsed
+                    } else {
+                        val localized = box != null &&
+                            abs(box.cx - fixture.cx) <= .012 * fixture.width &&
+                            abs(box.cy - fixture.cy) <= .012 * fixture.width
+                        if (fixture.expected && localized) hits++
+                        if (!fixture.expected && box != null) falseHits++
+                        Log.i("CloseShapeBenchmark", "$label ${fixture.name} expected=${fixture.expected} " +
+                            "localized=$localized box=$box reason=${result.reason} score=${result.score}")
+                    }
+                }
+            }
+            val ordered = samples.sorted()
+            val positive = fixtures.count { it.expected }
+            Log.i("CloseShapeBenchmark", "$label matched=$hits/$positive false=$falseHits/${fixtures.size - positive} " +
+                "median_ms=${ordered[ordered.size / 2] / 1_000_000.0} " +
+                "p95_ms=${ordered[(.95 * ordered.size).roundToInt() - 1] / 1_000_000.0} " +
+                "max_ms=${ordered.last() / 1_000_000.0}")
+            return Measurement(hits, falseHits)
+        }
+
+        try {
+            val previous = benchmark("previous_shape") {
+                val gray = GoButtonTemplateStore.gray(it)
+                val result = PreviousGoDetailCloseShape.find(gray)
+                GoDetailCloseShape.Result(result.box?.let { box ->
+                    val sx = it.width.toDouble() / GoButtonMatcher.WORK_WIDTH
+                    val sy = it.height.toDouble() / gray.height
+                    GoButtonMatcher.Box((box.left * sx).roundToInt(), (box.top * sy).roundToInt(),
+                        (box.right * sx).roundToInt(), (box.bottom * sy).roundToInt())
+                }, result.score, result.reason)
+            }
+            val composite = benchmark("composite_shape", GoDetailCloseShape::find)
+            assertEquals(Measurement(fixtures.count { it.expected }, 0), composite)
+            assertTrue(composite.hits >= previous.hits)
+            assertTrue(composite.falseHits <= previous.falseHits)
+        } finally {
+            images.forEach(Bitmap::recycle)
+            Core.setNumThreads(threads)
+        }
     }
 
     private fun scene(
