@@ -428,7 +428,7 @@ class ScreenCaptureService : Service() {
                 val pendingBoxPage = boxPageRequest.getAndSet(null)
                 if (pendingBoxPage != null) {
                     val (gridCoords, allowRecovery, callback) = pendingBoxPage
-                    readBoxPageFromDimensions(image.width, image.height, gridCoords, allowRecovery, automaticFrame, callback) { l, top, w, h ->
+                    readBoxPageFromDimensions(image.width, image.height, gridCoords, allowRecovery, automaticFrame, "projection", callback) { l, top, w, h ->
                         OverlayIvProcessor.copyRegion(image, l, top, w, h)
                     }
                 }
@@ -1298,7 +1298,7 @@ class ScreenCaptureService : Service() {
                     } ?: return@postDelayed
                     val (bitmap, frame) = fallback
                     if (boxPageRequest.compareAndSet(request, null)) {
-                        readBoxPageFromDimensions(bitmap.width, bitmap.height, grid, allowRecovery, frame, result) { l, t, w, h ->
+                        readBoxPageFromDimensions(bitmap.width, bitmap.height, grid, allowRecovery, frame, "cached_projection", result) { l, t, w, h ->
                             Bitmap.createBitmap(bitmap, l, t, w, h).let {
                                 if (it === bitmap) checkNotNull(it.copy(Bitmap.Config.ARGB_8888, false)) else it
                             }
@@ -1487,6 +1487,7 @@ class ScreenCaptureService : Service() {
         gridCoords: DoubleArray,
         allowRecovery: Boolean,
         frame: ReaderAutoScan.Frame?,
+        captureSource: String,
         callback: (BoxReverseAutoScan.BoxPageResult) -> Unit,
         cropFactory: (Int, Int, Int, Int) -> Bitmap,
     ) {
@@ -1501,19 +1502,26 @@ class ScreenCaptureService : Service() {
         val ocrBounds = android.graphics.Rect(l, ocrTop, r, ocrBottom)
         val scanBitmap = cropFactory(0, ocrTop, width, height - ocrTop)
         BoxGridCpReader.readLines(scanBitmap) { rawLines ->
-            val gridLines = rawLines.mapNotNull { line ->
-                val fullCenterY = ocrTop + line.centerY
-                if (line.centerX !in l until r || fullCenterY !in ocrTop until ocrBottom) null
-                else BoxGridCpReader.RecognizedLine(
-                    line.text,
-                    line.left - l,
-                    line.top,
-                    line.right - l,
-                    line.bottom,
-                )
+            val positioned = BoxGridCpReader.positionCpLines(rawLines)
+            val cropGrid = Rect(l, 0, r, ocrBounds.height())
+            val gridLines = BoxGridCpReader.linesInGrid(positioned, cropGrid)
+            val elements = BoxGridCpReader.extractElementsFromLines(gridLines, ocrBounds.width(), ocrBounds.height())
+            val recognizedRows = BoxGridCpReader.extractRowsFromElements(elements, ocrBounds.width(), ocrBounds.height())
+            val rawSpans = rawLines.map(BoxGridCpReader::cpSpanCount)
+            val columnCounts = (0..2).joinToString("/") { column ->
+                val assigned = elements.count { BoxGridCpReader.columnAt(it.centerX, ocrBounds.width()) == column }
+                val kept = recognizedRows.count { it.cps[column] != null }
+                "$assigned:$kept"
             }
-            val elements = BoxGridCpReader.extractElementsFromLines(gridLines, r - l, ocrBottom - ocrTop)
-            val recognizedRows = BoxGridCpReader.extractRowsFromElements(elements, r - l, ocrBottom - ocrTop)
+            val positionedCp = positioned.filter { BoxGridCpReader.cpSpanCount(it) > 0 }
+            val inGridBand = positionedCp.filter { it.centerY in cropGrid.top until cropGrid.bottom }
+            val leftExcluded = inGridBand.count { it.centerX < cropGrid.left }
+            val rightExcluded = inGridBand.count { it.centerX >= cropGrid.right }
+            val diagnostics = "source=$captureSource frame=${width}x$height ocr=[0,$ocrTop,$width,$height) " +
+                "grid=[$l,$ocrTop,$r,$ocrBottom) lines=${rawLines.size} cpSpans=${rawSpans.sum()} " +
+                "mergedLines=${rawSpans.count { it > 1 }} positioned=${positionedCp.size} " +
+                "outside(L/R/Y)=$leftExcluded/$rightExcluded/${positionedCp.size - inGridBand.size} " +
+                "columnsAssigned:Kept(L/M/R)=$columnCounts"
             val rows = BoxGridCpReader.withOccupiedSlots(
                 recognizedRows, gridLines, r - l, ocrBottom - ocrTop,
             ) { x, y -> scanBitmap.getPixel(l + x, y) }
@@ -1532,7 +1540,10 @@ class ScreenCaptureService : Service() {
                     scanBitmap.getPixel(x, y - ocrTop)
                 }
             }
-            fun pageResult(resultRows: List<BoxGridCpReader.BoxRow>): BoxReverseAutoScan.BoxPageResult {
+            fun pageResult(
+                resultRows: List<BoxGridCpReader.BoxRow>,
+                details: List<String> = listOf(diagnostics),
+            ): BoxReverseAutoScan.BoxPageResult {
                 fun clamp(point: Pair<Float, Float>?): Pair<Float, Float>? = point?.let { (tx, ty) ->
                     tx to ty.coerceIn(t + 10f, (b + topPad).coerceAtMost(height - 10).toFloat())
                 }
@@ -1543,6 +1554,7 @@ class ScreenCaptureService : Service() {
                     } },
                     rowTolerance = ((r - l) * .025f).roundToInt().coerceAtLeast(3),
                     frame = frame,
+                    diagnostics = details,
                 )
             }
             main.post {
@@ -1552,9 +1564,11 @@ class ScreenCaptureService : Service() {
                     if (!allowRecovery) callback(page)
                     else callback(page.copy(recover = { slots, completed ->
                         recoveryStarted = true
-                        BoxGridCpReader.recoverSlots(scanBitmap, l, r - l, ocrBottom - ocrTop, rows, slots) {
+                        val recovery = mutableListOf<String>()
+                        BoxGridCpReader.recoverSlots(scanBitmap, l, r - l, ocrBottom - ocrTop, rows, slots,
+                            report = { recovery.add(it) }) {
                             scanBitmap.recycle()
-                            completed(pageResult(it))
+                            completed(pageResult(it, recovery))
                         }
                     }))
                 } finally {
