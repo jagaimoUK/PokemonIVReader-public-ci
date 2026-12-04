@@ -528,12 +528,22 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             override fun close() {
                 if (!current()) return
-                holdWorkflow?.cancel();holdWorkflow=null;holdObservation=null
                 readerCancelled = null; readerLease++; generation++
+                val hold = holdWorkflow
+                holdWorkflow = null; holdObservation = null
+                val restore = readerOverlayRestore
+                readerOverlayRestore = null
                 stopOverlayCoordinator.releaseReader()
-                visualSession.finish()
-                readerOverlayRestore?.invoke(); readerOverlayRestore = null
-                stopControl.close()
+                try {
+                    hold?.cancel()
+                } finally {
+                    try {
+                        visualSession.finish()
+                        restore?.invoke()
+                    } finally {
+                        stopControl.close()
+                    }
+                }
             }
         }
     }

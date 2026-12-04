@@ -306,6 +306,8 @@ class ReaderOverlayUsabilityTest {
             separateStatusWindow = true,
         )
         assertNull(controls.status.parent)
+        assertNull(controls.actionsView.parent)
+        assertEquals(0, controls.root.childCount)
         assertSame(controls.stop.parent, controls.actionsView)
         assertSame(controls.box?.parent, controls.actionsView)
         controls.box?.visibility = android.view.View.VISIBLE

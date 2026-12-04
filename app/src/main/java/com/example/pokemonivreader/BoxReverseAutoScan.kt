@@ -390,6 +390,9 @@ internal class BoxReverseAutoScan(
     private fun stop(message: String, reason: StopReason) {
         if (stage == Stage.STOPPED) return
         val stoppedAtStage = stage
+        stage = Stage.STOPPED
+        handler.removeCallbacks(tick)
+        handler.removeCallbacks(captureTimeout)
         if (reason == StopReason.COMPLETED) {
             runCatching { port.clearCheckpoint() }
         } else if (reason != StopReason.CP_RESET &&
@@ -414,9 +417,6 @@ internal class BoxReverseAutoScan(
                 )
             )
         }
-        stage = Stage.STOPPED
-        handler.removeCallbacks(tick)
-        handler.removeCallbacks(captureTimeout)
         val resumeHint = if (reason != StopReason.COMPLETED && collectedCps.isNotEmpty() && cpIndex in collectedCps.indices) {
             val ordinal = collectedCps.size - cpIndex
             val nextCp = collectedCps[cpIndex]?.let { "CP$it" } ?: "一覧でCP未認識"
@@ -1025,7 +1025,8 @@ internal class BoxReverseAutoScan(
         }
         port.reviewBoxCps(BoxCpReview(missing, message, !collectionComplete, resolvedTitle)) { decision ->
             if (stage != Stage.REVIEW_BOX_CPS || reviewGeneration != generation) return@reviewBoxCps
-            if (!port.foreground()) {
+            // Reset only changes the local plan, even if GO lost focus while the review was open.
+            if (decision != BoxCpDecision.Reset && !port.foreground()) {
                 stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
                 return@reviewBoxCps
             }

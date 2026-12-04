@@ -12,6 +12,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.example.pokemonivreader.ReaderActionHelp
+import com.example.pokemonivreader.ReaderWindowPair
 import com.example.pokemonivreader.readerStatusLabel
 
 /**
@@ -20,6 +21,7 @@ import com.example.pokemonivreader.readerStatusLabel
  */
 internal class GoAutomationStopOverlay(private val context: Context, private val stop: () -> Unit) {
     private val manager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val windows = ReaderWindowPair(manager)
     internal var actionView: GoStopActionView? = null
         private set
     internal var statusView: GoStopStatusView? = null
@@ -102,13 +104,7 @@ internal class GoAutomationStopOverlay(private val context: Context, private val
             x,
             y + dp(52),
         )
-        val addedAction = runCatching { manager.addView(controls, aParams); true }.getOrDefault(false)
-        if (!addedAction) return false
-        val addedStatus = runCatching { manager.addView(status, sParams); true }.getOrDefault(false)
-        if (!addedStatus) {
-            runCatching { manager.removeViewImmediate(controls) }
-            return false
-        }
+        if (!windows.open(controls, aParams, status, sParams)) return false
         actionView = controls
         statusView = status
         actionParams = aParams
@@ -169,12 +165,11 @@ internal class GoAutomationStopOverlay(private val context: Context, private val
     }
 
     private fun removeWindows() {
-        actionView?.let { runCatching { manager.removeViewImmediate(it) } }
-        statusView?.let { runCatching { manager.removeViewImmediate(it) } }
         actionView = null
         statusView = null
         actionParams = null
         statusParams = null
+        windows.close()
     }
 
     fun close() {
