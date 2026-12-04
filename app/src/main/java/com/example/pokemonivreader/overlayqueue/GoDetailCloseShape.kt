@@ -50,7 +50,8 @@ internal object GoDetailCloseShape {
                         if (cy !in image.height * .84..image.height * .98) continue
                         for (x in row.indices) {
                             val cx = left + x + size / 2.0
-                            if (cx !in image.width * .43..image.width * .57) continue
+                            // Check nearby competitors even just outside the accepted centre band.
+                            if (cx !in image.width * .40..image.width * .60) continue
                             val score = row[x].toDouble()
                             if (!score.isFinite() || score < .68) continue
                             val box = GoButtonMatcher.Box(left + x, top + y, left + x + size, top + y + size)
@@ -61,7 +62,8 @@ internal object GoDetailCloseShape {
                     pattern.release()
                 }
             }
-            val best = candidates.maxByOrNull { it.score } ?: return Result(null, null, "no_cross")
+            val best = candidates.filter { it.box.cx in image.width * .43..image.width * .57 }
+                .maxByOrNull { it.score } ?: return Result(null, null, "no_cross")
             val competing = candidates.filter { candidate ->
                 hypot((candidate.box.cx - best.box.cx).toDouble(), (candidate.box.cy - best.box.cy).toDouble()) >
                     (best.box.right - best.box.left) * .55
@@ -105,6 +107,6 @@ internal object GoDetailCloseShape {
         val surround = intArrayOf(-corner, corner).flatMap { x ->
             intArrayOf(-corner, corner).map { y -> brightness(cx + x, cy + y) }
         }
-        return surround.average() - gaps.average() >= 18
+        return surround.min() - gaps.max() >= 14
     }
 }

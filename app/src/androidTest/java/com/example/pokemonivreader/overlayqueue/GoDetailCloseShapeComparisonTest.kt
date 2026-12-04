@@ -40,14 +40,16 @@ class GoDetailCloseShapeComparisonTest {
             val falseHits = mutableListOf<Boolean>()
             val samples = mutableListOf<Long>()
             repeat(4) { round ->
-                for (frame in frames) {
+                for ((index, frame) in frames.withIndex()) {
                     val before = System.nanoTime()
                     val box = detect(frame)
                     val elapsed = System.nanoTime() - before
                     val target = frame.target
                     if (round == 0) {
-                        if (target == null) falseHits += box != null
-                        else hits += box != null && abs(box.cx - target.first) <= 5 && abs(box.cy - target.second) <= 5
+                        if (target == null) {
+                            falseHits += box != null
+                            if (box != null) Log.i("CloseShapeBenchmark", "$label false_fixture=$index x=${box.cx} y=${box.cy}")
+                        } else hits += box != null && abs(box.cx - target.first) <= 5 && abs(box.cy - target.second) <= 5
                     } else samples += elapsed
                 }
             }
