@@ -95,6 +95,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         internal fun detectedGoLocale(): java.util.Locale? = active?.let {
             it.detectedGoAccessibilityLocale() ?: it.lastObservedGoLocale
         }
+        internal fun activeForeignPipBounds(): List<Rect> = active?.foreignPipBounds().orEmpty()
+        internal fun activeKeyboardBounds(): List<Rect> = active?.keyboardBounds().orEmpty()
 
         private var lastCatchTrialStatus = "停止中"
         internal fun startCatchTrial(pauseReaderOverlay: () -> (() -> Unit)?): Boolean =
@@ -4344,13 +4346,17 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private fun foreignPipOverlaps(bounds: Rect): Boolean = runCatching {
-        windows.any { window ->
-            window.type == AccessibilityWindowInfo.TYPE_APPLICATION && window.isInPictureInPictureMode &&
-                window.root?.packageName?.toString() != GO_PACKAGE &&
-                Rect.intersects(bounds, Rect().also(window::getBoundsInScreen))
+    private fun foreignPipBounds(): List<Rect> = runCatching {
+        windows.mapNotNull { window ->
+            if (window.type == AccessibilityWindowInfo.TYPE_APPLICATION && window.isInPictureInPictureMode &&
+                window.root?.packageName?.toString() != GO_PACKAGE) {
+                Rect().also(window::getBoundsInScreen).takeUnless { it.isEmpty }
+            } else null
         }
-    }.getOrDefault(false)
+    }.getOrDefault(emptyList())
+
+    private fun foreignPipOverlaps(bounds: Rect): Boolean =
+        foreignPipBounds().any { Rect.intersects(bounds, it) }
 
     private fun dispatchDetectedTap(bounds: Rect, duration: Long = 50L,
         knownControl: Boolean = false, finished: ((Boolean) -> Unit)? = null): Boolean {
