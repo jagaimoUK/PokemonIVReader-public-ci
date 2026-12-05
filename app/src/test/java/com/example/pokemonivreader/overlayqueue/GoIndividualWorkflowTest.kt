@@ -80,7 +80,8 @@ class GoIndividualWorkflowTest {
    val visibility = imeVisibility
    return if (visibility == null) scene?.keyboard == true else visibility()
   }
-  override fun closeNameKeyboard(){hides++}
+  override fun closeNameKeyboard(imeVisible: Boolean){hides++; imeVisibilityAtClose += imeVisible}
+  val imeVisibilityAtClose = mutableListOf<Boolean>()
   var editorMatches = false
   var interruptedNameEdit = false
   val recoveredNameEdits = mutableListOf<GoWorkflowPolicy.Box?>()
@@ -612,7 +613,7 @@ class GoIndividualWorkflowTest {
   val hideChecks = p.hides
   p.scene = dialog(keyboard = true).copy(ok = ok)
   tick(3)
-  assertEquals(hideChecks, p.hides)
+  assertTrue(p.hides > hideChecks)
   assertTrue(p.taps.isEmpty())
   p.scene = dialog()
   tick(2)
@@ -697,7 +698,7 @@ class GoIndividualWorkflowTest {
   observation(dialog())
   tick(2)
   assertTrue(p.taps.isEmpty())
-  assertEquals(0, p.hides)
+  assertTrue(p.hides > 0)
   w.cancel()
  }
 
@@ -1254,7 +1255,7 @@ class GoIndividualWorkflowTest {
   val result = mutableListOf<Boolean>()
   val w = run(p, name, result)
   tick(3)
-  assertTrue("on-screen keyboard observation must clear premature closed latch", p.hides > 0)
+  assertTrue("on-screen keyboard evidence must enable keyboard OK", p.hides > 0)
   assertTrue(p.taps.isEmpty())
 
   p.imeVisibility = { true }
@@ -1279,6 +1280,57 @@ class GoIndividualWorkflowTest {
   assertEquals(listOf(true), result)
   assertEquals(listOf(ok, detailMenu, menuTag, prevRow, tagDone), p.taps)
   assertEquals(hidesAfterClose, p.hides)
+ }
+
+ @Test fun failedGoWindowCaptureDoesNotBlockDelayedNameKeyboardOkAndTheRestOfTheSequence() {
+  for (reportedIme in listOf(true, null)) {
+   val p = strictPort(scopedList()).apply { preset = GoIndividualChecks.RELAXED }
+   val result = mutableListOf<Boolean>()
+   val w = run(p, search, result)
+   tick(3)
+   p.scene = detail(nick = "Stunky")
+   tick(2)
+   assertEquals(GoIndividualWorkflow.Stage.NAME_CONFIRM, w.stage)
+   assertEquals(listOf(search to item.search, name to item.nickname), p.entered)
+
+   // The name write beat the IME window listing. Capture started with no IME and was then rejected.
+   p.imeVisibility = { false }
+   p.scene = null
+   p.delayObservation = true
+   tick(2)
+   val captured = checkNotNull(p.deferred)
+   val observations = p.observations
+   p.imeVisibility = { reportedIme }
+   p.delayObservation = false
+   captured(null)
+   tick(2)
+   assertTrue("The verified editor must be offered keyboard OK with IME=$reportedIme", p.hides > 0)
+   assertEquals(setOf(reportedIme == true), p.imeVisibilityAtClose.toSet())
+   assertEquals(observations, p.observations)
+   assertFalse(p.taps.contains(ok))
+
+   p.imeVisibility = { false }
+   p.scene = dialog()
+   tick(2)
+   assertEquals(1, p.taps.count { it == ok })
+   p.nameOkResult!!(true)
+   p.scene = detail().copy(menu = detailMenu)
+   tick(2)
+   assertTrue(p.checkpointed)
+   p.scene = GoWorkflowPolicy.Scene(tag = menuTag)
+   tick(2)
+   p.scene = picker(false)
+   tick(2)
+   p.scene = picker(true)
+   tick(2)
+   p.scene = detail().copy(lines = detail().lines + prevChip)
+   tick(2)
+   p.scene = list()
+   tick(2)
+   assertEquals(listOf(true), result)
+   assertEquals(listOf(card, ok, detailMenu, menuTag, prevRow, tagDone, close), p.taps)
+   assertEquals(listOf(search to item.search, name to item.nickname), p.entered)
+  }
  }
 
  @Test fun aKeyboardThatReappearsAfterAClosedReadingIsAskedToCloseButNeverTapsOkWhileShown() {

@@ -58,16 +58,39 @@ class GoNameKeyboardTest {
         }
     }
 
+    @Test fun unknownImeAllowsOnlyTheVerifiedNativeBarAndDoesNotConsumeItBeforeItAppears() {
+        var now = 0L
+        val run = GoNameKeyboard<String> { now }
+        val port = Fake(null)
+        run.step(port, imeVisible = false)
+        assertTrue(port.actions.isEmpty())
+
+        port.bar = bar
+        port.currentEditor = false
+        run.step(port, imeVisible = false)
+        assertTrue(port.actions.isEmpty())
+
+        port.currentEditor = true
+        run.step(port, imeVisible = false)
+        assertEquals(listOf("click"), port.actions)
+        now = 1_300
+        port.bar = null
+        run.step(port, imeVisible = false)
+        assertEquals(listOf("click"), port.actions)
+        run.step(port, imeVisible = true)
+        assertEquals(listOf("click", "LEARNED_HIDE"), port.actions)
+    }
+
     @Test fun delayedNativeClickIsGivenTimeAndClosurePreventsTouch() {
         var now = 0L
         val run = GoNameKeyboard<String> { now }
         val port = Fake(bar)
-        run.step(port)
+        run.step(port, port.visible)
         now = 1_100
-        run.step(port)
+        run.step(port, port.visible)
         port.visible = false
         now = 1_400
-        run.step(port)
+        run.step(port, port.visible)
         assertEquals(listOf("click"), port.actions)
     }
 
@@ -75,15 +98,15 @@ class GoNameKeyboardTest {
         var now = 0L
         val run = GoNameKeyboard<String> { now }
         val port = Fake(bar).apply { nodeAccepted = false; tapAccepted = false }
-        run.step(port)
+        run.step(port, port.visible)
         assertEquals(listOf("click"), port.actions)
         now = 300
         port.bar = bar.copy(ok = ok.copy(box = ok.box.copy(right = 415)))
-        run.step(port)
+        run.step(port, port.visible)
         now = 600
-        run.step(port)
+        run.step(port, port.visible)
         now = 900
-        run.step(port)
+        run.step(port, port.visible)
         assertEquals(listOf("click", "touch", "LEARNED_HIDE", "VISUAL_HIDE"), port.actions)
     }
 
@@ -91,13 +114,13 @@ class GoNameKeyboardTest {
         var now = 0L
         val run = GoNameKeyboard<String> { now }
         val port = Fake(bar).apply { nodeAccepted = false }
-        run.step(port)
+        run.step(port, port.visible)
         port.bar = bar.copy(ok = ok.copy(node = "replaced"))
         now = 300
-        run.step(port)
+        run.step(port, port.visible)
         now = 600
         port.currentEditor = false
-        run.step(port)
+        run.step(port, port.visible)
         assertEquals(listOf("click", "LEARNED_HIDE"), port.actions)
     }
 
@@ -105,17 +128,17 @@ class GoNameKeyboardTest {
         var now = 0L
         val run = GoNameKeyboard<String> { now }
         val port = Fake(bar)
-        run.step(port)
+        run.step(port, port.visible)
         now = 1_200
-        run.step(port)
+        run.step(port, port.visible)
         now = 3_000
-        run.step(port)
+        run.step(port, port.visible)
         port.onDone!!(true)
         now = 4_000
-        run.step(port)
+        run.step(port, port.visible)
         port.visible = false
         now = 4_400
-        run.step(port)
+        run.step(port, port.visible)
         assertEquals(listOf("click", "touch"), port.actions)
     }
 }

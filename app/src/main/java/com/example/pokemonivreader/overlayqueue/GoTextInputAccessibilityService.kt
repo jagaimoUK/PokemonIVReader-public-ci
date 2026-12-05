@@ -2208,18 +2208,19 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         reserveKeepTag: () -> Boolean, result: (Boolean, String, String) -> Unit,
     ) {
         val editorText = item.nickname.takeIf { checks == null }
-        fun hasVerifiedNameEditor(): Boolean {
-            if (Build.VERSION.SDK_INT < 33 || verifiedEditorTarget != Target.NICKNAME ||
-                !gameInForeground() || !keyboardVisible()) return false
+        fun matchesNameConnection(info: EditorInfo): Boolean {
+            if (Build.VERSION.SDK_INT < 33) return false
             return runCatching {
                 val ime = inputMethod ?: return@runCatching false
-                val editor = ime.currentInputEditorInfo ?: return@runCatching false
-                ime.currentInputStarted && editor === verifiedEditorInfo && editor.packageName == GO_PACKAGE &&
+                ime.currentInputStarted && ime.currentInputEditorInfo === info && info.packageName == GO_PACKAGE &&
                     (editorText == null || ime.currentInputConnection?.getSurroundingText(8192, 8192, 0)?.let {
                         it.offset == 0 && it.text.toString() == editorText
                     } == true)
             }.getOrDefault(false)
         }
+        fun hasVerifiedNameEditor(): Boolean =
+            verifiedEditorTarget == Target.NICKNAME && gameInForeground() && keyboardVisible() &&
+                verifiedEditorInfo?.let(::matchesNameConnection) == true
         var nameProof: NameEditorProof? = null
         var nativeOkUsed: AccessibilityNodeInfo? = null
         lateinit var run: GoIndividualWorkflow
@@ -2242,7 +2243,6 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             if (proof.generation != generation) return "generation_changed"
             if (proof.epoch != nameEditorEpoch) return "focus_epoch_changed"
             if (!gameInForeground()) return "go_not_foreground"
-            if (cleanupImeVisibility() != true && !run.observedNameKeyboard()) return "ime_not_visible"
             if (Build.VERSION.SDK_INT >= 33 && !runCatching {
                     val ime = inputMethod
                     val info = ime?.currentInputEditorInfo
@@ -2251,7 +2251,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 }.getOrDefault(false)) return "ime_editor_mismatch"
             return when (val source = proof.source) {
                 is NameEditorSource.Connection ->
-                    if (verifiedEditorInfo === source.info && hasVerifiedNameEditor()) null else "connection_unverified"
+                    if (matchesNameConnection(source.info)) null else "connection_unverified"
                 is NameEditorSource.Node -> runCatching {
                     val editor = source.editor
                     when {
@@ -2440,7 +2440,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 return sent
             }
             override fun nameKeyboardVisible() = cleanupImeVisibility()
-            override fun closeNameKeyboard() = nicknameKeyboard.step(nameKeyboardPort)
+            override fun closeNameKeyboard(imeVisible: Boolean) {
+                // The GO-window snapshot can be unavailable while the IME window is still listed.
+                nicknameKeyboard.step(nameKeyboardPort, imeVisible || keyboardVisible())
+            }
             override fun verifiedNameEditor() = hasVerifiedNameEditor()
             override fun canRecoverNameEdit(): Boolean {
                 val edit = interruptedNameEdit ?: return false
@@ -3354,10 +3357,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     private fun capturePilotWindow(pilot: IndividualWindowPilot, result: (CapturedFrame?) -> Unit) {
         val lease = generation
         fun current() = individualWindowPilot === pilot && generation == lease
-        fun failed(reason: String, message: String) {
+        fun failed(reason: String, message: String, detail: String = "") {
             if (current()) {
                 pilot.captureIssue = reason
-                traceEvent("CAPTURE_FAILED", "source=GO_WINDOW reason=$reason")
+                traceEvent("CAPTURE_FAILED", "source=GO_WINDOW reason=$reason$detail")
                 observationStatus(message)
             }
             result(null)
@@ -3384,9 +3387,17 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         if (bitmap == null) {
                             failed("bitmap_unavailable", "Pokémon GO単体の画像を展開できません"); return
                         }
-                        if (!current() || !gameInForeground() || snapshot != pilotWindows()) {
+                        val foreground = current() && gameInForeground()
+                        val after = if (foreground) pilotWindows() else null
+                        if (snapshot != after) {
                             bitmap.recycle()
-                            failed("window_or_ime_changed", "撮影中にPokémon GOまたはキーボードの状態が変わりました")
+                            val detail = when {
+                                !foreground -> " foreground_changed=true"
+                                after == null -> " snapshot_unavailable=true"
+                                else -> " game_changed=${game != after.game} dialogs_changed=${snapshot.dialogs != after.dialogs}" +
+                                    " ime_changed=${snapshot.ime != after.ime} ime_before=${snapshot.ime.size} ime_after=${after.ime.size}"
+                            }
+                            failed("window_or_ime_changed", "撮影中にPokémon GOまたはキーボードの状態が変わりました", detail)
                             return
                         }
                         pilot.captureIssue = null
