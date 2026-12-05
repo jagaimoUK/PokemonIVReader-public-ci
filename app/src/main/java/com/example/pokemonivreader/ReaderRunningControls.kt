@@ -3,8 +3,10 @@ package com.example.pokemonivreader
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.util.Log
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
@@ -78,14 +80,69 @@ internal class ReaderRunningControls(
     }
     val root = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        addView(actionsView, LinearLayout.LayoutParams(-2, -2))
         if (!separateStatusWindow) {
+            addView(actionsView, LinearLayout.LayoutParams(-2, -2))
             addView(status, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) })
         }
         addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = Unit
             override fun onViewDetachedFromWindow(v: View) = help.dismiss()
         })
+    }
+}
+
+/** Owns the registrations, including both views on an interrupted add. Main thread only. */
+internal class ReaderWindowPair(private val manager: WindowManager) {
+    private val registered = mutableListOf<View>()
+
+    fun open(
+        actions: View,
+        actionParams: WindowManager.LayoutParams,
+        status: View,
+        statusParams: WindowManager.LayoutParams,
+    ): Boolean {
+        var stage = "actions"
+        try {
+            add(actions, actionParams)
+            stage = "status"
+            add(status, statusParams)
+            return true
+        } catch (error: RuntimeException) {
+            Log.w("ReaderWindowPair", "add $stage: ${error.javaClass.simpleName}")
+            close()
+            return false
+        }
+    }
+
+    private fun add(view: View, params: WindowManager.LayoutParams) {
+        registered += view
+        manager.addView(view, params)
+    }
+
+    fun close() {
+        // Disable touch delivery even if removing one window fails.
+        val entries = registered.listIterator(registered.size)
+        while (entries.hasPrevious()) {
+            val view = entries.previous()
+            view.visibility = View.GONE
+            try {
+                manager.removeViewImmediate(view)
+                entries.remove()
+            } catch (_: IllegalArgumentException) {
+                entries.remove()
+                // WindowManager did not register this view, or already removed it.
+            } catch (error: RuntimeException) {
+                Log.w("ReaderWindowPair", "remove: ${error.javaClass.simpleName}")
+                try {
+                    manager.removeView(view)
+                    entries.remove()
+                } catch (_: IllegalArgumentException) {
+                    entries.remove()
+                } catch (deferred: RuntimeException) {
+                    Log.w("ReaderWindowPair", "deferred remove: ${deferred.javaClass.simpleName}")
+                }
+            }
+        }
     }
 }
 
