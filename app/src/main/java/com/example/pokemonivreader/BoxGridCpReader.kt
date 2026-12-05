@@ -9,6 +9,7 @@ import android.graphics.Rect
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
+import com.example.pokemonivreader.overlayqueue.GoResultCardDetector
 import java.text.Normalizer
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -36,16 +37,26 @@ internal object BoxGridCpReader {
         val height: Int get() = (bottom - top).coerceAtLeast(1)
     }
 
+    enum class Occupancy { OCCUPIED, EMPTY, UNKNOWN }
+
     data class BoxRow(
         val cps: List<Int?>,
         val centerY: Int,
         val occupiedCount: Int = cps.indexOfLast { it != null } + 1,
+        val occupancy: List<Occupancy>? = null,
     ) {
+        fun knownOccupied(column: Int): Boolean =
+            cps.getOrNull(column) != null || occupancy?.getOrNull(column) == Occupancy.OCCUPIED
+
+        fun hasEmptySuffix(): Boolean = occupiedCount in 1..2 &&
+            (occupiedCount..2).all { occupancy?.getOrNull(it) == Occupancy.EMPTY }
+
         fun fill(column: Int, cp: Int): BoxRow {
             if (cps.getOrNull(column) != null) return this
             return copy(
                 cps = List(3) { if (it == column) cp else cps.getOrNull(it) },
                 occupiedCount = maxOf(occupiedCount, column + 1),
+                occupancy = occupancy?.mapIndexed { i, value -> if (i == column) Occupancy.OCCUPIED else value },
             )
         }
     }
@@ -54,7 +65,10 @@ internal object BoxGridCpReader {
 
     fun missingSlots(rows: List<BoxRow>): Set<Slot> = buildSet {
         rows.forEachIndexed { row, value ->
-            val count = if (row < rows.lastIndex) 3 else value.occupiedCount
+            // Earlier rows are packed. On the trailing row an uncertain slot is
+            // recoverable only if a card is visible there or further right.
+            val count = if (row < rows.lastIndex) 3 else if (value.occupancy == null) value.occupiedCount
+                else (0..2).lastOrNull(value::knownOccupied)?.plus(1) ?: 0
             for (column in 0 until count) {
                 if (value.cps.getOrNull(column) == null) add(Slot(row, column))
             }
@@ -240,7 +254,8 @@ internal object BoxGridCpReader {
             if (byColumn.isEmpty()) return@mapNotNull null
             val cps = List(3) { column -> byColumn[column]?.map { it.cp }?.distinct()?.singleOrNull() }
             BoxRow(cps, byColumn.values.flatten().map { it.centerY }.average().roundToInt(),
-                occupiedCount = byColumn.keys.max() + 1)
+                occupiedCount = byColumn.keys.max() + 1,
+                occupancy = List(3) { if (it in byColumn) Occupancy.OCCUPIED else Occupancy.UNKNOWN })
         }
     }
 
@@ -253,6 +268,7 @@ internal object BoxGridCpReader {
         lines: List<RecognizedLine>,
         width: Int,
         height: Int,
+        obscured: List<Rect> = emptyList(),
         pixel: (Int, Int) -> Int,
     ): List<BoxRow> {
         if (width < 30 || height < 30) return rows
@@ -264,11 +280,12 @@ internal object BoxGridCpReader {
             if (!cpLabelOnlyPattern.matches(label)) continue
             val column = columnAt(line.centerX, width) ?: continue
             val index = anchors.indexOfFirst { abs(it.centerY - line.centerY) <= labelRadius }
-            if (index < 0) anchors.add(BoxRow(List(3) { null }, line.centerY, column + 1))
-            else {
-                val row = anchors[index]
-                anchors[index] = row.copy(occupiedCount = maxOf(row.occupiedCount, column + 1))
-            }
+            val row = anchors.getOrNull(index) ?: BoxRow(List(3) { null }, line.centerY)
+            val updated = row.copy(
+                occupiedCount = maxOf(row.occupiedCount, column + 1),
+                occupancy = List(3) { if (it == column || row.knownOccupied(it)) Occupancy.OCCUPIED else Occupancy.UNKNOWN },
+            )
+            if (index < 0) anchors.add(updated) else anchors[index] = updated
         }
         val sorted = anchors.sortedBy { it.centerY }
         // A row between observed labels can be located using the row pitch measured in this image.
@@ -285,41 +302,111 @@ internal object BoxGridCpReader {
                 }
             }
         }
-        fun hasSprite(y: Int, column: Int): Boolean {
-            val top = y + (columnWidth * .19f).roundToInt()
-            val bottom = y + (columnWidth * .49f).roundToInt()
-            if (top < 0 || bottom >= height) return false
-            val left = columnWidth * column
-            val edgeX = (left + columnWidth * .12f).toInt()
-            val step = (columnWidth / 30).toInt().coerceAtLeast(1)
-            var hits = 0
-            var samples = 0
-            for (sy in top until bottom step step) {
-                val background = pixel(edgeX, sy)
-                for (sx in (left + columnWidth * .31f).toInt() until
-                    (left + columnWidth * .69f).toInt() step step) {
-                    val sample = pixel(sx, sy)
-                    val difference = maxOf(
-                        abs((sample ushr 16 and 255) - (background ushr 16 and 255)),
-                        abs((sample ushr 8 and 255) - (background ushr 8 and 255)),
-                        abs((sample and 255) - (background and 255)),
-                    )
-                    if (difference >= 46) hits++
-                    samples++
+        fun imageOccupancy(y: Int, column: Int): Occupancy {
+            val slotWidth = columnWidth
+            val left = columnEdge(column, width)
+            val right = columnEdge(column + 1, width)
+            val labelTop = y - labelRadius
+            val spriteTop = y + (slotWidth * .19f).roundToInt()
+            val spriteBottom = y + (slotWidth * .49f).roundToInt()
+            val hpBottom = y + minOf((slotWidth * .78f).roundToInt(), (pitch ?: Int.MAX_VALUE) - labelRadius)
+            val bandBottom = maxOf(spriteBottom, hpBottom)
+            if (labelTop < 0 || bandBottom >= height ||
+                obscured.any { it.left < right && it.right > left && it.top < bandBottom && it.bottom > labelTop }) {
+                return Occupancy.UNKNOWN
+            }
+
+            val startX = left + (slotWidth * .12f).toInt()
+            val endX = right - (slotWidth * .12f).toInt() - 1
+            val step = (slotWidth / 30).toInt().coerceAtLeast(1)
+            val hpTop = y + (slotWidth * .43f).roundToInt()
+            if (hasHpBar(startX, endX, hpTop, hpBottom, slotWidth, step, pixel)) return Occupancy.OCCUPIED
+
+            // Measure structure against both sides of the slot. A lateral gradient
+            // can differ from a single edge across the whole row without a sprite.
+            var spriteHits = 0
+            var spriteSamples = 0
+            var backgroundOnly = true
+            for (sy in labelTop..bandBottom step step) {
+                val a = pixel(startX, sy)
+                val b = pixel(endX, sy)
+                // A clipped overlay spanning the slot can look flat internally.
+                // Its edge must also agree with the surrounding BOX background.
+                if (column > 0 &&
+                    backgroundContrast(pixel(left - 1, sy), a, b, left - 1 - startX, endX - startX) > 32) {
+                    backgroundOnly = false
+                }
+                if (column < 2 &&
+                    backgroundContrast(pixel(right, sy), a, b, right - startX, endX - startX) > 32) {
+                    backgroundOnly = false
+                }
+                for (sx in (startX + 1) until endX step step) {
+                    val contrast = backgroundContrast(pixel(sx, sy), a, b, sx - startX, endX - startX)
+                    if (contrast > 10) backgroundOnly = false
+                    if (sy in spriteTop until spriteBottom &&
+                        sx in (left + (slotWidth * .31f).toInt())..(left + (slotWidth * .69f).toInt())) {
+                        if (contrast >= 46) spriteHits++
+                        spriteSamples++
+                    }
                 }
             }
-            return hits >= 8 && hits * 8 >= samples
+            return when {
+                spriteHits >= 8 && spriteHits * 8 >= spriteSamples -> Occupancy.OCCUPIED
+                backgroundOnly -> Occupancy.EMPTY
+                else -> Occupancy.UNKNOWN
+            }
         }
+
+        fun evaluate(row: BoxRow): BoxRow {
+            val evidence = List(3) { column ->
+                if (row.knownOccupied(column)) Occupancy.OCCUPIED else imageOccupancy(row.centerY, column)
+            }
+            val occupied = evidence.indexOfLast { it != Occupancy.EMPTY } + 1
+            return row.copy(occupiedCount = occupied, occupancy = evidence)
+        }
+
         if (pitch != null && sorted.isNotEmpty()) {
-            val after = sorted.last().centerY + pitch
-            val before = sorted.first().centerY - pitch
-            if ((0..2).any { hasSprite(after, it) }) candidates.add(BoxRow(List(3) { null }, after))
-            if ((0..2).any { hasSprite(before, it) }) candidates.add(BoxRow(List(3) { null }, before))
+            for (y in listOf(sorted.first().centerY - pitch, sorted.last().centerY + pitch)) {
+                val neighbor = evaluate(BoxRow(List(3) { null }, y))
+                if (neighbor.occupancy?.contains(Occupancy.OCCUPIED) == true) candidates.add(neighbor)
+            }
         }
-        return candidates.sortedBy { it.centerY }.map { row ->
-            val visible = (0..2).lastOrNull { hasSprite(row.centerY, it) }?.plus(1) ?: 0
-            row.copy(occupiedCount = maxOf(row.occupiedCount, visible))
+        return candidates.sortedBy { it.centerY }.map(::evaluate)
+    }
+
+    private fun backgroundContrast(sample: Int, left: Int, right: Int, offset: Int, span: Int): Int {
+        fun residual(shift: Int): Int {
+            val a = left ushr shift and 255
+            val b = right ushr shift and 255
+            val expected = a + (b - a) * offset / span
+            return abs((sample ushr shift and 255) - expected)
         }
+        return maxOf(residual(16), residual(8), residual(0))
+    }
+
+    private fun hasHpBar(
+        left: Int, right: Int, top: Int, bottom: Int, slotWidth: Float, step: Int,
+        pixel: (Int, Int) -> Int,
+    ): Boolean {
+        var barHeight = 0
+        val maxThickness = (slotWidth * .035f).roundToInt().coerceAtLeast(2)
+        val minLength = (slotWidth * .18f).roundToInt()
+        for (y in top until bottom) {
+            var start = left
+            var boundedRun = false
+            for (x in left..right step step) {
+                if (!GoResultCardDetector.isMintHpPixel(pixel(x, y))) {
+                    if (start > left && x - start >= minLength) boundedRun = true
+                    start = x + step
+                }
+            }
+            if (boundedRun) barHeight++
+            else {
+                if (barHeight in 1..maxThickness) return true
+                barHeight = 0
+            }
+        }
+        return false
     }
 
     fun lastCardTapPoint(lastPageRows: List<BoxRow>, gridBounds: Rect): Pair<Float, Float>? {
@@ -452,8 +539,10 @@ internal object BoxGridCpReader {
         private var lastPage: List<BoxRow> = emptyList()
         var lastPageOffset: Int = 0
             private set
+        private var readSlots: Set<Int> = emptySet()
 
-        fun restore(cps: List<Int?>) {
+        fun restore(cps: List<Int?>, protectedSlots: Set<Int> = emptySet()) {
+            readSlots = protectedSlots.toSet()
             allRows.clear()
             allRows.addAll(cps.chunked(3).map { BoxRow(it, 0, it.size) })
             lastPage = emptyList()
@@ -491,9 +580,32 @@ internal object BoxGridCpReader {
             return false
         }
 
-        private fun mergeRows(existing: BoxRow, incoming: BoxRow): BoxRow {
+        private fun canTrimTail(rowIndex: Int, incoming: BoxRow): Boolean {
+            val old = allRows.getOrNull(rowIndex) ?: return false
+            return rowIndex == allRows.lastIndex && incoming.hasEmptySuffix() &&
+                matchedCount(old, incoming) > 0 && !conflicts(old, incoming) &&
+                incoming.occupiedCount < old.occupiedCount &&
+                (incoming.occupiedCount until old.occupiedCount).none { column ->
+                    old.knownOccupied(column) || rowIndex * 3 + column in readSlots
+                }
+        }
+
+        fun canRepairEmptyTail(page: List<BoxRow>, offset: Int): Boolean =
+            page.isNotEmpty() && canTrimTail(offset + page.lastIndex, page.last())
+
+        private fun mergeRow(rowIndex: Int, incoming: BoxRow, alignedTail: Boolean) {
+            val existing = allRows[rowIndex]
+            val trim = alignedTail && canTrimTail(rowIndex, incoming)
             val merged = (0..2).map { c -> existing.cps.getOrNull(c) ?: incoming.cps.getOrNull(c) }
-            return existing.copy(cps = merged, occupiedCount = maxOf(existing.occupiedCount, incoming.occupiedCount))
+            val evidence = List(3) { c ->
+                when {
+                    existing.knownOccupied(c) || incoming.knownOccupied(c) -> Occupancy.OCCUPIED
+                    trim -> incoming.occupancy?.getOrNull(c) ?: Occupancy.UNKNOWN
+                    else -> Occupancy.UNKNOWN
+                }
+            }
+            allRows[rowIndex] = existing.copy(cps = merged, occupancy = evidence,
+                occupiedCount = if (trim) incoming.occupiedCount else maxOf(existing.occupiedCount, incoming.occupiedCount))
         }
 
         fun appendPage(
@@ -506,7 +618,8 @@ internal object BoxGridCpReader {
                 snapshots.add(PageSnapshot(pageIdx, emptyList(), 0, 0, 0, "空ページ"))
                 return 0
             }
-            if (lastPage.isNotEmpty() && pageRows.map { it.cps to it.occupiedCount } == lastPage.map { it.cps to it.occupiedCount }) {
+            if (lastPage.isNotEmpty() && pageRows.map { Triple(it.cps, it.occupiedCount, it.occupancy) } ==
+                lastPage.map { Triple(it.cps, it.occupiedCount, it.occupancy) }) {
                 if (requireOverlap && !sameScreen) {
                     lastPageOffset = -1
                     return 0
@@ -571,7 +684,9 @@ internal object BoxGridCpReader {
             lastPageOffset = allRows.size - overlap - skippedHead
             for (i in 0 until overlap) {
                 val targetIdx = allRows.size - overlap + i
-                allRows[targetIdx] = mergeRows(allRows[targetIdx], pageRows[skippedHead + i])
+                val incomingIndex = skippedHead + i
+                mergeRow(targetIdx, pageRows[incomingIndex],
+                    (requireOverlap || sameScreen) && incomingIndex == pageRows.lastIndex)
             }
             val toAdd = pageRows.drop(skippedHead + overlap)
             allRows.addAll(toAdd)
@@ -592,7 +707,8 @@ internal object BoxGridCpReader {
                 val pairs = (0 until overlap).map { i -> allRows[offset + i] to page[i] }
                 if (pairs.any { (old, new) -> conflicts(old, new) }) return@filter false
                 if (offset + overlap == allRows.size && !allowExtend &&
-                    allRows.last().occupiedCount != page.last().occupiedCount) return@filter false
+                    allRows.last().occupiedCount != page.last().occupiedCount &&
+                    !canRepairEmptyTail(page, offset)) return@filter false
                 val matches = pairs.flatMap { (old, new) ->
                     old.cps.mapIndexedNotNull { column, cp -> cp?.takeIf { new.cps.getOrNull(column) == it } }
                 }
@@ -618,10 +734,13 @@ internal object BoxGridCpReader {
         ): String? {
             if (original.size != incoming.size) return "row_count"
             if (!matchesAt(incoming, offset)) return "plan_conflict"
+            val tailRepair = canRepairEmptyTail(incoming, offset)
             var hasAnchor = false
-            for ((old, new) in original.zip(incoming)) {
+            for ((i, pair) in original.zip(incoming).withIndex()) {
+                val (old, new) = pair
                 if (abs(old.centerY - new.centerY) > maxDrift) return "row_position"
-                if (!fillingOnly && old.occupiedCount != new.occupiedCount) return "occupancy"
+                if (!fillingOnly && old.occupiedCount != new.occupiedCount &&
+                    !(i == incoming.lastIndex && tailRepair)) return "occupancy"
                 hasAnchor = hasAnchor || matchedCount(old, new) > 0
             }
             return if (hasAnchor || original.all { row -> row.cps.all { it == null } }) null else "no_cp_anchor"
@@ -629,7 +748,7 @@ internal object BoxGridCpReader {
 
         fun repairPage(page: List<BoxRow>, offset: Int) {
             val overlap = minOf(page.size, allRows.size - offset)
-            for (i in 0 until overlap) allRows[offset + i] = mergeRows(allRows[offset + i], page[i])
+            for (i in 0 until overlap) mergeRow(offset + i, page[i], i == page.lastIndex)
             allRows.addAll(page.drop(overlap))
             lastPage = page
             lastPageOffset = offset

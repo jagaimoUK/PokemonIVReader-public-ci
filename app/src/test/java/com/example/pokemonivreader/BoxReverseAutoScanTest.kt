@@ -761,6 +761,7 @@ class BoxReverseAutoScanTest {
         var recaptured = rows
         var manualRows = rows
         var localCp: Int? = null
+        var expectedGap = BoxGridCpReader.Slot(0, 1)
         var recaptures = 0
         var localAttempts = 0
         var manualReads = 0
@@ -782,8 +783,11 @@ class BoxReverseAutoScanTest {
         override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
             result(page(rows).copy(recover = { slots, done ->
                 localAttempts++
-                assertEquals(setOf(BoxGridCpReader.Slot(0, 1)), slots)
-                done(page(rows.map { row -> row.copy(cps = listOf(500, localCp, 300)) }))
+                assertEquals(setOf(expectedGap), slots)
+                val cp = localCp
+                done(page(rows.mapIndexed { i, row ->
+                    if (cp != null && i == expectedGap.row) row.fill(expectedGap.column, cp) else row
+                }))
             }))
         }
         override fun recaptureBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
@@ -1160,6 +1164,68 @@ class BoxReverseAutoScanTest {
         unplacedScan.start(unplacedCheckpoint)
         assertEquals("ボックスの位置確認（未認識 0件）", unplacedPort.review!!.title)
         unplacedScan.cancel()
+    }
+
+    private fun confirmedTail(count: Int): BoxGridCpReader.BoxRow = BoxGridCpReader.BoxRow(
+        List(3) { if (it < count) 500 - it * 100 else null }, 150, count,
+        List(3) { if (it < count) BoxGridCpReader.Occupancy.OCCUPIED else BoxGridCpReader.Occupancy.EMPTY },
+    )
+
+    @Test fun partialAndFullBottomRowsStartIvWithoutRequiringTotalCount() {
+        for (count in 1..3) {
+            val port = PartialBoxPort().apply { rows = listOf(confirmedTail(count)) }
+            val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+            scan.start()
+            advance(5_000)
+            assertEquals(count, port.checkpoint?.collectedCps?.size)
+            assertEquals(0, port.recaptures)
+            assertEquals(0, port.localAttempts)
+            assertEquals(if (count < 3) 1 else 2, port.scrolls)
+            assertEquals(1, port.taps)
+            assertEquals(null, port.review)
+            scan.cancel()
+        }
+    }
+
+    @Test fun actualUnreadRightCardRemainsPendingEvenIfTotalMatchesRecognizedCps() {
+        val occupied = BoxGridCpReader.Occupancy.OCCUPIED
+        val row = confirmedTail(2).copy(occupiedCount = 3, occupancy = List(3) { occupied })
+        val port = PartialBoxPort().apply {
+            rows = listOf(row)
+            recaptured = rows
+            expectedGap = BoxGridCpReader.Slot(0, 2)
+        }
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        scan.start(expectedTotalCount = 2)
+        advance(4_000)
+        assertEquals(listOf(500, 400, null), port.checkpoint?.collectedCps)
+        assertEquals(listOf(2), port.review?.missing?.map { it.index })
+        assertEquals(1, port.recaptures)
+        assertEquals(0, port.taps)
+        scan.cancel()
+    }
+
+    @Test fun repairsLegacyFourteenCardPlanFromCurrentAlignedCachedPage() {
+        val top = (101..112).toList()
+        val old = BoxReverseAutoScan.ResumeState(top + listOf(500, 400, null), 14, 1,
+            lastSavedLabel = "保存済み", collectingCps = true, collectionComplete = true, readSlots = setOf(12))
+        val current = listOf(BoxGridCpReader.BoxRow(top.takeLast(3), 70), confirmedTail(2))
+        val port = PartialBoxPort().apply { cachedRows = current }
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        scan.start(old)
+        advance(50)
+        assertEquals(top + listOf(500, 400), port.checkpoint?.collectedCps)
+        assertEquals(13, port.checkpoint?.cpIndex)
+        assertEquals(setOf(12), port.checkpoint?.readSlots)
+        assertEquals(1, port.checkpoint?.saved)
+        assertEquals("保存済み", port.checkpoint?.lastSavedLabel)
+        assertEquals(1, port.cachedReads)
+        assertEquals(0, port.recaptures)
+        assertEquals(0, port.localAttempts)
+        assertEquals(0, port.scrolls)
+        assertEquals(1, port.taps)
+        assertEquals(null, port.review)
+        scan.cancel()
     }
 
     @Test fun partialLastRowSkipsConfirmationScrollAndDuplicateBottomOcrWithMeasuredSpeedup() {
