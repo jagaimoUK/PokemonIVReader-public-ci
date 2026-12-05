@@ -448,7 +448,7 @@ internal class GoIndividualWorkflow(
         fun enterName(text: String, hint: GoNicknameTrigger.Hint?, result: (Boolean, String) -> Unit) =
             enter(GoTextInputAccessibilityService.Target.NICKNAME, text, result)
         fun nameKeyboardVisible(): Boolean?
-        fun closeNameKeyboard() {}
+        fun closeNameKeyboard(imeVisible: Boolean) {}
         fun verifiedNameEditor(): Boolean = false
         fun canRecoverNameEdit(): Boolean = false
         fun hideInterruptedNameKeyboard(): Boolean = false
@@ -521,7 +521,6 @@ internal class GoIndividualWorkflow(
     private var tagVerified = false
     private var keepTagReserved = false
     private var namePhase = false
-    private var nameKeyboardClosed = false
     private var nameOkAttempts = 0
     private var nameOkCompleted: Boolean? = null
     private var nameOkCompletedAt: Long? = null
@@ -555,9 +554,7 @@ internal class GoIndividualWorkflow(
     fun needsResultGeometry(): Boolean = target == GoTextInputAccessibilityService.Target.SEARCH &&
         stage in setOf(Stage.PREPARE, Stage.RESULTS, Stage.DETAIL)
     fun mayCloseNameKeyboard(): Boolean =
-        !closed && stage == Stage.NAME_CONFIRM && !nameKeyboardClosed && now() < deadline
-    fun observedNameKeyboard(): Boolean =
-        !closed && stage == Stage.NAME_CONFIRM && lastScene?.keyboard == true
+        !closed && stage == Stage.NAME_CONFIRM && now() < deadline
 
     fun needsResultRecovery(): Boolean = needsResultGeometry() || stage == Stage.RETURN
     fun allowsResultRecovery(s: GoWorkflowPolicy.Scene): Boolean = checks == null ||
@@ -684,16 +681,13 @@ internal class GoIndividualWorkflow(
             val keyboard = port.nameKeyboardVisible()
             if (keyboard != false) {
                 previousNameOk = null
-                if (keyboard == true) {
-                    lastScene = GoWorkflowPolicy.Scene(keyboard = true)
-                    if (mayCloseNameKeyboard()) port.closeNameKeyboard()
-                }
+                if (keyboard == true) lastScene = GoWorkflowPolicy.Scene(keyboard = true)
+                if (mayCloseNameKeyboard()) port.closeNameKeyboard(imeVisible = keyboard == true)
                 blocked(if (keyboard == true) "名前入力後のキーボードが閉じるのを確認中"
                     else "名前入力後のキーボードの状態を確認中")
                 pump.schedule(220)
                 return
             }
-            nameKeyboardClosed = true
         }
         val remaining = lastObservationAt?.let { OBSERVATION_INTERVAL_MS - (now() - it) } ?: 0L
         if (remaining > 0) { pump.schedule(remaining); return }
@@ -993,14 +987,10 @@ internal class GoIndividualWorkflow(
                 } else enterName(s.nicknameHint)
             }
             Stage.NAME_CONFIRM, Stage.SAVE -> {
-                if (s.keyboard || port.nameKeyboardVisible() != false) {
+                val keyboard = port.nameKeyboardVisible()
+                if (s.keyboard || keyboard != false) {
                     previousNameOk = null
-                    if (s.keyboard && stage == Stage.NAME_CONFIRM) {
-                        // If the keyboard was not yet in the window list when NAME_CONFIRM started,
-                        // an on-screen keyboard observation clears that premature closed reading.
-                        nameKeyboardClosed = false
-                        if (port.nameKeyboardVisible() == false && mayCloseNameKeyboard()) port.closeNameKeyboard()
-                    }
+                    if (mayCloseNameKeyboard()) port.closeNameKeyboard(imeVisible = s.keyboard || keyboard == true)
                     return
                 }
                 if (checks != null && plainDetail(s) && stage == Stage.SAVE) {

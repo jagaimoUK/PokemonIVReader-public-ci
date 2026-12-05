@@ -26,12 +26,12 @@ internal class GoNameKeyboard<T>(private val clock: () -> Long) {
     private var pending = false
     private var readyAt = 0L
 
-    fun step(port: Port<T>) {
+    fun step(port: Port<T>, imeVisible: Boolean) {
         if (pending || clock() < readyAt || !port.ready()) return
         if (!triedBar) {
-            triedBar = true
             val bar = port.findBar()
             if (bar != null) {
+                triedBar = true
                 nodeAttempt = bar
                 // A rejected click still requires a new window observation before a gesture.
                 settled(port.click(bar))
@@ -48,6 +48,8 @@ internal class GoNameKeyboard<T>(private val clock: () -> Long) {
                 return
             }
         }
+        // The verified native bar can be used independently. Generic IME controls need a shown keyboard.
+        if (!imeVisible) return
         val method = Fallback.entries.getOrNull(nextFallback) ?: return
         nextFallback++
         pending = true
