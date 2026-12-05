@@ -73,6 +73,35 @@ class GoCleanupScreenTest {
         assertTrue(GoCleanupScreen.sameSearchSignature(before, jittered))
     }
 
+    @Test fun confirmedNativeOkRefreshesDriftingDisplayAndFirstGoWindowWithoutReadingSearchText() {
+        val results = GoWorkflowPolicy.Scene(list = true, count = 3, visualCount = 3, width = width, height = height,
+            cards = List(3) { GoWorkflowPolicy.Card(300 + it, Box(20 + it * 90, 200, 85 + it * 90, 310)) })
+        val original = List(12) { 18 }
+        val afterOk = List(12) { 9 }
+        val gameWindow = List(12) { 22 }
+        val proof = GoPrevConfirmedSearch(results)
+
+        fun evaluate(before: List<Int>, after: List<Int>, refresh: Boolean, scope: Boolean = true) =
+            GoCleanupSearchGuard.evaluate(scope, true, true, false, true, false, true, before, after, refresh)
+
+        assertFalse(evaluate(original, afterOk, refresh = false).active)
+        val confirmed = evaluate(original, afterOk, proof.canRefreshSignature(results, true, false))
+        assertTrue(confirmed.active)
+        assertEquals(afterOk, confirmed.updatedSignature)
+        val switched = evaluate(afterOk, gameWindow, proof.canRefreshSignature(results, false, true))
+        assertTrue(switched.active)
+        assertEquals(gameWindow, switched.updatedSignature)
+        assertFalse(evaluate(gameWindow, original, proof.canRefreshSignature(results, false, true)).active)
+        assertFalse(evaluate(original, afterOk, refresh = true, scope = false).active)
+
+        val changed = results.copy(cards = results.cards.map { it.copy(cp = 999) })
+        val wrongResults = GoPrevConfirmedSearch(results)
+        assertFalse(wrongResults.canRefreshSignature(changed, true, false))
+        assertFalse(wrongResults.canRefreshSignature(results, false, true))
+        val unknown = results.copy(cards = results.cards.map { it.copy(cp = null) })
+        assertFalse(GoPrevConfirmedSearch(unknown).canRefreshSignature(unknown, true, false))
+    }
+
     @Test fun searchGuardCompletesEmptyConfirmedSearchAcrossRebindSignatureChangeWhileProtectingNonEmpty() {
         val prevSig = listOf(20, 20, 7, 7, 20, 20, 7, 20)
         val driftedSig = listOf(18, 12, 19, 8, 19, 10, 18, 19)
