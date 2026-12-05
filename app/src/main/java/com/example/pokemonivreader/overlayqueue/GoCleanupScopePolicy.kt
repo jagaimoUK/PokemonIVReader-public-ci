@@ -16,6 +16,34 @@ internal object GoCleanupScopePolicy {
     }
 }
 
+/** The verified native OK can change the captured pixels while leaving the same results in view. */
+internal class GoPrevConfirmedSearch(private val submittedResults: GoWorkflowPolicy.Scene) {
+    private var confirmationFrameUsed = false
+    private var windowFrameUsed = false
+
+    fun canRefreshSignature(
+        scene: GoWorkflowPolicy.Scene,
+        confirmationFrame: Boolean,
+        windowCapture: Boolean,
+    ): Boolean {
+        val eligible = if (windowCapture) !windowFrameUsed else confirmationFrame && !confirmationFrameUsed && !windowFrameUsed
+        if (!eligible) return false
+        confirmationFrameUsed = true
+        if (windowCapture) windowFrameUsed = true
+        val same = submittedResults.cards.isNotEmpty() &&
+            submittedResults.visualCount == scene.visualCount &&
+            GoWorkflowPolicy.sameResults(submittedResults, scene, compareLabels = false) &&
+            submittedResults.cards.zip(scene.cards).all { (before, after) ->
+                val beforeLabel = GoWorkflowPolicy.normalized(before.label)
+                val afterLabel = GoWorkflowPolicy.normalized(after.label)
+                if (beforeLabel.isNotEmpty() && afterLabel.isNotEmpty()) beforeLabel == afterLabel
+                else before.cp != null
+            }
+        if (!same) windowFrameUsed = true
+        return same
+    }
+}
+
 /** Coordinates search-bar verification without letting minor visual drift forge a screen switch. */
 internal object GoCleanupSearchGuard {
     data class Decision(
@@ -36,6 +64,7 @@ internal object GoCleanupSearchGuard {
         sceneCountPresent: Boolean,
         previousSignature: List<Int>?,
         currentSignature: List<Int>?,
+        confirmedPrevRefresh: Boolean = false,
     ): Decision {
         if (!scopeValid || !resultsList || !keyboardClosed) {
             return Decision(false, previousSignature, false, false, "scope_or_screen_unready")
@@ -55,6 +84,9 @@ internal object GoCleanupSearchGuard {
             } else {
                 Decision(false, previousSignature, false, false, "missing_search_signature")
             }
+        }
+        if (confirmedPrevRefresh) {
+            return Decision(true, currentSignature, true, true, "confirmed_native_ok")
         }
         if (previousSignature == null) {
             return Decision(true, currentSignature, true, false, "first_signature")

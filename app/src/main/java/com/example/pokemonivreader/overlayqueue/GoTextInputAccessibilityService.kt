@@ -321,6 +321,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     private var sendStoppedByUser = false
     private var sendObservation: GoSendWorkflow.Observation? = null
     private data class PrevObservation(
+        val windowCapture: Boolean,
         val searchSignature: List<Int>? = null,
         val bottomConfirm: GoWorkflowPolicy.Box? = null,
         val emptyResults: Boolean = false,
@@ -1482,6 +1483,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         var searchInvalidated = false
         var searchConfirmed = false
         var bottomOkConfirmed = false
+        var nativeBottomSearch: GoPrevConfirmedSearch? = null
+        var bottomConfirmedAt: Long? = null
         var lastImeTrace: Boolean? = null
         var bottomConfirmation = GoBottomSearchConfirm.Action(SystemClock::elapsedRealtime) { box ->
             dispatchDetectedTap(Rect(box.left, box.top, box.right, box.bottom))
@@ -1519,6 +1522,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         val port = object : GoPrevResetWorkflow.Port {
             override fun foreground(): Boolean {
                 val game = gameInForeground()
+                if (!game) nativeBottomSearch = null
                 if (lastForeground != game) {
                     val owner = if (game) "GO" else if (foregroundOwner() == null) "UNKNOWN" else "OTHER"
                     trace.add(SystemClock.elapsedRealtime(), "PREV_INPUT", "FOREGROUND_CHECK",
@@ -1535,6 +1539,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 searchInvalidated = false
                 searchConfirmed = false
                 bottomOkConfirmed = false
+                nativeBottomSearch = null
+                bottomConfirmedAt = null
                 lastImeTrace = null
                 bottomConfirmation = GoBottomSearchConfirm.Action(SystemClock::elapsedRealtime) { box ->
                     dispatchDetectedTap(Rect(box.left, box.top, box.right, box.bottom))
@@ -1609,10 +1615,16 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     val allowed = readback == (generation to expected) && !searchInvalidated &&
                         gameInForeground() && scene != null && resultsScene(scene) &&
                         (prevObservation?.searchSignature != null || GoWorkflowPolicy.showsPrevSearch(scene, query) || exactNode(expected))
-                    when (bottomConfirmation.advance(bottomOk, allowed, prevObservation?.capturedAt ?: 0L)) {
+                    val observation = prevObservation
+                    if (!bottomOkConfirmed && !bottomConfirmation.active && nativeBottomOk != null &&
+                        allowed && scene != null && observation?.windowCapture == false) {
+                        nativeBottomSearch = GoPrevConfirmedSearch(scene)
+                    }
+                    when (bottomConfirmation.advance(bottomOk, allowed, observation?.capturedAt ?: 0L)) {
                         GoBottomSearchConfirm.State.ABSENT -> Unit
                         GoBottomSearchConfirm.State.CONFIRMED -> {
                             bottomOkConfirmed = true
+                            bottomConfirmedAt = observation?.capturedAt
                             searchConfirmed = true
                             cleanupPreferDisplayCapture = false
                             traceEvent("GO_BOTTOM_OK", "result=confirmed source=${if (nativeBottomOk != null) "native" else "ocr"}")
@@ -1657,6 +1669,13 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 val nodeMatches = exactNode(expected)
                 val emptyNow = scene.list && !scene.keyboard && scene.cards.isEmpty() && scene.visualCount == 0 &&
                     (scene.count == 0 || prevObservation?.emptyResults == true)
+                val observation = prevObservation
+                val keyboardClosed = !scene.keyboard && cleanupImeVisibility() == false
+                val refreshedAfterOk = bottomOkConfirmed && scopeValid && resultsScene(scene) && keyboardClosed &&
+                    observation?.searchSignature != null &&
+                    nativeBottomSearch?.canRefreshSignature(scene,
+                        confirmationFrame = bottomConfirmedAt == observation.capturedAt,
+                        windowCapture = observation.windowCapture) == true
                 val decision = GoCleanupSearchGuard.evaluate(
                     scopeValid = scopeValid,
                     resultsList = resultsScene(scene),
@@ -1666,10 +1685,12 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     emptyConfirmed = emptyNow,
                     sceneCountPresent = scene.count != null,
                     previousSignature = searchSignature,
-                    currentSignature = prevObservation?.searchSignature,
+                    currentSignature = observation?.searchSignature,
+                    confirmedPrevRefresh = refreshedAfterOk,
                 )
                 if (decision.signatureChanged) {
-                    traceEvent("PREV_SEARCH_SIGNATURE", "reason=${decision.reason} empty=$emptyNow")
+                    traceEvent("PREV_SEARCH_SIGNATURE",
+                        "reason=${decision.reason} empty=$emptyNow window=${observation?.windowCapture}")
                 }
                 if (decision.updatedSignature != null) {
                     searchSignature = decision.updatedSignature
@@ -4278,6 +4299,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         allSelected=sendEvidence.allSelected || nativeAllSelected,
                         bottomConfirm=sendEvidence.bottomConfirm?.let(::map))
                     prevObservation = if (needsPrevSearchProof) PrevObservation(
+                        windowCapture = frame.windowId != null,
                         searchSignature = signature,
                         bottomConfirm = bottomConfirmBox?.let(::map),
                         emptyResults = empty,
