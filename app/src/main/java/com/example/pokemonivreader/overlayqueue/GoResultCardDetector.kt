@@ -4,17 +4,20 @@ import kotlin.math.abs
 
 /** Detect thin mint HP bars. A bar locates a card, but never proves its CP or global uniqueness. */
 internal object GoResultCardDetector {
+    fun isMintHpPixel(color: Int): Boolean {
+        val r = color shr 16 and 255
+        val g = color shr 8 and 255
+        val b = color and 255
+        return g >= 160 && g - r >= 45 && g - b >= 20 && b - r >= 20
+    }
+
     fun bars(width: Int, height: Int, pixels: IntArray): List<GoWorkflowPolicy.Box> {
         if (width !in 160..640 || height !in width..width * 4 || pixels.size != width * height) return emptyList()
         val runs = mutableListOf<GoWorkflowPolicy.Box>()
-        fun mint(c: Int): Boolean {
-            val r = c shr 16 and 255; val g = c shr 8 and 255; val b = c and 255
-            return g >= 160 && g - r >= 45 && g - b >= 20 && b - r >= 20
-        }
         for (y in (height * .17f).toInt() until (height * .86f).toInt()) {
             var start = -1
             for (x in 0..width) {
-                val hit = x < width && mint(pixels[y * width + x])
+                val hit = x < width && isMintHpPixel(pixels[y * width + x])
                 if (hit && start < 0) start = x
                 if (!hit && start >= 0) {
                     if (x - start in (width * .055f).toInt()..(width * .24f).toInt())

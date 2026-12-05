@@ -1561,6 +1561,18 @@ class ScreenCaptureService : Service() {
         val ocrTop = (t - topPad).coerceIn(0, height - 1)
         val ocrBottom = (b + bottomPad).coerceIn(ocrTop + 1, height)
         val ocrBounds = android.graphics.Rect(l, ocrTop, r, ocrBottom)
+        @Suppress("DEPRECATION")
+        val display = Point().also {
+            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealSize(it)
+        }
+        val obscured = if (display.x > 0 && display.y > 0) {
+            val sx = width.toFloat() / display.x
+            val sy = height.toFloat() / display.y
+            val readerWindows = listOfNotNull(runningStopRoot, runningStatusRoot).mapNotNull { screenBoundsOf(it, null) }
+            (GoTextInputAccessibilityService.activeForeignPipBounds() + readerWindows)
+                .map { Rect((it.left * sx).toInt() - l, (it.top * sy).toInt() - ocrTop,
+                    (it.right * sx).roundToInt() - l, (it.bottom * sy).roundToInt() - ocrTop) }
+        } else emptyList()
         val scanBitmap = cropFactory(0, ocrTop, width, height - ocrTop)
         BoxGridCpReader.readLines(scanBitmap) { rawLines ->
             val positioned = BoxGridCpReader.positionCpLines(rawLines)
@@ -1584,8 +1596,9 @@ class ScreenCaptureService : Service() {
                 "outside(L/R/Y)=$leftExcluded/$rightExcluded/${positionedCp.size - inGridBand.size} " +
                 "columnsAssigned:Kept(L/M/R)=$columnCounts"
             val rows = BoxGridCpReader.withOccupiedSlots(
-                recognizedRows, gridLines, r - l, ocrBottom - ocrTop,
+                recognizedRows, gridLines, r - l, ocrBottom - ocrTop, obscured,
             ) { x, y -> scanBitmap.getPixel(l + x, y) }
+            val occupancy = rows.lastOrNull()?.occupancy?.joinToString("/") { it.name } ?: "unknown"
             val fullLines = rawLines.map { line ->
                 BoxGridCpReader.RecognizedLine(
                     line.text,
@@ -1603,7 +1616,7 @@ class ScreenCaptureService : Service() {
             }
             fun pageResult(
                 resultRows: List<BoxGridCpReader.BoxRow>,
-                details: List<String> = listOf(diagnostics),
+                details: List<String> = listOf(diagnostics, "lastRowOccupancy=$occupancy"),
             ): BoxReverseAutoScan.BoxPageResult {
                 fun clamp(point: Pair<Float, Float>?): Pair<Float, Float>? = point?.let { (tx, ty) ->
                     tx to ty.coerceIn(t + 10f, (b + topPad).coerceAtMost(height - 10).toFloat())

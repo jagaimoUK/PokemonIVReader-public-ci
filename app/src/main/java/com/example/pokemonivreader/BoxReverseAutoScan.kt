@@ -257,7 +257,7 @@ internal class BoxReverseAutoScan(
             reviewAfterUnplacedPage = resumeState.pendingPage
             val oldSuffix = (cpIndex + 1 until collectedCps.size).toSet()
             readSlots.addAll(resumeState.readSlots ?: oldSuffix.takeIf { it.size == saved }.orEmpty())
-            collector.restore(collectedCps)
+            collector.restore(collectedCps, readSlots)
             // Saved gaps have already reached the user or were interrupted during recovery.
             attempted.addAll(collectedCps.indices.filter { collectedCps[it] == null })
             collectingCps = resumeState.collectingCps || collectedCps.getOrNull(cpIndex).let { cp ->
@@ -276,7 +276,12 @@ internal class BoxReverseAutoScan(
                 val target = nextPendingIndex().takeIf { it >= 0 }?.let {
                     "\n個体値読み取りの次の目印: " + BoxReverseCheckpoint.missingCpPosition(collectedCps, it)
                 }.orEmpty()
-                reviewBoxCps("Pokémon GOで同じボックス一覧を開き、目印が見える画面から再収集してください。$target")
+                val guide = "Pokémon GOで同じボックス一覧を開き、目印が見える画面から再収集してください。$target"
+                val lastRow = collectedCps.takeLast((collectedCps.size - 1).mod(3) + 1)
+                if (lastRow.lastOrNull() == null && lastRow.any { it != null } &&
+                    !uncollectedPage && !reviewAfterUnplacedPage) {
+                    restoreCollectionPosition(repairEmptyTailOnly = true, fallbackGuide = guide)
+                } else reviewBoxCps(guide)
                 return
             }
             port.showReturnToBox(true)
@@ -311,7 +316,7 @@ internal class BoxReverseAutoScan(
         currentPageFrame = null
         currentPageOffset = null
         unplacedCurrentPage = false
-        collector.restore(collectedCps)
+        collector.restore(collectedCps, readSlots)
         candidate = null
         checkingResumeTarget = false
         appraisalBeforeHold = null
@@ -722,23 +727,24 @@ internal class BoxReverseAutoScan(
             port.archiveCheckpoint(candidate)
             return null
         }
+        val oldSuffix = (candidate.cpIndex + 1 until candidate.collectedCps.size).toSet()
+        val savedSlots = candidate.readSlots ?: oldSuffix.takeIf { it.size == candidate.saved }.orEmpty()
         val probe = BoxGridCpReader.Collector()
-        probe.restore(candidate.collectedCps)
+        probe.restore(candidate.collectedCps, savedSlots)
         val offset = probe.locatePage(page.rows, allowExtend = !candidate.collectionComplete)
         if (offset == null) {
             port.archiveCheckpoint(candidate)
             return null
         }
-        collector.restore(candidate.collectedCps)
+        collector.restore(candidate.collectedCps, savedSlots)
         collector.repairPage(page.rows, offset)
         saved = candidate.saved
         lastSavedLabel = candidate.lastSavedLabel
         collectionComplete = candidate.collectionComplete
         uncollectedPage = candidate.uncollectedPage
         reviewAfterUnplacedPage = candidate.pendingPage
-        val oldSuffix = (candidate.cpIndex + 1 until candidate.collectedCps.size).toSet()
         readSlots.clear()
-        readSlots.addAll(candidate.readSlots ?: oldSuffix.takeIf { it.size == candidate.saved }.orEmpty())
+        readSlots.addAll(savedSlots)
         attempted.clear()
         val restored = collector.flattenedCps()
         attempted.addAll(restored.indices.filter { restored[it] == null })
@@ -834,6 +840,7 @@ internal class BoxReverseAutoScan(
         unplacedCurrentPage = offset == null
         reviewAfterUnplacedPage = unplacedCurrentPage
         collectedCps = collector.flattenedCps()
+        attempted.removeAll { it >= collectedCps.size }
         lastTapPoint = if (offset == null) null else page.lastTapPoint
         cpIndex = nextPendingIndex()
         if (collectedCps.isNotEmpty() || unplacedCurrentPage) runCatching { saveProgress() }
@@ -941,7 +948,10 @@ internal class BoxReverseAutoScan(
         }
     }
 
-    private fun restoreCollectionPosition() {
+    private fun restoreCollectionPosition(
+        repairEmptyTailOnly: Boolean = false,
+        fallbackGuide: String? = null,
+    ) {
         stage = Stage.READING_BOX_PAGE
         handler.postDelayed(captureTimeout, 20_000L)
         port.readCachedBoxPage { page ->
@@ -955,28 +965,27 @@ internal class BoxReverseAutoScan(
             val currentFrame = port.frame()
             val offset = page?.let { collector.locatePage(it.rows) }
             val ready = page != null && frame != null && currentFrame?.sameBoxViewport(frame) == true && offset != null &&
-                if (collectionComplete) {
-                    collector.repairPage(page.rows, offset)
-                    true
-                } else {
-                    collector.reachesTail(page.rows, offset)
+                when {
+                    repairEmptyTailOnly -> collector.canRepairEmptyTail(page.rows, offset)
+                    collectionComplete -> true
+                    else -> collector.reachesTail(page.rows, offset) || collector.canRepairEmptyTail(page.rows, offset)
                 }
             if (ready) {
                 val matchedPage = page!!
                 val matchedFrame = frame!!
                 val matchedOffset = offset!!
-                if (!collectionComplete) collector.repairPage(matchedPage.rows, matchedOffset)
+                collector.repairPage(matchedPage.rows, matchedOffset)
                 usePage(matchedPage, matchedFrame, matchedOffset)
                 if (collectionComplete) {
-                    if (visibleTarget() != null || nextPendingIndex() < 0) startIvFromPage()
-                    else reviewBoxCps(collectionPositionGuide())
+                    if (canAutoStartAfterRepair()) startIvFromPage()
+                    else reviewBoxCps(fallbackGuide ?: collectionPositionGuide())
                 } else if (checkingBottom) {
                     afterRecovery()
                 } else {
                     scrollFrom(matchedPage, matchedFrame)
                 }
             } else {
-                reviewBoxCps(collectionPositionGuide())
+                reviewBoxCps(fallbackGuide ?: collectionPositionGuide())
             }
         }
     }

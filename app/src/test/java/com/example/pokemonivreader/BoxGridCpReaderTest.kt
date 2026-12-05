@@ -234,6 +234,78 @@ class BoxGridCpReaderTest {
             BoxGridCpReader.missingSlots(occupied))
     }
 
+    @Test fun smoothGradientDoesNotPopulateEmptyTrailingSlots() {
+        val cp = listOf(501, 402, 303)
+        for (count in 1..3) {
+            val row = BoxGridCpReader.BoxRow(List(3) { if (it < count) cp[it] else null }, 290)
+            val observed = BoxGridCpReader.withOccupiedSlots(listOf(row), emptyList(), 900, 630) { x, _ ->
+                // The old one-edge comparison saw >46 levels of contrast in the right column.
+                val tone = 25 + (x - 600).coerceAtLeast(0) * 3 / 4
+                0xff000000.toInt() or (tone shl 16) or (tone shl 8) or tone
+            }.single()
+            assertEquals(count, observed.occupiedCount)
+            assertEquals(count < 3, observed.hasEmptySuffix())
+            assertTrue(BoxGridCpReader.missingSlots(listOf(observed)).isEmpty())
+        }
+    }
+
+    @Test fun hpBarEstablishesAnUnreadCardAndCoveredOrClippedSuffixRemainsUncertain() {
+        val input = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, null), 270))
+        val background = 0xffeeeeee.toInt()
+        val withHp = BoxGridCpReader.withOccupiedSlots(input, emptyList(), 900, 620) { x, y ->
+            if (y in 436..438 && x in 695..804) 0xff60d9a5.toInt() else background
+        }
+        assertEquals(BoxGridCpReader.Occupancy.OCCUPIED, withHp.single().occupancy?.last())
+        assertEquals(setOf(BoxGridCpReader.Slot(0, 2)), BoxGridCpReader.missingSlots(withHp))
+        val covered = BoxGridCpReader.withOccupiedSlots(
+            input, emptyList(), 900, 620, listOf(Rect(615, 245, 890, 506)),
+        ) { _, _ -> background }
+        val clipped = BoxGridCpReader.withOccupiedSlots(input, emptyList(), 900, 380) { _, _ -> background }
+        val indistinct = BoxGridCpReader.withOccupiedSlots(input, emptyList(), 900, 620) { x, y ->
+            if (y in 337..405 && x in 708..786) 0xffdddddd.toInt() else background
+        }
+        for (rows in listOf(covered, clipped, indistinct)) {
+            assertEquals(BoxGridCpReader.Occupancy.UNKNOWN, rows.single().occupancy?.last())
+            assertEquals(3, rows.single().occupiedCount)
+            assertFalse(rows.single().hasEmptySuffix())
+            assertTrue(BoxGridCpReader.missingSlots(rows).isEmpty())
+        }
+    }
+
+    @Test fun trimsOnlyAnAnchoredEmptySuffixAndPreservesConflictingEvidence() {
+        val previous = BoxGridCpReader.BoxRow(listOf(501, 402, null), 270, 3)
+        val empty = BoxGridCpReader.Occupancy.EMPTY
+        val occupied = BoxGridCpReader.Occupancy.OCCUPIED
+        val current = previous.copy(occupiedCount = 2, occupancy = listOf(occupied, occupied, empty))
+        val collector = BoxGridCpReader.Collector()
+        collector.appendPage(listOf(previous))
+        collector.appendPage(listOf(current), requireOverlap = true)
+        assertEquals(listOf(501, 402), collector.flattenedCps())
+        assertTrue(collector.reachesTail(listOf(current), 0))
+
+        for ((old, protected) in listOf(
+            listOf(501, 402, 303) to emptySet(),
+            listOf(501, 402, null) to setOf(2),
+        )) {
+            collector.restore(old, protected)
+            assertNull(collector.locatePage(listOf(current)))
+            assertEquals(old, collector.flattenedCps())
+        }
+
+        val confirmedThird = previous.copy(occupancy = listOf(occupied, occupied, occupied))
+        collector.restore(emptyList())
+        collector.appendPage(listOf(confirmedThird))
+        collector.appendPage(listOf(current), requireOverlap = true)
+        assertEquals(listOf(501, 402, null), collector.flattenedCps())
+
+        collector.restore(listOf(501, 402, null, 501, 402, null))
+        assertNull(collector.locatePage(listOf(current)))
+        collector.restore(listOf(501, null, null))
+        val singleAnchor = current.copy(cps = listOf(501, null, null), occupiedCount = 1,
+            occupancy = listOf(occupied, empty, empty))
+        assertNull(collector.locatePage(listOf(singleAnchor)))
+    }
+
     @Test fun uniqueScrolledPageFillsOnlyItsGapAndRejectsDuplicateAnchorsReordersAndDeletion() {
         val collector = BoxGridCpReader.Collector()
         collector.restore(listOf(101, null, 300, 101, null, 300, 800, 801, 802))
