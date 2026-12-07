@@ -972,6 +972,7 @@ class ScreenCaptureService : Service() {
             }
         }
         resumePopup?.dismiss()
+        clearBoxReferenceCache()
         val message = if (checkpoint.clear()) "CPリストをリセットしました" else "CPリストをリセットできませんでした"
         updateNotification(message)
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
@@ -1305,9 +1306,12 @@ class ScreenCaptureService : Service() {
                 requestBoxPage(allowRecovery = false, allowCached = false, result = result)
 
             override fun readManualBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) =
-                requestBoxPage(allowRecovery = false, allowCached = false, result = result)
+                requestBoxPage(allowRecovery = true, allowCached = true, cachedFallbackDelayMs = 350L, result = result)
 
-            override fun resetCpList(): Boolean = boxCheckpoint.clear()
+            override fun resetCpList(): Boolean {
+                clearBoxReferenceCache()
+                return boxCheckpoint.clear()
+            }
 
             override fun readCachedBoxPage(result: (BoxReverseAutoScan.BoxPageResult?) -> Unit) {
                 val grid = boxGrid ?: return result(null)
@@ -1342,6 +1346,7 @@ class ScreenCaptureService : Service() {
             private fun requestBoxPage(
                 allowRecovery: Boolean,
                 allowCached: Boolean,
+                cachedFallbackDelayMs: Long = 250L,
                 result: (BoxReverseAutoScan.BoxPageResult) -> Unit,
             ) {
                 val grid = boxGrid ?: run {
@@ -1363,7 +1368,7 @@ class ScreenCaptureService : Service() {
                     } finally {
                         bitmap.recycle()
                     }
-                }, 250L)
+                }, cachedFallbackDelayMs)
             }
             override fun scrollBoxDown(result: (Boolean) -> Unit) = control.scrollBox(false, false, result)
             override fun scrollBox(up: Boolean, careful: Boolean, result: (Boolean) -> Unit) =
@@ -1440,6 +1445,7 @@ class ScreenCaptureService : Service() {
                 ))
             }
             override fun clearCheckpoint() {
+                clearBoxReferenceCache()
                 boxCheckpoint.clear()
             }
             override fun hint(message: String) {
@@ -1463,6 +1469,32 @@ class ScreenCaptureService : Service() {
                     boxCheckpoint.saveLastScanReport(summary.verificationReport)
                 }
             }
+            override fun recordBoxAttempt(attempt: BoxReverseAutoScan.BoxAttemptLog) {
+                runCatching {
+                    readerDiagnostics.recordBoxEvent(
+                        ReaderDiagnostics.BoxEventInput(
+                            attemptId = attempt.attemptId,
+                            sessionId = attempt.sessionId,
+                            kind = attempt.kind,
+                            stage = attempt.stage.name,
+                            reason = attempt.reason,
+                            automatic = automation,
+                            collected = attempt.collected,
+                            missing = attempt.missing,
+                            saved = attempt.saved,
+                            nextIndex = attempt.nextIndex,
+                            trace = attempt.trace,
+                            failed = attempt.failed,
+                            userStop = attempt.userStop,
+                        )
+                    )
+                }
+            }
+            override fun latestBoxDiagnosticLog(): String? =
+                runCatching { readerDiagnostics.latestRelatedBundleReport(boxCheckpoint.loadLastScanReport()) }.getOrNull()
+            override fun openBoxLogs() {
+                openUnifiedReaderAndBoxLogs()
+            }
             fun formatStopLog(message: String, savedBox: BoxReverseCheckpoint.State?): String {
                 val ts = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.US)
                     .format(java.util.Date())
@@ -1485,8 +1517,10 @@ class ScreenCaptureService : Service() {
                 val cpReport = summary?.verificationReport ?: boxCheckpoint.loadLastScanReport()
                 val popup = resumePopup ?: ReaderResumePopup(this).also { resumePopup = it }
                 if (summary?.reason == BoxReverseAutoScan.StopReason.CP_RESET) {
+                    clearBoxReferenceCache()
                     Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
                 } else if (completed) {
+                    clearBoxReferenceCache()
                     val isUnbounded = resumeState?.unboundedReverse == true
                     popup.showBoxCompleted(
                         savedCount = summary?.savedCount ?: port.lastSaved,
@@ -1509,13 +1543,16 @@ class ScreenCaptureService : Service() {
                     )
                 } else {
                     val savedBox = boxCheckpoint.load()
-                    val stopLog = port.formatStopLog(message, savedBox)
+                    val bundleLog = runCatching { readerDiagnostics.latestRelatedBundleReport(cpReport) }.getOrNull()
+                    val fallbackStop = port.formatStopLog(message, savedBox)
+                    val stopLog = if (!bundleLog.isNullOrBlank()) "$fallbackStop\n\n$bundleLog" else fallbackStop
                     if (savedBox != null) {
                         popup.showBoxResume(
                             state = savedBox,
                             stopReasonText = summary?.reasonDetail ?: message,
                             stopLog = stopLog,
                             cpReport = cpReport,
+                            onOpenLogs = { openUnifiedReaderAndBoxLogs() },
                             onResume = { resumeTarget -> startBoxReverseReading(resumeTarget.toResumeState()) },
                             onReset = { resetSavedBoxList(boxCheckpoint) },
                             onSkip = {
@@ -1531,7 +1568,13 @@ class ScreenCaptureService : Service() {
                             }
                         )
                     } else {
-                        popup.showStopLogOnly("ボックス読取 停止", message, stopLog, cpReport = cpReport)
+                        popup.showStopLogOnly(
+                            title = "ボックス読取 停止",
+                            message = message,
+                            stopLog = stopLog,
+                            cpReport = cpReport,
+                            onOpenLogs = { openUnifiedReaderAndBoxLogs() },
+                        )
                     }
                 }
         }
@@ -1540,6 +1583,77 @@ class ScreenCaptureService : Service() {
             if (automation && resumeState == null && !appendToSession) session.beginReading()
             scan.start(resumeState, candidatePlan, expectedTotalCount)
         }
+    }
+
+    private fun openUnifiedReaderAndBoxLogs() {
+        val lastReport = BoxReverseCheckpoint(this).loadLastScanReport()
+        DiagnosticLogDialog.showReaderAndBoxLogs(
+            context = this,
+            diagnostics = readerDiagnostics,
+            lastScanReport = lastReport,
+        ) {
+            startActivity(
+                Intent(this, ReaderDiagnosticExportActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+
+    private fun boxReferenceDir(): File = File(cacheDir, "box_cp_refs")
+
+    private fun clearBoxReferenceCache() {
+        runCatching {
+            boxReferenceDir().listFiles()?.forEach { it.delete() }
+        }
+    }
+
+    private fun saveBoxReferenceSnapshot(
+        scanBitmap: Bitmap,
+        gridLeft: Int,
+        gridWidth: Int,
+        gridHeight: Int,
+        rows: List<BoxGridCpReader.BoxRow>,
+    ): BoxReverseAutoScan.BoxReferenceSnapshot? {
+        if (rows.isEmpty() || gridWidth < 30 || gridHeight < 30 || scanBitmap.isRecycled) return null
+        return runCatching {
+            val dir = boxReferenceDir().apply { mkdirs() }
+            val existing = dir.listFiles()?.sortedBy { it.lastModified() } ?: emptyList()
+            if (existing.size >= 12) existing.take(existing.size - 11).forEach { it.delete() }
+            val crop = Bitmap.createBitmap(scanBitmap, gridLeft, 0, gridWidth, gridHeight.coerceAtMost(scanBitmap.height))
+            val targetWidth = min(540, gridWidth)
+            val targetHeight = max(1, (crop.height.toFloat() * targetWidth / crop.width).roundToInt())
+            val scaled = if (targetWidth < crop.width) {
+                Bitmap.createScaledBitmap(crop, targetWidth, targetHeight, true).also { crop.recycle() }
+            } else crop
+            val nowMs = System.currentTimeMillis()
+            val file = File(dir, "box_ref_${nowMs}_${System.nanoTime() and 0xffff}.jpg")
+            try {
+                FileOutputStream(file).use { out ->
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
+                }
+            } finally {
+                scaled.recycle()
+            }
+            val columnWidth = gridWidth / 3f
+            val labelRadius = (columnWidth * .125f).coerceAtLeast(8f)
+            val slotTargetRects = mutableMapOf<Pair<Int, Int>, FloatArray>()
+            val slotLabelRects = mutableMapOf<Pair<Int, Int>, FloatArray>()
+            val gh = gridHeight.coerceAtLeast(1).toFloat()
+            val gw = gridWidth.coerceAtLeast(1).toFloat()
+            for (r in rows.indices) {
+                val cy = rows[r].centerY.toFloat()
+                val top = ((cy - labelRadius) / gh).coerceIn(0f, 0.98f)
+                val labelBottom = ((cy + labelRadius) / gh).coerceIn(top + 0.02f, 1f)
+                val cardBottom = ((cy + columnWidth * 0.78f) / gh).coerceIn(labelBottom, 1f)
+                for (c in 0..2) {
+                    val left = (BoxGridCpReader.columnEdge(c, gridWidth) / gw).coerceIn(0f, 0.98f)
+                    val right = (BoxGridCpReader.columnEdge(c + 1, gridWidth) / gw).coerceIn(left + 0.02f, 1f)
+                    slotTargetRects[r to c] = floatArrayOf(left, top, right, cardBottom)
+                    slotLabelRects[r to c] = floatArrayOf(left, top, right, labelBottom)
+                }
+            }
+            BoxReverseAutoScan.BoxReferenceSnapshot(file.absolutePath, nowMs, slotTargetRects, slotLabelRects)
+        }.getOrNull()
     }
 
     private fun readBoxPageFromDimensions(
@@ -1614,6 +1728,7 @@ class ScreenCaptureService : Service() {
                     scanBitmap.getPixel(x, y - ocrTop)
                 }
             }
+            val refSnapshot = saveBoxReferenceSnapshot(scanBitmap, l, r - l, ocrBottom - ocrTop, rows)
             fun pageResult(
                 resultRows: List<BoxGridCpReader.BoxRow>,
                 details: List<String> = listOf(diagnostics, "lastRowOccupancy=$occupancy"),
@@ -1629,6 +1744,7 @@ class ScreenCaptureService : Service() {
                     rowTolerance = ((r - l) * .025f).roundToInt().coerceAtLeast(3),
                     frame = frame,
                     diagnostics = details,
+                    referenceSnapshot = refSnapshot,
                 )
             }
             main.post {

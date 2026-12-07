@@ -260,4 +260,116 @@ internal object DiagnosticLogDialog {
         }
         return dialog
     }
+
+    fun showReaderAndBoxLogs(
+        context: Context,
+        diagnostics: ReaderDiagnostics,
+        lastScanReport: String?,
+        export: () -> Unit,
+    ): AlertDialog {
+        val allItems = diagnostics.itemsForFilter(ReaderDiagnostics.LogFilter.ALL, lastScanReport)
+        val stopItems = diagnostics.itemsForFilter(ReaderDiagnostics.LogFilter.STOP, lastScanReport)
+        val boxItems = diagnostics.itemsForFilter(ReaderDiagnostics.LogFilter.BOX, lastScanReport)
+        val bundleReport = diagnostics.latestRelatedBundleReport(lastScanReport)
+
+        fun tabTitle(base: String, items: List<GoAutomationMetrics.StopLogItem>): String {
+            val stars = items.count { it.starred }
+            return if (stars > 0) "$base（★$stars）" else base
+        }
+
+        val filters = listOf(
+            tabTitle("すべて", allItems) to allItems,
+            tabTitle("停止", stopItems) to stopItems,
+            tabTitle("BOX", boxItems) to boxItems,
+        )
+        val density = context.resources.displayMetrics.density
+        fun dp(v: Int) = (v * density).toInt()
+        val tabs = LinearLayout(context)
+        val contentContainer = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(context).apply { addView(contentContainer) }
+        var selected = 0
+        val buttons = filters.map { (title, _) -> Button(context).apply { text = title; isAllCaps = false } }
+
+        fun fullTextFor(index: Int): String {
+            val items = filters[index].second
+            return if (items.isNotEmpty()) items.joinToString("\n\n") { it.detail }
+            else "該当するログはありません"
+        }
+
+        fun select(index: Int) {
+            selected = index
+            contentContainer.removeAllViews()
+            val items = filters[index].second
+            if (items.isNotEmpty()) {
+                val hint = if (bundleReport != null) {
+                    "★ が付いた行すべてが最新停止・BOX工程の調査に関連します。上の「★ 最新関連ログをすべてコピー」で一括コピー、各行タップで1件コピーできます（新しい順）"
+                } else {
+                    "行をタップすると詳細を展開し、その1件分をコピーします（新しい順）"
+                }
+                contentContainer.addView(buildEntryList(context, items, hint))
+            } else {
+                contentContainer.addView(TextView(context).apply {
+                    text = "該当するログはありません"
+                    textSize = 13f
+                    setPadding(dp(12), dp(12), dp(12), dp(12))
+                })
+            }
+            buttons.forEachIndexed { i, button ->
+                button.isSelected = i == index
+                button.isEnabled = i != index
+            }
+            scroll.scrollTo(0, 0)
+        }
+
+        buttons.forEachIndexed { i, button ->
+            button.setOnClickListener { select(i) }
+            tabs.addView(button, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+
+        fun copyButton(label: String, report: () -> Pair<String, String>) = Button(context).apply {
+            text = label
+            isAllCaps = false
+            setOnClickListener {
+                val (title, content) = report()
+                ClipboardCopy.write(context, title, content)
+                android.widget.Toast.makeText(context, "ログをコピーしました", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        val toolbar = LinearLayout(context)
+        toolbar.addView(
+            copyButton("表示中をコピー") { filters[selected].first to fullTextFor(selected) },
+            LinearLayout.LayoutParams(0, -2, 1f),
+        )
+        if (!lastScanReport.isNullOrBlank()) {
+            toolbar.addView(
+                copyButton("BOXリストをコピー") { "ボックスCP読み取りリスト" to lastScanReport },
+                LinearLayout.LayoutParams(0, -2, 1f),
+            )
+        }
+
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(tabs)
+            if (!bundleReport.isNullOrEmpty()) {
+                addView(
+                    copyButton("★ 最新関連ログをすべてコピー") { "★ 最新読み取り・BOX関連ログ" to bundleReport },
+                    LinearLayout.LayoutParams(-1, -2),
+                )
+            }
+            addView(toolbar)
+            addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        select(0)
+        return AlertDialog.Builder(context)
+            .setTitle("読み取り停止・BOXログ")
+            .setView(body)
+            .setPositiveButton("閉じる", null)
+            .setNeutralButton("ログを出力") { _, _ -> export() }
+            .create()
+            .also {
+                it.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                it.show()
+            }
+    }
 }

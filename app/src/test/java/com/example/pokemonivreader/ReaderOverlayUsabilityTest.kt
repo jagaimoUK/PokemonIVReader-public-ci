@@ -344,5 +344,75 @@ class ReaderOverlayUsabilityTest {
         }
         assertEquals(false, ReaderStopOverlayBridge.avoidTapOverlap(sampleRect))
     }
+
+    @Test fun boxGapMinimapReplacesProseSupportsResizeAndShowsReferenceScreenshot() {
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)
+        fun collectViews(v: android.view.View): List<android.view.View> =
+            listOf(v) + if (v is android.view.ViewGroup) (0 until v.childCount).flatMap { collectViews(v.getChildAt(it)) } else emptyList()
+
+        val tempImage = java.io.File.createTempFile("box_ref_test", ".jpg", activity.cacheDir)
+        val bmp = android.graphics.Bitmap.createBitmap(120, 120, android.graphics.Bitmap.Config.ARGB_8888)
+        java.io.FileOutputStream(tempImage).use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }
+        bmp.recycle()
+
+        val popup = ReaderResumePopup(activity)
+        val decisions = mutableListOf<BoxReverseAutoScan.BoxCpDecision>()
+        try {
+            val review = BoxReverseAutoScan.BoxCpReview(
+                missing = listOf(
+                    BoxReverseAutoScan.MissingCp(4, "中列（省略されない）"),
+                    BoxReverseAutoScan.MissingCp(5, "右列（上 左CP547／中CP530／右CP496）"),
+                ),
+                message = null,
+                canContinueCollection = true,
+                title = "ボックスCP未認識 2件",
+                collectedCps = listOf(547, 530, 496, 492, null, null),
+                savedCount = 0,
+                focusIndex = 5,
+                referenceForIndex = { idx ->
+                    if (idx == 5) BoxReverseAutoScan.BoxSlotReference(
+                        imagePath = tempImage.absolutePath,
+                        targetRect = floatArrayOf(0.66f, 0.45f, 1f, 0.95f),
+                        labelRect = floatArrayOf(0.66f, 0.45f, 1f, 0.58f),
+                        capturedAtMs = 1700000000000L,
+                    ) else null
+                },
+            )
+            assertTrue(popup.showBoxCpGaps(review) { decisions += it })
+            val rootField = popup.javaClass.getDeclaredField("root").apply { isAccessible = true }
+            fun textViews(): List<TextView> = collectViews(rootField.get(popup) as android.view.View).filterIsInstance<TextView>()
+
+            val texts = textViews().map { it.text.toString() }
+            assertTrue(texts.any { it == "547" })
+            assertTrue(texts.any { it == "530" })
+            assertTrue(texts.any { it == "496" })
+            assertTrue(texts.any { it == "492" })
+            assertTrue(texts.any { it == "🔴 ?" })
+            assertTrue(texts.any { it == "—" })
+            // Prose guide is NOT shown when minimap is rendered.
+            assertTrue(texts.none { it.contains("上 左CP547") })
+
+            // Reference screenshot button opens dialog with disclaimer and dismisses cleanly.
+            textViews().single { it.text.toString() == "画像確認" }.performClick()
+            val refField = popup.javaClass.getDeclaredField("referenceDialog").apply { isAccessible = true }
+            val refDialog = refField.get(popup) as android.app.AlertDialog
+            assertTrue(refDialog.isShowing)
+            val refTexts = collectViews(refDialog.window!!.decorView).filterIsInstance<TextView>().map { it.text.toString() }
+            assertTrue(refTexts.any { it.contains("撮影時点の参考画像") && it.contains("現在位置を保証しません") })
+
+            // Shrink to mini mode and expand back.
+            textViews().single { it.text.toString() == "縮小" }.performClick()
+            assertFalse(refDialog.isShowing)
+            assertTrue(textViews().any { it.text.toString() == "拡大" })
+            textViews().single { it.text.toString() == "拡大" }.performClick()
+            assertTrue(textViews().any { it.text.toString() == "🔴 ?" })
+
+            textViews().single { it.text.toString() == "この画面を再読み取り" }.performClick()
+            assertEquals(listOf(BoxReverseAutoScan.BoxCpDecision.Recollect), decisions)
+        } finally {
+            popup.dismiss()
+            tempImage.delete()
+        }
+    }
 }
 

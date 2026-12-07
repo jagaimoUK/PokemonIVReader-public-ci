@@ -94,4 +94,45 @@ class DiagnosticLogDialogTest {
         assertEquals("BUNDLE_TEXT", clipboard.primaryClip!!.getItemAt(0).text.toString())
         dialog.dismiss(); activity.finish()
     }
+
+    @Test fun unifiedReaderAndBoxLogDialogFiltersAndCopiesStarredBundle() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val diag = ReaderDiagnostics(activity).apply {
+            clear()
+            recordBoxEvent(
+                ReaderDiagnostics.BoxEventInput(
+                    attemptId = "a99",
+                    sessionId = "s99",
+                    kind = "BOX_RECOLLECT",
+                    stage = "READING_BOX_PAGE",
+                    reason = "NO_PROGRESS",
+                    automatic = false,
+                    collected = 6,
+                    missing = 1,
+                    saved = 0,
+                    nextIndex = 5,
+                    trace = "recollect missing=1->1 result=NO_PROGRESS",
+                    failed = true,
+                )
+            )
+        }
+        val dialog = DiagnosticLogDialog.showReaderAndBoxLogs(activity, diag, "=== BOX LIST ===") {}
+        fun findText(view: android.view.View, predicate: (String) -> Boolean): TextView? = when {
+            view is TextView && predicate(view.text.toString()) -> view
+            view is android.view.ViewGroup ->
+                (0 until view.childCount).firstNotNullOfOrNull { findText(view.getChildAt(it), predicate) }
+            else -> null
+        }
+        val root = dialog.window!!.decorView
+        assertNotNull(findText(root) { it.startsWith("すべて") })
+        assertNotNull(findText(root) { it.startsWith("停止") })
+        assertNotNull(findText(root) { it.startsWith("BOX") })
+        checkNotNull(findText(root) { it == "★ 最新関連ログをすべてコピー" }).performClick()
+        assertTrue(clipboard.primaryClip!!.getItemAt(0).text.toString().contains("result=NO_PROGRESS"))
+        checkNotNull(findText(root) { it == "BOX" || it.startsWith("BOX（") }).performClick()
+        checkNotNull(findText(root) { it == "BOXリストをコピー" }).performClick()
+        assertEquals("=== BOX LIST ===", clipboard.primaryClip!!.getItemAt(0).text.toString())
+        dialog.dismiss(); activity.finish()
+    }
 }

@@ -146,7 +146,11 @@ internal object BoxGridCpReader {
             val end = offsets[span.range.first + text.length]
             val boxes = glyphs.subList(start, end).map { it.second }
             // Without symbol boxes, two CPs can share a single element box. Its location is ambiguous.
-            if (boxes.first() === glyphs.getOrNull(start - 1)?.second || boxes.last() === glyphs.getOrNull(end)?.second) {
+            val leftShared = boxes.first() === glyphs.getOrNull(start - 1)?.second &&
+                (spans.size > 1 || glyphs.getOrNull(start - 1)?.first?.isLetterOrDigit() == true)
+            val rightShared = boxes.last() === glyphs.getOrNull(end)?.second &&
+                (spans.size > 1 || glyphs.getOrNull(end)?.first?.isLetterOrDigit() == true)
+            if (leftShared || rightShared) {
                 return@mapNotNull null
             }
             if (boxes.zipWithNext().any { (left, right) ->
@@ -698,24 +702,71 @@ internal object BoxGridCpReader {
             return toAdd.size
         }
 
-        /** Find an unambiguous alignment using surrounding CPs in the same columns. */
-        fun locatePage(page: List<BoxRow>, allowExtend: Boolean = false): Int? {
-            if (page.isEmpty() || allRows.isEmpty()) return null
+        private fun tailCompatibleAtEnd(page: List<BoxRow>, offset: Int): Boolean {
+            val old = allRows.last()
+            val incoming = page.last()
+            if (old.occupiedCount == incoming.occupiedCount) return true
+            if (canRepairEmptyTail(page, offset)) return true
+            if (incoming.occupiedCount > old.occupiedCount || incoming.hasEmptySuffix()) return false
+            val rowOffset = allRows.lastIndex * 3
+            return (incoming.occupiedCount until old.occupiedCount).none { col ->
+                old.cps.getOrNull(col) != null || (rowOffset + col) in readSlots
+            }
+        }
+
+        private fun locateCandidates(page: List<BoxRow>, allowExtend: Boolean): List<Int> {
+            if (page.isEmpty() || allRows.isEmpty()) return emptyList()
             return allRows.indices.filter { offset ->
                 val overlap = minOf(page.size, allRows.size - offset)
                 if (!allowExtend && overlap != page.size) return@filter false
                 val pairs = (0 until overlap).map { i -> allRows[offset + i] to page[i] }
                 if (pairs.any { (old, new) -> conflicts(old, new) }) return@filter false
-                if (offset + overlap == allRows.size && !allowExtend &&
-                    allRows.last().occupiedCount != page.last().occupiedCount &&
-                    !canRepairEmptyTail(page, offset)) return@filter false
+                if (offset + overlap == allRows.size && !allowExtend && !tailCompatibleAtEnd(page, offset)) {
+                    return@filter false
+                }
                 val matches = pairs.flatMap { (old, new) ->
                     old.cps.mapIndexedNotNull { column, cp -> cp?.takeIf { new.cps.getOrNull(column) == it } }
                 }
                 matches.distinct().size >= 2 ||
                     (allRows.size == 1 && page.size == 1 && matches.size == 1 &&
                         allRows.first().occupiedCount == 1 && page.first().occupiedCount == 1)
-            }.singleOrNull()
+            }
+        }
+
+        /** Find an unambiguous alignment using surrounding CPs in the same columns. */
+        fun locatePage(page: List<BoxRow>, allowExtend: Boolean = false): Int? =
+            locateCandidates(page, allowExtend).singleOrNull()
+
+        fun diagnoseLocateFailure(page: List<BoxRow>, allowExtend: Boolean = false): String {
+            if (page.isEmpty()) return "empty_page"
+            if (allRows.isEmpty()) return "empty_plan"
+            val candidates = locateCandidates(page, allowExtend)
+            if (candidates.size == 1) return "matched"
+            if (candidates.size > 1) return "ambiguous(${candidates.size})"
+            var hadNonConflict = false
+            var hadTailReject = false
+            var hadAnchorReject = false
+            for (offset in allRows.indices) {
+                val overlap = minOf(page.size, allRows.size - offset)
+                if (!allowExtend && overlap != page.size) continue
+                val pairs = (0 until overlap).map { i -> allRows[offset + i] to page[i] }
+                if (pairs.any { (old, new) -> conflicts(old, new) }) continue
+                hadNonConflict = true
+                if (offset + overlap == allRows.size && !allowExtend && !tailCompatibleAtEnd(page, offset)) {
+                    hadTailReject = true
+                    continue
+                }
+                val matches = pairs.flatMap { (old, new) ->
+                    old.cps.mapIndexedNotNull { column, cp -> cp?.takeIf { new.cps.getOrNull(column) == it } }
+                }
+                if (matches.distinct().size < 2) hadAnchorReject = true
+            }
+            return when {
+                hadAnchorReject -> "insufficient_anchors"
+                hadTailReject -> "tail_mismatch"
+                !hadNonConflict -> "conflict"
+                else -> "no_overlap"
+            }
         }
 
         fun matchesAt(page: List<BoxRow>, offset: Int): Boolean {
