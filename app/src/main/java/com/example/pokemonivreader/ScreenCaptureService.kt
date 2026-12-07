@@ -1435,13 +1435,15 @@ class ScreenCaptureService : Service() {
                 if (readerControl !== control) return
                 boxCheckpoint.save(BoxReverseCheckpoint.State(
                     state.collectedCps, state.cpIndex, state.saved, state.lastTapPoint, state.lastSavedLabel,
-                    state.collectingCps, state.collectionComplete, state.uncollectedPage, state.readSlots, state.pendingPage
+                    state.collectingCps, state.collectionComplete, state.uncollectedPage, state.readSlots, state.pendingPage,
+                    state.excludedSlots,
                 ))
             }
             override fun archiveCheckpoint(state: BoxReverseAutoScan.ResumeState): Boolean {
                 return boxCheckpoint.archive(BoxReverseCheckpoint.State(
                     state.collectedCps, state.cpIndex, state.saved, state.lastTapPoint, state.lastSavedLabel,
-                    state.collectingCps, state.collectionComplete, state.uncollectedPage, state.readSlots, state.pendingPage
+                    state.collectingCps, state.collectionComplete, state.uncollectedPage, state.readSlots, state.pendingPage,
+                    state.excludedSlots,
                 ))
             }
             override fun clearCheckpoint() {

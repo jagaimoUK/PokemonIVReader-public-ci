@@ -19,27 +19,31 @@ internal class BoxReverseCheckpoint(context: Context) {
         val uncollectedPage: Boolean = false,
         val readSlots: Set<Int>? = null,
         val pendingPage: Boolean = false,
+        val excludedSlots: Set<Int> = emptySet(),
     ) {
         val total: Int get() = collectedCps.size
-        val remaining: Int get() = readSlots?.let { slots -> collectedCps.indices.count { it !in slots } }
-            ?: (cpIndex + 1).coerceIn(0, total)
+        val remaining: Int get() = readSlots?.let { slots ->
+            collectedCps.indices.count { it !in slots && it !in excludedSlots }
+        } ?: if (cpIndex < 0) 0 else (0..cpIndex.coerceAtMost(total - 1)).count { it !in excludedSlots }
         val currentOrdinal: Int get() = (total - cpIndex).coerceIn(1, total.coerceAtLeast(1))
         val nextCp: Int? get() = collectedCps.getOrNull(cpIndex)
 
         fun toResumeState(): BoxReverseAutoScan.ResumeState =
             BoxReverseAutoScan.ResumeState(collectedCps, cpIndex, saved, lastTapPoint,
                 lastSavedLabel = lastSavedLabel, collectingCps = collectingCps, collectionComplete = collectionComplete,
-                uncollectedPage = uncollectedPage, readSlots = readSlots, pendingPage = pendingPage)
+                uncollectedPage = uncollectedPage, readSlots = readSlots, pendingPage = pendingPage,
+                excludedSlots = excludedSlots)
 
         fun progressSummary(): String = buildString {
             if (collectingCps) {
-                append("一覧CP ${collectedCps.count { it != null }}件・未認識 ${collectedCps.count { it == null }}件")
+                val missingCount = collectedCps.indices.count { collectedCps[it] == null && it !in excludedSlots }
+                append("一覧CP ${collectedCps.count { it != null }}件・未認識 ${missingCount}件")
                 if (!collectionComplete || uncollectedPage) append("・未収集あり")
                 append("・評価保存 ${saved}体")
                 return@buildString
             }
             append("評価保存 ${saved}体・残り ${remaining}/${total}体")
-            val skipped = (total - remaining - saved).coerceAtLeast(0)
+            val skipped = (total - remaining - saved - excludedSlots.count { it in collectedCps.indices }).coerceAtLeast(0)
             if (skipped > 0) append("・保留／スキップ ${skipped}体")
         }
 
@@ -96,9 +100,12 @@ internal class BoxReverseCheckpoint(context: Context) {
         val slots = obj.optJSONArray("readSlots")?.let { records ->
             (0 until records.length()).map { records.getInt(it) }.filter { it in cps.indices }.toSet()
         }
+        val excluded = obj.optJSONArray("excludedSlots")?.let { records ->
+            (0 until records.length()).map { records.getInt(it) }.filter { it in cps.indices }.toSet()
+        }.orEmpty()
         State(cps, cpIndex, saved, tap, lastSavedLabel, collectingCps,
             obj.optBoolean("collectionComplete", true), obj.optBoolean("uncollectedPage", false), slots,
-            obj.optBoolean("pendingPage", false))
+            obj.optBoolean("pendingPage", false), excluded)
     }.getOrNull()
 
     fun save(state: State): Boolean = saveToKey(KEY, state)
@@ -119,6 +126,9 @@ internal class BoxReverseCheckpoint(context: Context) {
             .put("collectionComplete", state.collectionComplete)
             .put("uncollectedPage", state.uncollectedPage)
         state.readSlots?.let { obj.put("readSlots", JSONArray(it.sorted())) }
+        if (state.excludedSlots.isNotEmpty()) {
+            obj.put("excludedSlots", JSONArray(state.excludedSlots.filter { it in state.collectedCps.indices }.sorted()))
+        }
         obj.put("pendingPage", state.pendingPage)
         state.lastTapPoint?.let { (x, y) ->
             obj.put("tapX", x.toDouble()).put("tapY", y.toDouble())

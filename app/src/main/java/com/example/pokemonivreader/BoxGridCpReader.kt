@@ -584,25 +584,58 @@ internal object BoxGridCpReader {
             return false
         }
 
-        private fun canTrimTail(rowIndex: Int, incoming: BoxRow): Boolean {
+        private fun canTrimTail(
+            rowIndex: Int,
+            incoming: BoxRow,
+            hasRowOrPageAnchor: Boolean = false,
+            allowOverrideOccupied: Boolean = false,
+        ): Boolean {
             val old = allRows.getOrNull(rowIndex) ?: return false
             return rowIndex == allRows.lastIndex && incoming.hasEmptySuffix() &&
-                matchedCount(old, incoming) > 0 && !conflicts(old, incoming) &&
+                (matchedCount(old, incoming) > 0 || hasRowOrPageAnchor) && !conflicts(old, incoming) &&
                 incoming.occupiedCount < old.occupiedCount &&
                 (incoming.occupiedCount until old.occupiedCount).none { column ->
-                    old.knownOccupied(column) || rowIndex * 3 + column in readSlots
+                    old.cps.getOrNull(column) != null ||
+                        (!allowOverrideOccupied && old.knownOccupied(column)) ||
+                        rowIndex * 3 + column in readSlots
                 }
         }
 
-        fun canRepairEmptyTail(page: List<BoxRow>, offset: Int): Boolean =
-            page.isNotEmpty() && canTrimTail(offset + page.lastIndex, page.last())
+        fun canRepairEmptyTail(
+            page: List<BoxRow>,
+            offset: Int,
+            allowOverrideOccupied: Boolean = false,
+        ): Boolean =
+            page.isNotEmpty() && canTrimTail(
+                offset + page.lastIndex,
+                page.last(),
+                hasRowOrPageAnchor = pageAnchorCount(page, offset) >= 2,
+                allowOverrideOccupied = allowOverrideOccupied,
+            )
 
-        private fun mergeRow(rowIndex: Int, incoming: BoxRow, alignedTail: Boolean) {
+        private fun pageAnchorCount(page: List<BoxRow>, offset: Int): Int {
+            val overlap = minOf(page.size, allRows.size - offset)
+            if (overlap <= 0) return 0
+            return (0 until overlap).flatMap { i ->
+                val old = allRows[offset + i]
+                val incoming = page[i]
+                old.cps.mapIndexedNotNull { col, cp -> cp?.takeIf { incoming.cps.getOrNull(col) == it } }
+            }.distinct().size
+        }
+
+        private fun mergeRow(
+            rowIndex: Int,
+            incoming: BoxRow,
+            alignedTail: Boolean,
+            hasPageAnchor: Boolean = false,
+            allowOverrideOccupied: Boolean = false,
+        ) {
             val existing = allRows[rowIndex]
-            val trim = alignedTail && canTrimTail(rowIndex, incoming)
+            val trim = alignedTail && canTrimTail(rowIndex, incoming, hasPageAnchor, allowOverrideOccupied)
             val merged = (0..2).map { c -> existing.cps.getOrNull(c) ?: incoming.cps.getOrNull(c) }
             val evidence = List(3) { c ->
                 when {
+                    trim && c >= incoming.occupiedCount -> Occupancy.EMPTY
                     existing.knownOccupied(c) || incoming.knownOccupied(c) -> Occupancy.OCCUPIED
                     trim -> incoming.occupancy?.getOrNull(c) ?: Occupancy.UNKNOWN
                     else -> Occupancy.UNKNOWN
@@ -702,11 +735,15 @@ internal object BoxGridCpReader {
             return toAdd.size
         }
 
-        private fun tailCompatibleAtEnd(page: List<BoxRow>, offset: Int): Boolean {
+        private fun tailCompatibleAtEnd(
+            page: List<BoxRow>,
+            offset: Int,
+            allowOverrideOccupied: Boolean = false,
+        ): Boolean {
             val old = allRows.last()
             val incoming = page.last()
             if (old.occupiedCount == incoming.occupiedCount) return true
-            if (canRepairEmptyTail(page, offset)) return true
+            if (canRepairEmptyTail(page, offset, allowOverrideOccupied)) return true
             if (incoming.occupiedCount > old.occupiedCount || incoming.hasEmptySuffix()) return false
             val rowOffset = allRows.lastIndex * 3
             return (incoming.occupiedCount until old.occupiedCount).none { col ->
@@ -714,14 +751,19 @@ internal object BoxGridCpReader {
             }
         }
 
-        private fun locateCandidates(page: List<BoxRow>, allowExtend: Boolean): List<Int> {
+        private fun locateCandidates(
+            page: List<BoxRow>,
+            allowExtend: Boolean,
+            allowOverrideOccupied: Boolean = false,
+        ): List<Int> {
             if (page.isEmpty() || allRows.isEmpty()) return emptyList()
             return allRows.indices.filter { offset ->
                 val overlap = minOf(page.size, allRows.size - offset)
                 if (!allowExtend && overlap != page.size) return@filter false
                 val pairs = (0 until overlap).map { i -> allRows[offset + i] to page[i] }
                 if (pairs.any { (old, new) -> conflicts(old, new) }) return@filter false
-                if (offset + overlap == allRows.size && !allowExtend && !tailCompatibleAtEnd(page, offset)) {
+                if (offset + overlap == allRows.size && !allowExtend &&
+                    !tailCompatibleAtEnd(page, offset, allowOverrideOccupied)) {
                     return@filter false
                 }
                 val matches = pairs.flatMap { (old, new) ->
@@ -734,8 +776,12 @@ internal object BoxGridCpReader {
         }
 
         /** Find an unambiguous alignment using surrounding CPs in the same columns. */
-        fun locatePage(page: List<BoxRow>, allowExtend: Boolean = false): Int? =
-            locateCandidates(page, allowExtend).singleOrNull()
+        fun locatePage(
+            page: List<BoxRow>,
+            allowExtend: Boolean = false,
+            allowOverrideOccupied: Boolean = false,
+        ): Int? =
+            locateCandidates(page, allowExtend, allowOverrideOccupied).singleOrNull()
 
         fun diagnoseLocateFailure(page: List<BoxRow>, allowExtend: Boolean = false): String {
             if (page.isEmpty()) return "empty_page"
@@ -797,12 +843,38 @@ internal object BoxGridCpReader {
             return if (hasAnchor || original.all { row -> row.cps.all { it == null } }) null else "no_cp_anchor"
         }
 
-        fun repairPage(page: List<BoxRow>, offset: Int) {
+        fun repairPage(page: List<BoxRow>, offset: Int, allowOverrideOccupied: Boolean = false) {
             val overlap = minOf(page.size, allRows.size - offset)
-            for (i in 0 until overlap) mergeRow(offset + i, page[i], i == page.lastIndex)
+            val hasPageAnchor = pageAnchorCount(page, offset) >= 2
+            for (i in 0 until overlap) {
+                mergeRow(
+                    offset + i,
+                    page[i],
+                    alignedTail = offset + i == allRows.lastIndex && i == page.lastIndex,
+                    hasPageAnchor = hasPageAnchor,
+                    allowOverrideOccupied = allowOverrideOccupied,
+                )
+            }
             allRows.addAll(page.drop(overlap))
             lastPage = page
             lastPageOffset = offset
+        }
+
+        fun dropLastSlot(): Boolean {
+            val last = allRows.lastOrNull() ?: return false
+            if (last.occupiedCount <= 1) {
+                allRows.removeAt(allRows.lastIndex)
+            } else {
+                val nextCount = last.occupiedCount - 1
+                allRows[allRows.lastIndex] = last.copy(
+                    cps = List(3) { if (it < nextCount) last.cps.getOrNull(it) else null },
+                    occupiedCount = nextCount,
+                    occupancy = last.occupancy?.mapIndexed { i, o ->
+                        if (i >= nextCount) Occupancy.EMPTY else o
+                    },
+                )
+            }
+            return true
         }
 
         fun reachesTail(page: List<BoxRow>, offset: Int): Boolean =

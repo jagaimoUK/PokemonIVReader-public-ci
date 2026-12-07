@@ -367,4 +367,28 @@ class BoxGridCpReaderTest {
         val elements = BoxGridCpReader.extractElementsFromLines(positioned, 900, 500)
         assertEquals(listOf(null, null, 496), BoxGridCpReader.extractRowsFromElements(elements, 900, 500).single().cps)
     }
+
+    @Test fun manualRecollectTrimsFalseOccupiedTrailingEmptySlotsWhenAnchoredAbove() {
+        val occupied = BoxGridCpReader.Occupancy.OCCUPIED
+        val empty = BoxGridCpReader.Occupancy.EMPTY
+        val unknown = BoxGridCpReader.Occupancy.UNKNOWN
+        val collector = BoxGridCpReader.Collector()
+        collector.appendPage(
+            listOf(
+                BoxGridCpReader.BoxRow(listOf(547, 530, 496), 100, 3),
+                BoxGridCpReader.BoxRow(listOf(null, null, null), 300, 3, listOf(unknown, unknown, occupied)),
+            )
+        )
+        assertEquals(listOf(547, 530, 496, null, null, null), collector.flattenedCps())
+
+        val manualPage = listOf(
+            BoxGridCpReader.BoxRow(listOf(547, 530, 496), 100, 3),
+            BoxGridCpReader.BoxRow(listOf(492, null, null), 300, 1, listOf(occupied, empty, empty)),
+        )
+        // Automatic locate keeps false OCCUPIED conservative, while manual locate allows overriding unread false OCCUPIED.
+        assertNull(collector.locatePage(manualPage, allowExtend = false, allowOverrideOccupied = false))
+        assertEquals(0, collector.locatePage(manualPage, allowExtend = false, allowOverrideOccupied = true))
+        collector.repairPage(manualPage, 0, allowOverrideOccupied = true)
+        assertEquals(listOf(547, 530, 496, 492), collector.flattenedCps())
+    }
 }

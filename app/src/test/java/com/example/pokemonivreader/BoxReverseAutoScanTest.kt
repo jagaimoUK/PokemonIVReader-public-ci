@@ -1522,4 +1522,162 @@ class BoxReverseAutoScanTest {
 
         scan.cancel()
     }
+
+    @Test fun manualRecollectTrimsConfirmedEmptyTailSlotsAndStartsIv() {
+        val main = Handler(Looper.getMainLooper())
+        val sig = signature(0x33333333)
+        var tapped = false
+        var lastReview: BoxReverseAutoScan.BoxCpReview? = null
+        var decision: ((BoxReverseAutoScan.BoxCpDecision) -> Unit)? = null
+        var checkpoint: BoxReverseAutoScan.ResumeState? = null
+        val occupied = BoxGridCpReader.Occupancy.OCCUPIED
+        val empty = BoxGridCpReader.Occupancy.EMPTY
+        val unknown = BoxGridCpReader.Occupancy.UNKNOWN
+        var readCount = 0
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), false)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                readCount++
+                val rows = listOf(
+                    BoxGridCpReader.BoxRow(listOf(547, 530, 496), 100, 3),
+                    BoxGridCpReader.BoxRow(listOf(null, null, null), 300, 3, listOf(unknown, unknown, occupied)),
+                )
+                result(BoxReverseAutoScan.BoxPageResult(rows, 220f to 340f))
+            }
+            override fun readManualBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                val rows = listOf(
+                    BoxGridCpReader.BoxRow(listOf(547, 530, 496), 100, 3),
+                    BoxGridCpReader.BoxRow(listOf(492, null, null), 300, 1, listOf(occupied, empty, empty)),
+                )
+                result(BoxReverseAutoScan.BoxPageResult(rows, 220f to 340f, cardTapPoint = { r, c -> (100f + c * 150f) to (100f + r * 200f) }))
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                tapped = true
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = result(true)
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {}
+            override fun swipeRight(result: (Boolean) -> Unit) = result(true)
+            override fun saveCheckpoint(state: BoxReverseAutoScan.ResumeState) { checkpoint = state }
+            override fun reviewBoxCps(review: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
+                lastReview = review
+                decision = result
+            }
+            override fun hint(message: String) {}
+        }
+
+        val scan = BoxReverseAutoScan(main, port) { _, _ -> }
+        scan.start()
+        advance(4_000)
+        assertTrue(readCount >= 1)
+        assertEquals(listOf(3, 4, 5), lastReview!!.missing.map { it.index })
+
+        // Manual recollect on the scrolled/settled page trims the 2 empty tail slots, continues bottom proof, and starts IV!
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        advance(4_000)
+        assertEquals(listOf(547, 530, 496, 492), checkpoint?.collectedCps)
+        assertTrue(tapped)
+        scan.cancel()
+    }
+
+    @Test fun toggleExcludeTrimsTrailingSlotAndSkipsMiddleSlotAcrossCheckpoint() {
+        val main = Handler(Looper.getMainLooper())
+        val sig = signature(0x44444444)
+        var lastReview: BoxReverseAutoScan.BoxCpReview? = null
+        var decision: ((BoxReverseAutoScan.BoxCpDecision) -> Unit)? = null
+        var checkpoint: BoxReverseAutoScan.ResumeState? = null
+        val capturedCps = mutableListOf<Int?>()
+        var finished = false
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), false)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {}
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) = result(true)
+            override fun openAppraisal(result: (Boolean) -> Unit) = result(true)
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
+                capturedCps += cpOverride
+                result(OverlayIvProcessor.Outcome("ok", true, "0,15,15", cpOverride, OverlayIvProcessor.Phase.SAVED, recordId))
+            }
+            override fun swipeRight(result: (Boolean) -> Unit) = result(true)
+            override fun saveCheckpoint(state: BoxReverseAutoScan.ResumeState) { checkpoint = state }
+            override fun reviewBoxCps(review: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
+                lastReview = review
+                decision = result
+            }
+            override fun hint(message: String) {}
+        }
+
+        // Start with missing slot in the middle (index 1) and trailing slot (index 3).
+        val scan = BoxReverseAutoScan(main, port) { _, ok -> if (ok) finished = true }
+        scan.start(
+            BoxReverseAutoScan.ResumeState(
+                collectedCps = listOf(500, null, 300, null),
+                cpIndex = 3,
+                saved = 0,
+                collectingCps = true,
+                collectionComplete = true,
+            )
+        )
+        advance(50)
+        assertEquals(listOf(1, 3), lastReview!!.missing.map { it.index })
+
+        // 1. Mark middle slot (index 1) as × -> keeps list length 4 and adds index 1 to excludedSlots.
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.ToggleExclude(1, exclude = true))
+        advance(50)
+        assertEquals(listOf(500, null, 300, null), lastReview!!.collectedCps)
+        assertEquals(setOf(1), lastReview!!.excludedSlots)
+        assertEquals(listOf(3), lastReview!!.missing.map { it.index })
+
+        // 2. Undo and re-exclude index 1 to verify toggle off/on.
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.ToggleExclude(1, exclude = false))
+        advance(50)
+        assertTrue(lastReview!!.excludedSlots.isEmpty())
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.ToggleExclude(1, exclude = true))
+        advance(50)
+
+        // 3. Mark trailing slot (index 3) as × -> trims tail to length 3 (500, null, 300) and moves cpIndex to 2.
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.ToggleExclude(3, exclude = true))
+        advance(50)
+        assertEquals(listOf(500, null, 300), checkpoint!!.collectedCps)
+        assertEquals(setOf(1), checkpoint!!.excludedSlots)
+        assertEquals(2, checkpoint!!.cpIndex)
+        assertTrue(lastReview!!.missing.isEmpty())
+        scan.cancel()
+
+        // 4. Persist through BoxReverseCheckpoint and resume IV scan: skips excluded index 1 cleanly.
+        val ctx = org.robolectric.RuntimeEnvironment.getApplication()
+        val store = BoxReverseCheckpoint(ctx)
+        assertTrue(store.save(BoxReverseCheckpoint.State(
+            checkpoint!!.collectedCps, checkpoint!!.cpIndex, 0,
+            collectingCps = false, collectionComplete = true, excludedSlots = checkpoint!!.excludedSlots,
+        )))
+        val loaded = store.load()!!
+        assertEquals(setOf(1), loaded.excludedSlots)
+        assertEquals(2, loaded.remaining)
+
+        var step = 0
+        val detailSig1 = signature(0x55555555)
+        val detailSig2 = signature(0x66666666)
+        val detailPort = object : BoxReverseAutoScan.Port by port {
+            override fun frame() = ReaderAutoScan.Frame(
+                if (step == 0) detailSig1 else detailSig2,
+                SystemClock.elapsedRealtime(),
+                appraisal = true,
+            )
+            override fun swipeRight(result: (Boolean) -> Unit) {
+                step++
+                result(true)
+            }
+        }
+        val ivRunner = BoxReverseAutoScan(main, detailPort) { _, ok -> if (ok) finished = true }
+        ivRunner.start(loaded.toResumeState())
+        advance(3_000)
+        assertTrue(finished)
+        assertEquals(listOf(300, 500), capturedCps)
+        ivRunner.cancel()
+        store.clear()
+    }
 }
