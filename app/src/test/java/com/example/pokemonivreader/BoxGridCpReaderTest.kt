@@ -338,6 +338,10 @@ class BoxGridCpReaderTest {
         )))
         assertEquals("insufficient_anchors", collector.diagnoseLocateFailure(listOf(
             BoxGridCpReader.BoxRow(listOf(547, null, null), 100),
+            BoxGridCpReader.BoxRow(listOf(null, null, null), 300, occupiedCount = 3),
+        )))
+        assertEquals("tail_mismatch", collector.diagnoseLocateFailure(listOf(
+            BoxGridCpReader.BoxRow(listOf(547, 530, 496), 100),
             BoxGridCpReader.BoxRow(listOf(null, null, null), 300),
         )))
         collector.restore(listOf(100, 200, 300, 100, 200, 300))
