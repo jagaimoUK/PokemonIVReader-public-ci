@@ -345,7 +345,7 @@ class ReaderOverlayUsabilityTest {
         assertEquals(false, ReaderStopOverlayBridge.avoidTapOverlap(sampleRect))
     }
 
-    @Test fun boxGapMinimapReplacesProseSupportsResizeAndShowsReferenceScreenshot() {
+    @Test fun boxGapSeparatedMinimapAllRowsSupportExcludeXAndReferenceScreenshot() {
         org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)
         fun collectViews(v: android.view.View): List<android.view.View> =
             listOf(v) + if (v is android.view.ViewGroup) (0 until v.childCount).flatMap { collectViews(v.getChildAt(it)) } else emptyList()
@@ -380,35 +380,70 @@ class ReaderOverlayUsabilityTest {
             )
             assertTrue(popup.showBoxCpGaps(review) { decisions += it })
             val rootField = popup.javaClass.getDeclaredField("root").apply { isAccessible = true }
-            fun textViews(): List<TextView> = collectViews(rootField.get(popup) as android.view.View).filterIsInstance<TextView>()
+            val mapField = popup.javaClass.getDeclaredField("mapRoot").apply { isAccessible = true }
+            fun actionTexts(): List<TextView> = collectViews(rootField.get(popup) as android.view.View).filterIsInstance<TextView>()
+            fun mapTexts(): List<TextView> = collectViews(mapField.get(popup) as android.view.View).filterIsInstance<TextView>()
 
-            val texts = textViews().map { it.text.toString() }
-            assertTrue(texts.any { it == "547" })
-            assertTrue(texts.any { it == "530" })
-            assertTrue(texts.any { it == "496" })
-            assertTrue(texts.any { it == "492" })
-            assertTrue(texts.any { it == "🔴 ?" })
-            assertTrue(texts.any { it == "—" })
-            // Prose guide is NOT shown when minimap is rendered.
-            assertTrue(texts.none { it.contains("上 左CP547") })
+            // Action bar and minimap live in separate WindowManager views.
+            assertNotNull(rootField.get(popup))
+            assertNotNull(mapField.get(popup))
+            assertNotSame(rootField.get(popup), mapField.get(popup))
 
-            // Reference screenshot button opens dialog with disclaimer and dismisses cleanly.
-            textViews().single { it.text.toString() == "画像確認" }.performClick()
+            val mTexts = mapTexts().map { it.text.toString() }
+            assertTrue(mTexts.contains("547"))
+            assertTrue(mTexts.contains("530"))
+            assertTrue(mTexts.contains("496"))
+            assertTrue(mTexts.contains("492"))
+            assertEquals(2, mTexts.count { it == "🔴 ?" })
+            // No arrow navigation (< / >) and no prose guide in minimap.
+            assertTrue(mTexts.none { it == "<" || it == ">" })
+            assertTrue(mTexts.none { it.contains("上 左CP547") })
+
+            // Tapping a red missing slot opens action menu with × exclude, CP input, and reference image.
+            val missingCells = mapTexts().filter { it.text.toString() == "🔴 ?" }
+            missingCells.last().performClick()
+            val slotDlgField = popup.javaClass.getDeclaredField("slotActionDialog").apply { isAccessible = true }
+            val slotDlg = slotDlgField.get(popup) as android.app.AlertDialog
+            assertTrue(slotDlg.isShowing)
+            val slotDlgTexts = collectViews(slotDlg.window!!.decorView).filterIsInstance<TextView>()
+            assertTrue(slotDlgTexts.any { it.text.toString().contains("空き枠") })
+            assertTrue(slotDlgTexts.any { it.text.toString() == "CPを手入力する" })
+
+            // Open reference screenshot from the slot menu.
+            slotDlgTexts.single { it.text.toString() == "この枠の画像を確認" }.performClick()
+            assertFalse(slotDlg.isShowing)
             val refField = popup.javaClass.getDeclaredField("referenceDialog").apply { isAccessible = true }
             val refDialog = refField.get(popup) as android.app.AlertDialog
             assertTrue(refDialog.isShowing)
             val refTexts = collectViews(refDialog.window!!.decorView).filterIsInstance<TextView>().map { it.text.toString() }
             assertTrue(refTexts.any { it.contains("撮影時点の参考画像") && it.contains("現在位置を保証しません") })
 
-            // Shrink to mini mode and expand back.
-            textViews().single { it.text.toString() == "縮小" }.performClick()
-            assertFalse(refDialog.isShowing)
-            assertTrue(textViews().any { it.text.toString() == "拡大" })
-            textViews().single { it.text.toString() == "拡大" }.performClick()
-            assertTrue(textViews().any { it.text.toString() == "🔴 ?" })
+            // Tap red slot again and choose × 空き枠（個体なし）にする.
+            mapTexts().filter { it.text.toString() == "🔴 ?" }.last().performClick()
+            val slotDlg2 = slotDlgField.get(popup) as android.app.AlertDialog
+            collectViews(slotDlg2.window!!.decorView).filterIsInstance<TextView>()
+                .single { it.text.toString().contains("空き枠（個体なし）にする") }.performClick()
+            assertEquals(listOf(BoxReverseAutoScan.BoxCpDecision.ToggleExclude(5, true)), decisions)
 
-            textViews().single { it.text.toString() == "この画面を再読み取り" }.performClick()
-            assertEquals(listOf(BoxReverseAutoScan.BoxCpDecision.Recollect), decisions)
+            // Toggle map hide/show from action bar and resize from minimap.
+            actionTexts().single { it.text.toString() == "マップ隠す" }.performClick()
+            assertFalse(refDialog.isShowing)
+            assertNull(mapField.get(popup))
+            assertTrue(actionTexts().any { it.text.toString() == "マップ表示" })
+            actionTexts().single { it.text.toString() == "マップ表示" }.performClick()
+            assertNotNull(mapField.get(popup))
+
+            mapTexts().single { it.text.toString() == "拡大" }.performClick()
+            assertTrue(mapTexts().any { it.text.toString() == "標準" })
+
+            actionTexts().single { it.text.toString() == "この画面を再読み取り" }.performClick()
+            assertEquals(
+                listOf(
+                    BoxReverseAutoScan.BoxCpDecision.ToggleExclude(5, true),
+                    BoxReverseAutoScan.BoxCpDecision.Recollect,
+                ),
+                decisions,
+            )
         } finally {
             popup.dismiss()
             tempImage.delete()
