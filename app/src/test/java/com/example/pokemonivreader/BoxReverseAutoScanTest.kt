@@ -951,7 +951,7 @@ class BoxReverseAutoScanTest {
         assertEquals(1, port.cachedReads)
         assertEquals(0, port.scrolls)
         assertTrue(port.review!!.message!!.contains("CP300"))
-        assertTrue(port.review!!.message!!.contains("この画面を収集"))
+        assertTrue(port.review!!.message!!.contains("この画面を再読み取り"))
         scan.cancel()
     }
 
@@ -1333,5 +1333,193 @@ class BoxReverseAutoScanTest {
         advance(5_000)
         assertEquals(2, scrollsMismatch)
         assertEquals(2, pageReadsMismatch)
+    }
+
+    @Test fun manualRecollectRunsPartialRecoveryResolvesMissingAndCorrelatesLogs() {
+        val main = Handler(Looper.getMainLooper())
+        val sig = signature(0x11111111)
+        val initialRows = listOf(
+            BoxGridCpReader.BoxRow(listOf(547, 530, 496), 100),
+            BoxGridCpReader.BoxRow(listOf(492, null, null), 300, occupiedCount = 3),
+        )
+        var manualRecoverCalls = 0
+        var partialSuccess = false
+        var lastReview: BoxReverseAutoScan.BoxCpReview? = null
+        var decision: ((BoxReverseAutoScan.BoxCpDecision) -> Unit)? = null
+        var checkpoint: BoxReverseAutoScan.ResumeState? = null
+        val attemptLogs = mutableListOf<BoxReverseAutoScan.BoxAttemptLog>()
+        var tapped = false
+        val refSnapshot = BoxReverseAutoScan.BoxReferenceSnapshot(
+            imagePath = "/tmp/synthetic-unused.jpg",
+            capturedAtMs = 1234L,
+            slotTargetRects = mapOf((1 to 2) to floatArrayOf(0.66f, 0.4f, 1f, 0.9f)),
+            slotLabelRects = mapOf((1 to 2) to floatArrayOf(0.66f, 0.4f, 1f, 0.5f)),
+        )
+        lateinit var scan: BoxReverseAutoScan
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), false)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                result(
+                    BoxReverseAutoScan.BoxPageResult(
+                        rows = initialRows,
+                        lastTapPoint = 750f to 360f,
+                        cardTapPoint = { _, col -> (100f + 300f * col) to 360f },
+                        diagnostics = listOf("source=projection columnsAssigned:Kept(L/M/R)=2:2/1:1/1:1"),
+                        referenceSnapshot = refSnapshot,
+                    )
+                )
+            }
+            override fun readManualBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                // Full-screen manual OCR still leaves row 1 col 1 & 2 null, but provides partial recover!
+                result(
+                    BoxReverseAutoScan.BoxPageResult(
+                        rows = initialRows,
+                        lastTapPoint = 750f to 360f,
+                        cardTapPoint = { _, col -> (100f + 300f * col) to 360f },
+                        diagnostics = listOf("source=projection manual=true"),
+                        recover = { slots, done ->
+                            manualRecoverCalls++
+                            assertEquals(setOf(BoxGridCpReader.Slot(1, 1), BoxGridCpReader.Slot(1, 2)), slots)
+                            val updated = listOf(
+                                initialRows[0],
+                                if (partialSuccess) BoxGridCpReader.BoxRow(listOf(492, 480, 470), 300, occupiedCount = 3)
+                                else BoxGridCpReader.BoxRow(listOf(492, 480, null), 300, occupiedCount = 3),
+                            )
+                            done(
+                                BoxReverseAutoScan.BoxPageResult(
+                                    rows = updated,
+                                    lastTapPoint = 750f to 360f,
+                                    cardTapPoint = { _, col -> (100f + 300f * col) to 360f },
+                                    diagnostics = listOf("row=1 col=2 partial=true", "row=1 col=3 partial=$partialSuccess"),
+                                )
+                            )
+                        },
+                    )
+                )
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                tapped = true
+                scan.cancel()
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = error("unexpected")
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) = error("unexpected")
+            override fun swipeRight(result: (Boolean) -> Unit) = error("unexpected")
+            override fun saveCheckpoint(state: BoxReverseAutoScan.ResumeState) { checkpoint = state }
+            override fun reviewBoxCps(review: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
+                lastReview = review
+                decision = result
+            }
+            override fun recordBoxAttempt(attempt: BoxReverseAutoScan.BoxAttemptLog) {
+                attemptLogs += attempt
+            }
+            override fun hint(message: String) {}
+        }
+
+        scan = BoxReverseAutoScan(main, port) { _, _ -> }
+        scan.start(
+            BoxReverseAutoScan.ResumeState(
+                collectedCps = listOf(547, 530, 496, 492, null, null),
+                cpIndex = 5,
+                saved = 0,
+                collectingCps = true,
+                collectionComplete = true,
+            )
+        )
+        advance(100)
+        assertNotNull(lastReview)
+        assertEquals(listOf(4, 5), lastReview!!.missing.map { it.index })
+        assertEquals(5, lastReview!!.focusIndex)
+        assertEquals(listOf(547, 530, 496, 492, null, null), lastReview!!.collectedCps)
+
+        // First manual recollect resolves col 1 (480) only -> excludes slot 4, leaves slot 5!
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        advance(100)
+        assertEquals(1, manualRecoverCalls)
+        assertEquals(listOf(547, 530, 496, 492, 480, null), checkpoint?.collectedCps)
+        assertEquals(listOf(5), lastReview!!.missing.map { it.index })
+        assertTrue(lastReview!!.message!!.contains("1件のCPを補完"))
+
+        // Second manual recollect resolves col 2 (470) -> completes review and taps last card!
+        partialSuccess = true
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        advance(100)
+        assertEquals(2, manualRecoverCalls)
+        assertEquals(listOf(547, 530, 496, 492, 480, 470), checkpoint?.collectedCps)
+        assertTrue(tapped)
+        assertTrue(attemptLogs.any { it.kind == "BOX_RECOLLECT" && it.reason == "PARTIAL_OK" })
+        assertTrue(attemptLogs.any { it.kind == "BOX_RECOLLECT" && it.reason == "OK" })
+        val stopEvent = attemptLogs.last { it.kind == "BOX_STOP" }
+        assertTrue(stopEvent.userStop)
+        assertEquals(attemptLogs.first().sessionId, stopEvent.sessionId)
+    }
+
+    @Test fun manualRecollectReportsFailureReasonsAndPreservesKnownCps() {
+        val main = Handler(Looper.getMainLooper())
+        val sig = signature(0x22222222)
+        var manualRows = emptyList<BoxGridCpReader.BoxRow>()
+        var lastReview: BoxReverseAutoScan.BoxCpReview? = null
+        var decision: ((BoxReverseAutoScan.BoxCpDecision) -> Unit)? = null
+        var checkpoint: BoxReverseAutoScan.ResumeState? = null
+        val attemptLogs = mutableListOf<BoxReverseAutoScan.BoxAttemptLog>()
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), false)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {}
+            override fun readManualBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                result(BoxReverseAutoScan.BoxPageResult(manualRows, null))
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) = result(true)
+            override fun openAppraisal(result: (Boolean) -> Unit) = result(true)
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {}
+            override fun swipeRight(result: (Boolean) -> Unit) = result(true)
+            override fun saveCheckpoint(state: BoxReverseAutoScan.ResumeState) { checkpoint = state }
+            override fun reviewBoxCps(review: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
+                lastReview = review
+                decision = result
+            }
+            override fun recordBoxAttempt(attempt: BoxReverseAutoScan.BoxAttemptLog) { attemptLogs += attempt }
+            override fun hint(message: String) {}
+        }
+
+        val initial = listOf(100, 200, 300, 100, 200, 300, 547, 530, 496, 492, null, null)
+        val scan = BoxReverseAutoScan(main, port) { _, _ -> }
+        scan.start(BoxReverseAutoScan.ResumeState(initial, 11, 0, collectingCps = true, collectionComplete = true))
+        advance(50)
+
+        // 1. Ambiguous duplicate rows -> placement rejected without modifying checkpoint CPs.
+        manualRows = listOf(BoxGridCpReader.BoxRow(listOf(100, 200, 300), 100))
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        advance(50)
+        assertEquals(initial, checkpoint?.collectedCps)
+        assertTrue(lastReview!!.message!!.contains("複数"))
+        assertEquals("PLACEMENT_FAILED", attemptLogs.last().reason)
+
+        // 2. Located screen that does not include the missing slot -> TARGET_NOT_VISIBLE.
+        manualRows = listOf(
+            BoxGridCpReader.BoxRow(listOf(100, 200, 300), 100),
+            BoxGridCpReader.BoxRow(listOf(547, 530, 496), 300),
+        )
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        advance(50)
+        assertEquals(initial, checkpoint?.collectedCps)
+        assertTrue(lastReview!!.message!!.contains("含まれていません"))
+        assertEquals("TARGET_NOT_VISIBLE", attemptLogs.last().reason)
+
+        // 3. Target is on screen but still unreadable -> NO_PROGRESS.
+        manualRows = listOf(
+            BoxGridCpReader.BoxRow(listOf(547, 530, 496), 100),
+            BoxGridCpReader.BoxRow(listOf(492, null, null), 300, occupiedCount = 3),
+        )
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        advance(50)
+        assertEquals(initial, checkpoint?.collectedCps)
+        assertTrue(lastReview!!.message!!.contains("読み取れませんでした"))
+        assertEquals("NO_PROGRESS", attemptLogs.last().reason)
+
+        scan.cancel()
     }
 }

@@ -319,4 +319,48 @@ class BoxGridCpReaderTest {
         assertNull(collector.locatePage(listOf(matched.first(), matched.last().copy(cps = listOf(800, 801), occupiedCount = 2))))
         assertFalse(collector.fill(0, 555))
     }
+
+    @Test fun locatesPartialTailWithUnreadNullsAndDiagnosesLocateFailures() {
+        val collector = BoxGridCpReader.Collector()
+        collector.restore(listOf(547, 530, 496, 492, null, null))
+        val incoming = listOf(
+            BoxGridCpReader.BoxRow(listOf(547, 530, 496), 100),
+            BoxGridCpReader.BoxRow(listOf(492, 480, null), 300, occupiedCount = 2),
+        )
+        assertEquals(0, collector.locatePage(incoming))
+        collector.repairPage(incoming, 0)
+        assertEquals(listOf(547, 530, 496, 492, 480, null), collector.flattenedCps())
+
+        assertEquals("empty_page", collector.diagnoseLocateFailure(emptyList()))
+        assertEquals("conflict", collector.diagnoseLocateFailure(listOf(
+            BoxGridCpReader.BoxRow(listOf(547, 999, 496), 100),
+            BoxGridCpReader.BoxRow(listOf(492, 480, null), 300),
+        )))
+        assertEquals("insufficient_anchors", collector.diagnoseLocateFailure(listOf(
+            BoxGridCpReader.BoxRow(listOf(547, null, null), 100),
+            BoxGridCpReader.BoxRow(listOf(null, null, null), 300),
+        )))
+        collector.restore(listOf(100, 200, 300, 100, 200, 300))
+        assertEquals("ambiguous(2)", collector.diagnoseLocateFailure(listOf(
+            BoxGridCpReader.BoxRow(listOf(100, 200, 300), 100),
+        )))
+    }
+
+    @Test fun singleCpWithTrailingNonAlphanumericSymbolKeepsItsPosition() {
+        val line = BoxGridCpReader.RecognizedLine(
+            "CP496★",
+            640,
+            70,
+            740,
+            100,
+            parts = listOf(
+                BoxGridCpReader.RecognizedLine("CP", 640, 70, 670, 100),
+                BoxGridCpReader.RecognizedLine("496★", 674, 70, 740, 100),
+            ),
+        )
+        val positioned = BoxGridCpReader.positionCpLines(listOf(line))
+        assertEquals(1, positioned.size)
+        val elements = BoxGridCpReader.extractElementsFromLines(positioned, 900, 500)
+        assertEquals(listOf(null, null, 496), BoxGridCpReader.extractRowsFromElements(elements, 900, 500).single().cps)
+    }
 }
