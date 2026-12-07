@@ -72,4 +72,59 @@ class ReaderDiagnosticsTest {
         assertFalse(report.contains("secret"))
         assertFalse(report.contains("nickname"))
     }
+
+    @Test fun boxStopAndPrecedingRecollectShareSessionStarsAndFilterCleanly() {
+        val context = RuntimeEnvironment.getApplication() as Context
+        val log = ReaderDiagnostics(context)
+        log.clear()
+        log.scanStopped(ReaderAutoScan.Stage.CAPTURING, ReaderAutoScan.StopReason.CAPTURE_TIMEOUT, 1, 0)
+        log.recordBoxEvent(
+            ReaderDiagnostics.BoxEventInput(
+                attemptId = "att001",
+                sessionId = "sess01",
+                kind = "BOX_RECOLLECT",
+                stage = "READING_BOX_PAGE",
+                reason = "NO_PROGRESS",
+                automatic = false,
+                collected = 39,
+                missing = 2,
+                saved = 0,
+                nextIndex = 38,
+                trace = "capture source=projection\nrecollect missing=2->2 result=NO_PROGRESS",
+                failed = true,
+            )
+        )
+        log.recordBoxEvent(
+            ReaderDiagnostics.BoxEventInput(
+                attemptId = "att002",
+                sessionId = "sess01",
+                kind = "BOX_STOP",
+                stage = "REVIEW_BOX_CPS",
+                reason = "USER_STOP",
+                automatic = false,
+                collected = 39,
+                missing = 2,
+                saved = 0,
+                nextIndex = 38,
+                trace = "stop stage=REVIEW_BOX_CPS reason=USER_STOP",
+                failed = true,
+                userStop = true,
+            )
+        )
+
+        val allItems = log.itemsForFilter(ReaderDiagnostics.LogFilter.ALL, lastScanReport = "=== BOX LIST ===\n547, 530")
+        assertTrue(allItems.any { it.starred && it.header.contains("BOX再収集失敗") })
+        assertTrue(allItems.any { it.starred && it.header.contains("BOXユーザー停止") })
+        assertTrue(allItems.any { it.operationId == "BOX_REPORT" })
+
+        val boxItems = log.itemsForFilter(ReaderDiagnostics.LogFilter.BOX, lastScanReport = "=== BOX LIST ===\n547, 530")
+        assertTrue(boxItems.none { it.operationId?.startsWith("READER:") == true })
+        assertTrue(boxItems.any { it.detail.contains("ユーザー停止：OCR失敗コード自体ではない") })
+
+        val bundle = log.latestRelatedBundleReport(lastScanReport = null)!!
+        assertTrue(bundle.contains("att001"))
+        assertTrue(bundle.contains("att002"))
+        assertTrue(bundle.contains("result=NO_PROGRESS"))
+        assertTrue(bundle.contains("ユーザー停止：OCR失敗コード自体ではない"))
+    }
 }

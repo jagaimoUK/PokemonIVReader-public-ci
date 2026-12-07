@@ -287,12 +287,19 @@ internal class ReaderQuickMenuPopup(
 
         root.addView(textButton("読み取りの停止ログ") {
             dismiss()
-            val metrics=ReaderDiagnostics(context)
-            com.example.pokemonivreader.DiagnosticLogDialog.show(context,"読み取りの停止ログ",metrics.stopReport()) {
-                context.startActivity(Intent(context,ReaderDiagnosticExportActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            val metrics = ReaderDiagnostics(context)
+            val lastReport = com.example.pokemonivreader.BoxReverseCheckpoint(context).loadLastScanReport()
+            com.example.pokemonivreader.DiagnosticLogDialog.showReaderAndBoxLogs(
+                context = context,
+                diagnostics = metrics,
+                lastScanReport = lastReport,
+            ) {
+                context.startActivity(
+                    Intent(context, ReaderDiagnosticExportActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
             }
-        },LinearLayout.LayoutParams(-1,dp(44)).apply{topMargin=dp(7)})
+        }, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(7) })
 
         root.addView(textButton("最新のボックスCPリスト") {
             dismiss()
