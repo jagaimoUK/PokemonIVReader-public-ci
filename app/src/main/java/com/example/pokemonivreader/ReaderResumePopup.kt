@@ -29,18 +29,23 @@ import kotlin.math.abs
  * guiding the user with a 3-column BOX minimap, optional on-device reference screenshot, and resume actions.
  */
 internal class ReaderResumePopup(private val context: Context) {
-    private enum class FloatingSize { MINI, STANDARD, EXPANDED }
+    private enum class FloatingSize { STANDARD, EXPANDED }
 
     private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var root: View? = null
     private var rootParams: WindowManager.LayoutParams? = null
+    private var mapRoot: View? = null
+    private var mapParams: WindowManager.LayoutParams? = null
+    private var slotActionDialog: AlertDialog? = null
     private var cpInput: AlertDialog? = null
     private var referenceDialog: AlertDialog? = null
     private val help = ReaderActionHelp(context)
     private var floatingSize = FloatingSize.STANDARD
+    private var mapExpanded = true
     private var floatingOrigin: Pair<Int, Int>? = null
+    private var mapOrigin: Pair<Int, Int>? = null
 
-    val isShowing: Boolean get() = root != null
+    val isShowing: Boolean get() = root != null || mapRoot != null
 
     private fun dp(value: Int) = (value * context.resources.displayMetrics.density + .5f).toInt()
 
@@ -233,246 +238,79 @@ internal class ReaderResumePopup(private val context: Context) {
     ): Boolean {
         if (!Settings.canDrawOverlays(context)) return false
         val missingIndices = review.missing.map { it.index }
-        var selectedFocus = review.focusIndex
+        val selectedFocus = review.focusIndex
             ?: missingIndices.lastOrNull()
             ?: (review.collectedCps.lastIndex.takeIf { it >= 0 })
 
         fun renderCurrent() {
             dismissWindowOnly()
-            val width = when (floatingSize) {
-                FloatingSize.MINI -> dp(200)
-                FloatingSize.STANDARD -> dp(268)
-                FloatingSize.EXPANDED -> dp(360)
-            }.coerceAtMost((context.resources.displayMetrics.widthPixels - dp(16)).coerceAtLeast(dp(160)))
+            val metrics = context.resources.displayMetrics
+            val screenW = metrics.widthPixels.coerceAtLeast(dp(200))
+            val screenH = metrics.heightPixels.coerceAtLeast(dp(240))
+            val margin = dp(8)
 
-            val container = LinearLayout(context).apply {
+            // 1. Separated Action Bar Window (root)
+            val actionWidth = when (floatingSize) {
+                FloatingSize.STANDARD -> dp(288)
+                FloatingSize.EXPANDED -> dp(356)
+            }.coerceAtMost((screenW - dp(16)).coerceAtLeast(dp(180)))
+
+            val actionContainer = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                val pad = if (floatingSize == FloatingSize.MINI) dp(8) else dp(10)
+                val pad = dp(10)
                 setPadding(pad, pad, pad, pad)
                 background = rounded(Color.argb(245, 34, 49, 42), 16)
             }
 
-            // Header bar (draggable handle + title + size controls)
-            val header = LinearLayout(context).apply {
+            val actionHeader = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
-            val dragHandle = wrappedText(12f, Color.rgb(176, 206, 190), bold = true, initialText = "⋮⋮ ").apply {
+            val actionDrag = wrappedText(12f, Color.rgb(176, 206, 190), bold = true, initialText = "⋮⋮ ").apply {
                 setPadding(dp(2), dp(2), dp(4), dp(2))
             }
             val titleText = review.title ?: "ボックスCP未認識 ${review.missing.size}件"
             val titleView = wrappedText(
-                sizeSp = if (floatingSize == FloatingSize.MINI) 11.5f else 13f,
+                sizeSp = if (floatingSize == FloatingSize.EXPANDED) 13.5f else 12.5f,
                 color = Color.WHITE,
                 bold = true,
                 initialText = titleText,
             )
-            header.addView(dragHandle)
-            header.addView(titleView, LinearLayout.LayoutParams(0, -2, 1f))
+            actionHeader.addView(actionDrag)
+            actionHeader.addView(titleView, LinearLayout.LayoutParams(0, -2, 1f))
 
-            if (floatingSize == FloatingSize.MINI) {
-                header.addView(
+            if (review.collectedCps.isNotEmpty()) {
+                actionHeader.addView(
                     roundedButton(
-                        label = "拡大",
+                        label = if (mapExpanded) "マップ隠す" else "マップ表示",
                         color = Color.rgb(66, 98, 128),
+                        description = "未認識一括マップの表示と非表示を切り替えます。",
                         sizeSp = 11f,
                         minHeightDp = 30,
-                        onClick = { floatingSize = FloatingSize.STANDARD; renderCurrent() },
-                    ),
-                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4) },
-                )
-            } else {
-                val nextSizeLabel = if (floatingSize == FloatingSize.STANDARD) "拡大" else "標準"
-                val nextSize = if (floatingSize == FloatingSize.STANDARD) FloatingSize.EXPANDED else FloatingSize.STANDARD
-                header.addView(
-                    roundedButton(
-                        label = "縮小",
-                        color = Color.rgb(58, 76, 68),
-                        sizeSp = 11f,
-                        minHeightDp = 30,
-                        onClick = { floatingSize = FloatingSize.MINI; renderCurrent() },
-                    ),
-                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4) },
-                )
-                header.addView(
-                    roundedButton(
-                        label = nextSizeLabel,
-                        color = Color.rgb(66, 98, 128),
-                        sizeSp = 11f,
-                        minHeightDp = 30,
-                        onClick = { floatingSize = nextSize; renderCurrent() },
+                        onClick = {
+                            mapExpanded = !mapExpanded
+                            renderCurrent()
+                        },
                     ),
                     LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4) },
                 )
             }
-            container.addView(header)
+            actionContainer.addView(actionHeader)
 
-            if (floatingSize == FloatingSize.MINI) {
-                val total = review.collectedCps.size
-                val summaryLine = if (total > 0) {
-                    val colText = selectedFocus?.let { listOf("左列", "中列", "右列")[it % 3] } ?: ""
-                    "${review.savedCount} / $total  未認識 ${review.missing.size}件 $colText".trim()
-                } else {
-                    "未認識 ${review.missing.size}件"
-                }
-                container.addView(
-                    wrappedText(11f, Color.rgb(214, 232, 222), initialText = summaryLine),
-                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) },
-                )
-                val miniRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-                miniRow.addView(
-                    roundedButton(
-                        label = "この画面を再読み取り",
-                        color = Color.rgb(46, 139, 87),
-                        description = "Pokémon GOに表示されている一覧から未認識のCPを補います。",
-                        sizeSp = 11f,
-                        minHeightDp = 34,
-                        onClick = { onDecision(BoxReverseAutoScan.BoxCpDecision.Recollect) },
-                    ),
-                    LinearLayout.LayoutParams(0, -2, 1f),
-                )
-                val ref = selectedFocus?.let { review.referenceForIndex?.invoke(it) }
-                if (ref != null) {
-                    miniRow.addView(
-                        roundedButton(
-                            label = "画像確認",
-                            color = Color.rgb(88, 114, 148),
-                            sizeSp = 11f,
-                            minHeightDp = 34,
-                            onClick = { showReferenceScreenshot(ref) },
-                        ),
-                        LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4) },
-                    )
-                }
-                container.addView(miniRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-                attachFloatingCorner(container, width, dragView = header)
-                return
-            }
-
-            // 3-column minimap (or legacy missing text fallback if collectedCps is empty in synthetic unit tests)
             val total = review.collectedCps.size
             if (total > 0) {
-                val focus = (selectedFocus ?: 0).coerceIn(0, total - 1)
-                val headerRow = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
+                val excludedCount = review.excludedSlots.count { it in review.collectedCps.indices }
+                val activeTotal = (total - excludedCount).coerceAtLeast(0)
+                val summary = buildString {
+                    append("保存 ${review.savedCount}/$activeTotal  未認識 ${review.missing.size}件")
+                    if (excludedCount > 0) append("  ×除外 ${excludedCount}件")
                 }
-                val caption = if (review.missing.isNotEmpty()) {
-                    "${review.savedCount} / $total  未認識位置"
-                } else {
-                    "${review.savedCount} / $total  目印位置"
-                }
-                headerRow.addView(
-                    wrappedText(11.5f, Color.rgb(220, 245, 230), bold = true, initialText = caption),
-                    LinearLayout.LayoutParams(0, -2, 1f),
+                actionContainer.addView(
+                    wrappedText(11f, Color.rgb(214, 232, 222), initialText = summary),
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) },
                 )
-                if (missingIndices.size > 1) {
-                    val pos = missingIndices.indexOf(focus).coerceAtLeast(0)
-                    headerRow.addView(
-                        roundedButton(
-                            label = "<",
-                            color = Color.rgb(58, 76, 68),
-                            sizeSp = 11f,
-                            minHeightDp = 26,
-                            onClick = {
-                                val nextPos = (pos - 1 + missingIndices.size) % missingIndices.size
-                                selectedFocus = missingIndices[nextPos]
-                                renderCurrent()
-                            },
-                        ),
-                        LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4) },
-                    )
-                    headerRow.addView(
-                        wrappedText(11f, Color.rgb(214, 232, 222), initialText = "${pos + 1}/${missingIndices.size}"),
-                        LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4); marginEnd = dp(4) },
-                    )
-                    headerRow.addView(
-                        roundedButton(
-                            label = ">",
-                            color = Color.rgb(58, 76, 68),
-                            sizeSp = 11f,
-                            minHeightDp = 26,
-                            onClick = {
-                                val nextPos = (pos + 1) % missingIndices.size
-                                selectedFocus = missingIndices[nextPos]
-                                renderCurrent()
-                            },
-                        ),
-                    )
-                }
-                container.addView(headerRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
-
-                val maxRow = (total - 1) / 3
-                val focusRow = focus / 3
-                val radiusRows = if (floatingSize == FloatingSize.EXPANDED) 2 else 1
-                val startRow = (focusRow - radiusRows).coerceAtLeast(0)
-                val endRow = (focusRow + radiusRows).coerceAtMost(maxRow)
-
-                val gridView = LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(4), dp(4), dp(4), dp(4))
-                    background = cellBackground(Color.rgb(24, 36, 30), Color.rgb(73, 99, 86), 1, 10)
-                }
-                for (r in startRow..endRow) {
-                    val rowView = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-                    for (c in 0..2) {
-                        val idx = r * 3 + c
-                        val inRange = idx in review.collectedCps.indices
-                        val cp = review.collectedCps.getOrNull(idx)
-                        val isTarget = idx == focus
-                        val isMissingTarget = isTarget && inRange && cp == null
-                        val isMissingOther = !isTarget && inRange && cp == null
-                        val cellText = when {
-                            !inRange -> "—"
-                            cp != null -> "$cp"
-                            isTarget -> "🔴 ?"
-                            else -> "—"
-                        }
-                        val bg = when {
-                            isMissingTarget -> cellBackground(Color.rgb(102, 34, 34), Color.rgb(235, 76, 76), 2, 8)
-                            isTarget && cp != null -> cellBackground(Color.rgb(42, 88, 64), Color.rgb(106, 214, 148), 2, 8)
-                            isMissingOther -> cellBackground(Color.rgb(52, 46, 46), Color.rgb(138, 92, 92), 1, 8)
-                            cp != null -> cellBackground(Color.rgb(46, 68, 57), Color.rgb(80, 110, 95), 1, 8)
-                            else -> cellBackground(Color.rgb(32, 44, 38), Color.rgb(62, 78, 70), 1, 8)
-                        }
-                        val cell = TextView(context).apply {
-                            text = cellText
-                            textSize = if (floatingSize == FloatingSize.EXPANDED) 13f else 11.5f
-                            gravity = Gravity.CENTER
-                            minHeight = dp(if (floatingSize == FloatingSize.EXPANDED) 36 else 28)
-                            setPadding(dp(4), dp(3), dp(4), dp(3))
-                            setTextColor(if (isMissingTarget) Color.WHITE else Color.rgb(228, 242, 234))
-                            if (isTarget || cp != null) setTypeface(typeface, android.graphics.Typeface.BOLD)
-                            background = bg
-                            if (isMissingTarget) {
-                                setOnClickListener {
-                                    val targetMissing = review.missing.firstOrNull { it.index == idx }
-                                    if (targetMissing != null) showCpInput(review.missing, idx, onDecision)
-                                }
-                            } else if (isMissingOther) {
-                                setOnClickListener {
-                                    selectedFocus = idx
-                                    renderCurrent()
-                                }
-                            }
-                        }
-                        rowView.addView(
-                            cell,
-                            LinearLayout.LayoutParams(0, -2, 1f).apply {
-                                if (c > 0) marginStart = dp(4)
-                            },
-                        )
-                    }
-                    gridView.addView(
-                        rowView,
-                        LinearLayout.LayoutParams(-1, -2).apply {
-                            if (r > startRow) topMargin = dp(4)
-                        },
-                    )
-                }
-                container.addView(gridView, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
             } else if (review.missing.isNotEmpty()) {
-                container.addView(
+                actionContainer.addView(
                     wrappedText(
                         sizeSp = 12f,
                         color = Color.WHITE,
@@ -483,7 +321,7 @@ internal class ReaderResumePopup(private val context: Context) {
             }
 
             review.message?.takeIf { it.isNotBlank() }?.let { message ->
-                container.addView(
+                actionContainer.addView(
                     wrappedText(
                         sizeSp = if (floatingSize == FloatingSize.EXPANDED) 12f else 11f,
                         color = Color.rgb(214, 232, 222),
@@ -509,7 +347,7 @@ internal class ReaderResumePopup(private val context: Context) {
                         description = description,
                         sizeSp = if (floatingSize == FloatingSize.EXPANDED) 12f else 11f,
                         enabled = enabled,
-                        minHeightDp = if (floatingSize == FloatingSize.EXPANDED) 42 else 36,
+                        minHeightDp = if (floatingSize == FloatingSize.EXPANDED) 40 else 36,
                         onClick = run,
                     ),
                     LinearLayout.LayoutParams(0, -2, 1f).apply {
@@ -530,16 +368,14 @@ internal class ReaderResumePopup(private val context: Context) {
             ) {
                 onDecision(BoxReverseAutoScan.BoxCpDecision.Recollect)
             }
-            val currentRef = selectedFocus?.let { review.referenceForIndex?.invoke(it) }
             addAction(
                 primary,
-                "画像確認",
-                "収集時のスクリーンショットで対象枠の位置を赤枠で確認します（撮影時点の参考画像）。",
-                Color.rgb(88, 114, 148),
-                enabled = currentRef != null,
+                "個体値へ",
+                "表示中のBOXから個体値読み取りを始めます。",
+                if (review.missing.isEmpty()) Color.rgb(46, 139, 87) else Color.rgb(73, 99, 86),
                 marginStartDp = 6,
             ) {
-                if (currentRef != null) showReferenceScreenshot(currentRef)
+                onDecision(BoxReverseAutoScan.BoxCpDecision.StartIv)
             }
 
             addAction(
@@ -550,15 +386,6 @@ internal class ReaderResumePopup(private val context: Context) {
                 review.canContinueCollection,
             ) {
                 onDecision(BoxReverseAutoScan.BoxCpDecision.ContinueCollection)
-            }
-            addAction(
-                secondary,
-                "個体値へ",
-                "表示中のBOXから個体値読み取りを始めます。",
-                Color.rgb(73, 99, 86),
-                marginStartDp = 6,
-            ) {
-                onDecision(BoxReverseAutoScan.BoxCpDecision.StartIv)
             }
             addAction(
                 secondary,
@@ -596,14 +423,335 @@ internal class ReaderResumePopup(private val context: Context) {
                 }
             }
 
-            container.addView(primary, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-            container.addView(secondary, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
-            container.addView(footer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
-            attachFloatingCorner(container, width, dragView = header)
+            actionContainer.addView(primary, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+            actionContainer.addView(secondary, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
+            actionContainer.addView(footer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
+
+            val actionAvailableH = (screenH - dp(72)).coerceAtLeast(dp(120))
+            actionContainer.measure(
+                View.MeasureSpec.makeMeasureSpec(actionWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            )
+            val actionH = actionContainer.measuredHeight.coerceAtMost(actionAvailableH)
+            val actionDefaultOrigin = ((screenW - actionWidth - margin).coerceAtLeast(margin)) to
+                ((screenH - actionH - dp(20)).coerceAtLeast(margin))
+            val actionPanel = if (actionContainer.measuredHeight > actionAvailableH) {
+                android.widget.ScrollView(context).apply { addView(actionContainer) }
+            } else actionContainer
+            attachDraggableWindow(
+                panel = actionPanel,
+                width = actionWidth,
+                height = if (actionContainer.measuredHeight > actionAvailableH) actionAvailableH else WindowManager.LayoutParams.WRAP_CONTENT,
+                measuredHeight = actionH,
+                dragView = actionHeader,
+                defaultOrigin = actionDefaultOrigin,
+                savedOrigin = floatingOrigin,
+                onOriginChange = { floatingOrigin = it },
+                onAttached = { v, p ->
+                    root = v
+                    rootParams = p
+                },
+            )
+
+            // 2. Separated All-in-One Minimap Window (mapRoot)
+            if (total > 0 && mapExpanded) {
+                val mapWidth = when (floatingSize) {
+                    FloatingSize.STANDARD -> dp(268)
+                    FloatingSize.EXPANDED -> dp(348)
+                }.coerceAtMost((screenW - dp(16)).coerceAtLeast(dp(180)))
+
+                val mapContainer = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    val pad = dp(9)
+                    setPadding(pad, pad, pad, pad)
+                    background = rounded(Color.argb(245, 27, 42, 35), 16)
+                }
+
+                val mapHeader = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val mapDrag = wrappedText(12f, Color.rgb(176, 206, 190), bold = true, initialText = "⋮⋮ ").apply {
+                    setPadding(dp(2), dp(2), dp(4), dp(2))
+                }
+                val mapTitle = wrappedText(
+                    sizeSp = if (floatingSize == FloatingSize.EXPANDED) 13f else 12f,
+                    color = Color.WHITE,
+                    bold = true,
+                    initialText = "未認識一括マップ（${review.missing.size}件）",
+                )
+                mapHeader.addView(mapDrag)
+                mapHeader.addView(mapTitle, LinearLayout.LayoutParams(0, -2, 1f))
+                val nextSizeLabel = if (floatingSize == FloatingSize.STANDARD) "拡大" else "標準"
+                val nextSize = if (floatingSize == FloatingSize.STANDARD) FloatingSize.EXPANDED else FloatingSize.STANDARD
+                mapHeader.addView(
+                    roundedButton(
+                        label = nextSizeLabel,
+                        color = Color.rgb(66, 98, 128),
+                        sizeSp = 11f,
+                        minHeightDp = 28,
+                        onClick = {
+                            floatingSize = nextSize
+                            renderCurrent()
+                        },
+                    ),
+                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4) },
+                )
+                mapHeader.addView(
+                    roundedButton(
+                        label = "隠す",
+                        color = Color.rgb(58, 76, 68),
+                        sizeSp = 11f,
+                        minHeightDp = 28,
+                        onClick = {
+                            mapExpanded = false
+                            renderCurrent()
+                        },
+                    ),
+                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4) },
+                )
+                mapContainer.addView(mapHeader)
+
+                val gridView = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(4), dp(4), dp(4), dp(4))
+                    background = cellBackground(Color.rgb(24, 36, 30), Color.rgb(73, 99, 86), 1, 10)
+                }
+                val maxRow = (total - 1) / 3
+                var targetScrollView: android.widget.ScrollView? = null
+                var scrollTargetRowView: View? = null
+                val focusRow = selectedFocus?.div(3)
+
+                for (r in 0..maxRow) {
+                    val rowView = LinearLayout(context).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    rowView.addView(
+                        TextView(context).apply {
+                            text = "${r + 1}"
+                            textSize = 10.5f
+                            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                            setTextColor(Color.rgb(160, 192, 176))
+                            setPadding(dp(2), 0, dp(4), 0)
+                        },
+                        LinearLayout.LayoutParams(dp(22), -2),
+                    )
+                    for (c in 0..2) {
+                        val idx = r * 3 + c
+                        val inRange = idx in review.collectedCps.indices
+                        val cp = review.collectedCps.getOrNull(idx)
+                        val isExcluded = inRange && idx in review.excludedSlots
+                        val isMissing = inRange && cp == null && !isExcluded
+                        val isFocus = idx == selectedFocus
+                        val cellText = when {
+                            !inRange -> "—"
+                            isExcluded -> "× 空き"
+                            cp != null -> "$cp"
+                            else -> "🔴 ?"
+                        }
+                        val bg = when {
+                            isMissing -> cellBackground(Color.rgb(108, 34, 34), Color.rgb(235, 76, 76), 2, 8)
+                            isExcluded -> cellBackground(Color.rgb(44, 50, 48), Color.rgb(130, 145, 140), 1, 8)
+                            isFocus && cp != null -> cellBackground(Color.rgb(42, 88, 64), Color.rgb(106, 214, 148), 2, 8)
+                            cp != null -> cellBackground(Color.rgb(46, 68, 57), Color.rgb(80, 110, 95), 1, 8)
+                            else -> cellBackground(Color.rgb(32, 44, 38), Color.rgb(62, 78, 70), 1, 8)
+                        }
+                        val cell = TextView(context).apply {
+                            text = cellText
+                            textSize = if (floatingSize == FloatingSize.EXPANDED) 13f else 11.5f
+                            gravity = Gravity.CENTER
+                            minHeight = dp(if (floatingSize == FloatingSize.EXPANDED) 36 else 28)
+                            setPadding(dp(4), dp(3), dp(4), dp(3))
+                            setTextColor(
+                                when {
+                                    isMissing -> Color.WHITE
+                                    isExcluded -> Color.rgb(190, 200, 196)
+                                    else -> Color.rgb(228, 242, 234)
+                                }
+                            )
+                            if (isMissing || cp != null) setTypeface(typeface, android.graphics.Typeface.BOLD)
+                            background = bg
+                            if (isMissing || isExcluded) {
+                                setOnClickListener {
+                                    showSlotActionDialog(idx, review, onDecision)
+                                }
+                            }
+                        }
+                        rowView.addView(
+                            cell,
+                            LinearLayout.LayoutParams(0, -2, 1f).apply {
+                                if (c > 0) marginStart = dp(4)
+                            },
+                        )
+                    }
+                    if (focusRow == r) scrollTargetRowView = rowView
+                    gridView.addView(
+                        rowView,
+                        LinearLayout.LayoutParams(-1, -2).apply {
+                            if (r > 0) topMargin = dp(4)
+                        },
+                    )
+                }
+
+                val maxGridHeight = ((screenH * 0.42f).toInt()).coerceAtLeast(dp(140))
+                gridView.measure(
+                    View.MeasureSpec.makeMeasureSpec(mapWidth - dp(18), View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                )
+                val gridWrapper: View = if (gridView.measuredHeight > maxGridHeight) {
+                    android.widget.ScrollView(context).apply {
+                        addView(gridView)
+                        targetScrollView = this
+                    }
+                } else gridView
+                val gridLp = if (gridView.measuredHeight > maxGridHeight) {
+                    LinearLayout.LayoutParams(-1, maxGridHeight).apply { topMargin = dp(5) }
+                } else {
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) }
+                }
+                mapContainer.addView(gridWrapper, gridLp)
+                mapContainer.addView(
+                    wrappedText(
+                        sizeSp = 10.5f,
+                        color = Color.rgb(196, 224, 210),
+                        initialText = "赤枠をタップで「× 空き枠 / CP入力 / 画像確認」を選べます",
+                    ),
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) },
+                )
+
+                mapContainer.measure(
+                    View.MeasureSpec.makeMeasureSpec(mapWidth, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                )
+                val mapAvailableH = (screenH - dp(72)).coerceAtLeast(dp(120))
+                val mapH = mapContainer.measuredHeight.coerceAtMost(mapAvailableH)
+                val mapDefaultOrigin = ((screenW - mapWidth - margin).coerceAtLeast(margin)) to dp(48)
+                attachDraggableWindow(
+                    panel = mapContainer,
+                    width = mapWidth,
+                    height = if (mapContainer.measuredHeight > mapAvailableH) mapAvailableH else WindowManager.LayoutParams.WRAP_CONTENT,
+                    measuredHeight = mapH,
+                    dragView = mapHeader,
+                    defaultOrigin = mapDefaultOrigin,
+                    savedOrigin = mapOrigin,
+                    onOriginChange = { mapOrigin = it },
+                    onAttached = { v, p ->
+                        mapRoot = v
+                        mapParams = p
+                    },
+                )
+                if (targetScrollView != null && scrollTargetRowView != null) {
+                    val sv = targetScrollView!!
+                    val targetRow = scrollTargetRowView!!
+                    sv.post {
+                        sv.scrollTo(0, (targetRow.top - dp(28)).coerceAtLeast(0))
+                    }
+                }
+            }
         }
 
         renderCurrent()
         return isShowing
+    }
+
+    private fun showSlotActionDialog(
+        index: Int,
+        review: BoxReverseAutoScan.BoxCpReview,
+        onDecision: (BoxReverseAutoScan.BoxCpDecision) -> Unit,
+    ) {
+        slotActionDialog?.dismiss()
+        val rowNum = index / 3 + 1
+        val colName = listOf("左列", "中列", "右列")[index % 3]
+        val isExcluded = index in review.excludedSlots
+        val ref = review.referenceForIndex?.invoke(index)
+
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(6))
+        }
+        body.addView(
+            wrappedText(
+                sizeSp = 12f,
+                color = Color.rgb(60, 74, 68),
+                initialText = if (isExcluded) {
+                    "この枠は「× 空き枠（個体なし）」に設定されています。"
+                } else {
+                    "この位置にポケモンがいない場合は「× 空き枠」に、CPが読める場合は「CPを手入力」を選んでください。"
+                },
+            ),
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) },
+        )
+
+        lateinit var dialog: AlertDialog
+        if (isExcluded) {
+            body.addView(
+                roundedButton(
+                    label = "× を取り消して未認識に戻す",
+                    color = Color.rgb(66, 98, 128),
+                    bold = true,
+                    onClick = {
+                        dialog.dismiss()
+                        onDecision(BoxReverseAutoScan.BoxCpDecision.ToggleExclude(index, exclude = false))
+                    },
+                ),
+                LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) },
+            )
+        } else {
+            body.addView(
+                roundedButton(
+                    label = "× 空き枠（個体なし）にする",
+                    color = Color.rgb(168, 56, 56),
+                    bold = true,
+                    onClick = {
+                        dialog.dismiss()
+                        onDecision(BoxReverseAutoScan.BoxCpDecision.ToggleExclude(index, exclude = true))
+                    },
+                ),
+                LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) },
+            )
+        }
+
+        body.addView(
+            roundedButton(
+                label = "CPを手入力する",
+                color = Color.rgb(46, 139, 87),
+                bold = true,
+                onClick = {
+                    dialog.dismiss()
+                    val slots = if (review.missing.any { it.index == index }) review.missing else {
+                        listOf(BoxReverseAutoScan.MissingCp(index, BoxReverseCheckpoint.missingCpPosition(review.collectedCps, index))) +
+                            review.missing
+                    }
+                    showCpInput(slots, index, onDecision)
+                },
+            ),
+            LinearLayout.LayoutParams(-1, -2).apply { if (ref != null) bottomMargin = dp(8) },
+        )
+
+        if (ref != null) {
+            body.addView(
+                roundedButton(
+                    label = "この枠の画像を確認",
+                    color = Color.rgb(88, 114, 148),
+                    onClick = {
+                        dialog.dismiss()
+                        showReferenceScreenshot(ref)
+                    },
+                ),
+                LinearLayout.LayoutParams(-1, -2),
+            )
+        }
+
+        dialog = AlertDialog.Builder(context)
+            .setTitle("${rowNum}行目 ${colName}（${index + 1}枠目）")
+            .setView(body)
+            .setNegativeButton("閉じる", null)
+            .create()
+        dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        dialog.setOnDismissListener { if (slotActionDialog === dialog) slotActionDialog = null }
+        slotActionDialog = dialog
+        dialog.show()
     }
 
     private fun showReferenceScreenshot(reference: BoxReverseAutoScan.BoxSlotReference) {
@@ -935,28 +1083,27 @@ internal class ReaderResumePopup(private val context: Context) {
         help.attachLongPress(this, "収集済みCPリストをクリップボードへコピーします。")
     }
 
-    private fun attachFloatingCorner(view: View, width: Int, dragView: View) {
+    private fun attachDraggableWindow(
+        panel: View,
+        width: Int,
+        height: Int,
+        measuredHeight: Int,
+        dragView: View,
+        defaultOrigin: Pair<Int, Int>,
+        savedOrigin: Pair<Int, Int>?,
+        onOriginChange: (Pair<Int, Int>) -> Unit,
+        onAttached: (View, WindowManager.LayoutParams) -> Unit,
+    ) {
         val metrics = context.resources.displayMetrics
         val screenW = metrics.widthPixels.coerceAtLeast(width)
         val screenH = metrics.heightPixels.coerceAtLeast(dp(120))
-        val available = (screenH - dp(72)).coerceAtLeast(1)
-        view.measure(
-            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
-        )
-        val panelHeight = view.measuredHeight.coerceAtMost(available)
-        val panel = if (view.measuredHeight > available) {
-            android.widget.ScrollView(context).apply { addView(view) }
-        } else view
         val margin = dp(8)
-        val defaultX = (screenW - width - margin).coerceAtLeast(margin)
-        val defaultY = (screenH - panelHeight - dp(20)).coerceAtLeast(margin)
-        val startX = (floatingOrigin?.first ?: defaultX).coerceIn(margin, (screenW - width - margin).coerceAtLeast(margin))
-        val startY = (floatingOrigin?.second ?: defaultY).coerceIn(margin, (screenH - panelHeight - margin).coerceAtLeast(margin))
-        floatingOrigin = startX to startY
+        val startX = (savedOrigin?.first ?: defaultOrigin.first).coerceIn(margin, (screenW - width - margin).coerceAtLeast(margin))
+        val startY = (savedOrigin?.second ?: defaultOrigin.second).coerceIn(margin, (screenH - measuredHeight - margin).coerceAtLeast(margin))
+        onOriginChange(startX to startY)
         val params = WindowManager.LayoutParams(
             width,
-            if (view.measuredHeight > available) available else WindowManager.LayoutParams.WRAP_CONTENT,
+            height,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT,
@@ -986,10 +1133,10 @@ internal class ReaderResumePopup(private val context: Context) {
                     val dy = (event.rawY - downRawY).toInt()
                     if (!dragging && (abs(dx) > slop || abs(dy) > slop)) dragging = true
                     if (dragging) {
-                        val h = (panel.height.takeIf { it > 0 } ?: panelHeight)
+                        val h = (panel.height.takeIf { it > 0 } ?: measuredHeight)
                         params.x = (originX + dx).coerceIn(margin, (screenW - width - margin).coerceAtLeast(margin))
                         params.y = (originY + dy).coerceIn(margin, (screenH - h - margin).coerceAtLeast(margin))
-                        floatingOrigin = params.x to params.y
+                        onOriginChange(params.x to params.y)
                         runCatching { wm.updateViewLayout(panel, params) }
                     }
                     true
@@ -999,8 +1146,7 @@ internal class ReaderResumePopup(private val context: Context) {
         }
         runCatching {
             wm.addView(panel, params)
-            root = panel
-            rootParams = params
+            onAttached(panel, params)
         }
     }
 
@@ -1033,10 +1179,17 @@ internal class ReaderResumePopup(private val context: Context) {
 
     private fun dismissWindowOnly() {
         help.dismiss()
+        slotActionDialog?.dismiss()
+        slotActionDialog = null
         cpInput?.dismiss()
         cpInput = null
         referenceDialog?.dismiss()
         referenceDialog = null
+        mapRoot?.let { view ->
+            mapRoot = null
+            mapParams = null
+            runCatching { wm.removeViewImmediate(view) }
+        }
         val view = root ?: return
         root = null
         rootParams = null
@@ -1045,6 +1198,8 @@ internal class ReaderResumePopup(private val context: Context) {
 
     fun dismiss() {
         floatingOrigin = null
+        mapOrigin = null
+        mapExpanded = true
         dismissWindowOnly()
     }
 }
