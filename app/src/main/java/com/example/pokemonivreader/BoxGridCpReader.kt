@@ -690,8 +690,15 @@ internal object BoxGridCpReader {
             if (lastPage.isNotEmpty() && pageRows.map { Triple(it.cps, it.occupiedCount, it.occupancy) } ==
                 lastPage.map { Triple(it.cps, it.occupiedCount, it.occupancy) }) {
                 if (requireOverlap && !sameScreen) {
-                    lastPageOffset = -1
-                    return 0
+                    val nonNullCps = pageRows.flatMap { it.cps }.filterNotNull()
+                    val multiRowTailMatch = pageRows.size >= 2 &&
+                        nonNullCps.size >= 4 &&
+                        nonNullCps.distinct().size >= 3 &&
+                        locatePage(pageRows, allowExtend = false) == lastPageOffset
+                    if (!multiRowTailMatch) {
+                        lastPageOffset = -1
+                        return 0
+                    }
                 }
                 snapshots.add(PageSnapshot(pageIdx, pageRows.map { it.cps }, 0, 0, 0, "前ページと完全一致"))
                 return 0

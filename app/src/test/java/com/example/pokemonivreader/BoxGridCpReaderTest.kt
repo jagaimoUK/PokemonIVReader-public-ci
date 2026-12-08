@@ -427,4 +427,24 @@ class BoxGridCpReaderTest {
             BoxGridCpReader.BoxRow(listOf(888, 300, 777), 300),
         )))
     }
+
+    @Test fun appendPageAcceptsIdenticalLastPageWithDistinctCpsWhenViewportShiftedAndRejectsAmbiguous() {
+        val tailPage = listOf(
+            BoxGridCpReader.BoxRow(listOf(500, 490, 480), 100),
+            BoxGridCpReader.BoxRow(listOf(470, 460, 450), 300),
+            BoxGridCpReader.BoxRow(listOf(440, 430, 420), 500),
+        )
+        val collector = BoxGridCpReader.Collector()
+        assertEquals(3, collector.appendPage(tailPage))
+        // Bounce at bottom shifts viewport (sameScreen=false) but returns identical distinct tail rows -> accepted at offset 0.
+        assertEquals(0, collector.appendPage(tailPage, requireOverlap = true, sameScreen = false))
+        assertEquals(0, collector.lastPageOffset)
+
+        // All-identical CPs (distinct < 2) stay rejected when sameScreen=false.
+        val flatPage = listOf(BoxGridCpReader.BoxRow(listOf(500, 500, 500), 100))
+        val flatCollector = BoxGridCpReader.Collector()
+        assertEquals(1, flatCollector.appendPage(flatPage))
+        assertEquals(0, flatCollector.appendPage(flatPage, requireOverlap = true, sameScreen = false))
+        assertEquals(-1, flatCollector.lastPageOffset)
+    }
 }
