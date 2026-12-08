@@ -56,6 +56,7 @@ internal class BoxReverseAutoScan(
         val frame: ReaderAutoScan.Frame? = null,
         val diagnostics: List<String> = emptyList(),
         val referenceSnapshot: BoxReferenceSnapshot? = null,
+        val bottomButtonZoneY: Int = Int.MAX_VALUE,
     )
     data class ResumeState(
         val collectedCps: List<Int?>,
@@ -238,6 +239,7 @@ internal class BoxReverseAutoScan(
     private var pagesScanned = 0
     private var scrollAttempts = 0
     private var bottomConfirmRetries = 0
+    private var sameTailPageStreak = 0
     private var checkingBottom = false
     private var collectingCps = true
     private var collectionComplete = false
@@ -411,6 +413,7 @@ internal class BoxReverseAutoScan(
         currentPageFrame = null
         currentPageOffset = null
         unplacedCurrentPage = false
+        sameTailPageStreak = 0
         collector.restore(collectedCps, readSlots)
         candidate = null
         checkingResumeTarget = false
@@ -672,13 +675,18 @@ internal class BoxReverseAutoScan(
                     candidate = null
                     if (unchangedAt == 0L) unchangedAt = frame.at
                     if (frame.at - unchangedAt >= 600L && now() - actionAt >= 750L) {
-                        if (hasReliableBottomProof(frame)) {
+                        if (hasReliableBottomProof(frame) ||
+                            (sameTailPageStreak >= 1 && currentPage != null && currentPageOffset != null &&
+                                !unplacedCurrentPage && !uncollectedPage && !hasUnresolvedMissingCps() &&
+                                collector.reachesTail(currentPage!!.rows, currentPageOffset!!) &&
+                                (visibleTarget() != null || nextPendingIndex() < 0))) {
                             bottomConfirmRetries = 0
+                            sameTailPageStreak = 0
                             checkingBottom = false
                             collectionComplete = true
                             runCatching { saveProgress() }
                             startIvFromPage()
-                        } else if (bottomConfirmRetries < 1) {
+                        } else if (bottomConfirmRetries < 1 && sameTailPageStreak == 0) {
                             bottomConfirmRetries++
                             port.hint("最下部を確認中…（再スクロール）")
                             performBoxScroll()
@@ -839,15 +847,39 @@ internal class BoxReverseAutoScan(
         }
     }
 
-    private fun handleBoxPage(page: BoxPageResult, frame: ReaderAutoScan.Frame) {
+    private fun trimBottomButtonRow(page: BoxPageResult): BoxPageResult {
+        if (checkingBottom || page.rows.size < 3 || page.bottomButtonZoneY == Int.MAX_VALUE) return page
+        val last = page.rows.last()
+        val bottomOccluded = last.centerY >= page.bottomButtonZoneY &&
+            (last.cps.getOrNull(1) == null || last.cps.getOrNull(2) == null)
+        if (!bottomOccluded) return page
+        val trimmed = page.rows.dropLast(1)
+        val trimmedLast = trimmed.last()
+        val nextTap = page.cardTapPoint(trimmed.lastIndex, (trimmedLast.occupiedCount - 1).coerceAtLeast(0))
+        val wrappedRecover = page.recover?.let { baseRecover ->
+            { slots: Set<BoxGridCpReader.Slot>, done: (BoxPageResult) -> Unit ->
+                val validSlots = slots.filterTo(mutableSetOf()) { it.row in trimmed.indices }
+                if (validSlots.isEmpty()) done(page.copy(rows = trimmed, lastTapPoint = nextTap, recover = null))
+                else baseRecover(validSlots) { recovered ->
+                    done(recovered.copy(rows = recovered.rows.take(trimmed.size), lastTapPoint = nextTap, recover = null))
+                }
+            }
+        }
+        addAttemptStep("trim_bottom_button_row y=${last.centerY} zone=${page.bottomButtonZoneY} rows=${page.rows.size}->${trimmed.size}")
+        return page.copy(rows = trimmed, lastTapPoint = nextTap, recover = wrappedRecover)
+    }
+
+    private fun handleBoxPage(rawPage: BoxPageResult, frame: ReaderAutoScan.Frame) {
         pagesScanned++
-        recordBoxOcr(page.diagnostics)
+        recordBoxOcr(rawPage.diagnostics)
+        val page = trimBottomButtonRow(rawPage)
         val actualFrame = page.frame ?: frame
         val candidatePlan = pendingCandidatePlan
         if (candidatePlan != null) {
             pendingCandidatePlan = null
             val restoredOffset = tryRestoreCandidate(candidatePlan, page)
             if (restoredOffset != null) {
+                sameTailPageStreak = 0
                 usePage(page, actualFrame, restoredOffset)
                 val missing = missingOnPage(page, restoredOffset)
                 if (missing.isEmpty() || page.recover == null) {
@@ -859,11 +891,29 @@ internal class BoxReverseAutoScan(
                 return
             }
         }
+        val prevRowCount = collector.rowCount()
+        val prevOffset = currentPageOffset
+        val wasAtTail = prevOffset != null && currentPage != null && collector.reachesTail(currentPage!!.rows, prevOffset)
         val placed = placePage(page, actualFrame)
         if (placed != null) {
             addAttemptStep("align method=${if (checkingBottom) "bottom_check" else "append"} offset=$placed")
             usePage(page, actualFrame, placed)
+            val unchangedTailAfterScroll = scrollAttempts > 0 && !checkingBottom &&
+                collector.rowCount() == prevRowCount &&
+                placed == prevOffset &&
+                wasAtTail &&
+                collector.reachesTail(page.rows, placed)
+            if (unchangedTailAfterScroll) {
+                sameTailPageStreak++
+                addAttemptStep("tail_unchanged streak=$sameTailPageStreak")
+                if (sameTailPageStreak >= 2 || hasReliableBottomProof(actualFrame)) {
+                    checkingBottom = true
+                }
+            } else if (collector.rowCount() > prevRowCount || placed != prevOffset) {
+                sameTailPageStreak = 0
+            }
         } else {
+            sameTailPageStreak = 0
             val diag = if (page.rows.isEmpty()) "empty_rows" else collector.diagnoseLocateFailure(page.rows, allowExtend = !uncollectedPage)
             addAttemptStep("align method=${if (checkingBottom) "bottom_check" else "append"} result=rejected:$diag")
         }
@@ -1045,10 +1095,11 @@ internal class BoxReverseAutoScan(
         val offset = currentPageOffset
         busy = true
         handler.postDelayed(captureTimeout, 20_000L)
-        port.recaptureBoxPage { fresh ->
+        port.recaptureBoxPage { rawFresh ->
             if (stage != Stage.READING_BOX_PAGE) return@recaptureBoxPage
             handler.removeCallbacks(captureTimeout)
             busy = false
+            val fresh = trimBottomButtonRow(rawFresh)
             val latest = fresh.frame ?: port.frame()
             if (!port.foreground()) {
                 stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
@@ -1363,6 +1414,7 @@ internal class BoxReverseAutoScan(
         pagesScanned = 0
         scrollAttempts = 0
         bottomConfirmRetries = 0
+        sameTailPageStreak = 0
         scanWaitSince = -1L
         candidate = null
         busy = false
@@ -1402,6 +1454,7 @@ internal class BoxReverseAutoScan(
                     )
                 }
                 reviewAfterUnplacedPage = false
+                sameTailPageStreak = 0
                 usePage(finalPage, latest, offset)
                 val remaining = unresolvedMissingCount()
                 val filled = (before - remaining).coerceAtLeast(0)

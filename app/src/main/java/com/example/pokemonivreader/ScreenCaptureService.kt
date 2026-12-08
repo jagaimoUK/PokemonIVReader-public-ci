@@ -1850,6 +1850,7 @@ class ScreenCaptureService : Service() {
                     frame = frame,
                     diagnostics = details,
                     referenceSnapshot = refSnapshot,
+                    bottomButtonZoneY = ((height * 0.84f).roundToInt() - ocrTop).coerceAtLeast(0),
                 )
             }
             main.post {
