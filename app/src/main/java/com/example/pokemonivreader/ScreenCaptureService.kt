@@ -122,6 +122,7 @@ class ScreenCaptureService : Service() {
     private data class BoxPageRequest(
         val grid: DoubleArray,
         val allowRecovery: Boolean,
+        val minFrameAt: Long = 0L,
         val callback: (BoxReverseAutoScan.BoxPageResult) -> Unit,
     )
     private val boxPageRequest = java.util.concurrent.atomic.AtomicReference<BoxPageRequest?>()
@@ -129,7 +130,21 @@ class ScreenCaptureService : Service() {
     private var lastBoxScreenBitmap: Bitmap? = null
     private var lastBoxBitmapFrame: ReaderAutoScan.Frame? = null
     @Volatile private var activeBoxGrid: DoubleArray? = null
-    private var lastBoxScreenCapturedAt = 0L
+    @Volatile private var lastBoxScreenCapturedAt = 0L
+    @Volatile private var boxOverlayHiddenAt = 0L
+    @Volatile private var boxCaptureSettleUntil = 0L
+
+    private fun invalidateBoxCaptureWindow(settleMs: Long = 110L) {
+        val now = SystemClock.elapsedRealtime()
+        boxOverlayHiddenAt = maxOf(boxOverlayHiddenAt, now)
+        boxCaptureSettleUntil = maxOf(boxCaptureSettleUntil, now + settleMs)
+        synchronized(boxBitmapLock) {
+            lastBoxScreenBitmap?.recycle()
+            lastBoxScreenBitmap = null
+            lastBoxBitmapFrame = null
+            lastBoxScreenCapturedAt = 0L
+        }
+    }
     private val suggestedSpeciesInSession = mutableSetOf<String>()
     private var boxSuggestionDialog: AlertDialog? = null
     private val readerDiagnostics by lazy { ReaderDiagnostics(this) }
@@ -415,13 +430,15 @@ class ScreenCaptureService : Service() {
                     }
                 }
                 val boxScan = boxReverseScan
-                if (boxScan != null && now - lastBoxScreenCapturedAt >= 300L) {
+                if (boxScan != null && now - lastBoxScreenCapturedAt >= 300L &&
+                    resumePopup?.isShowing != true && now >= boxOverlayHiddenAt + 25L) {
                     val copy = runCatching {
                         OverlayIvProcessor.copyRegion(image, 0, 0, image.width, image.height)
                     }.getOrNull()
                     if (copy != null) {
                         synchronized(boxBitmapLock) {
-                            if (boxReverseScan === boxScan) {
+                            if (boxReverseScan === boxScan && resumePopup?.isShowing != true &&
+                                now >= boxOverlayHiddenAt + 25L) {
                                 lastBoxScreenBitmap?.recycle()
                                 lastBoxScreenBitmap = copy
                                 lastBoxScreenCapturedAt = now
@@ -430,9 +447,10 @@ class ScreenCaptureService : Service() {
                         }
                     }
                 }
-                val pendingBoxPage = boxPageRequest.getAndSet(null)
-                if (pendingBoxPage != null) {
-                    val (gridCoords, allowRecovery, callback) = pendingBoxPage
+                val pendingBoxPage = boxPageRequest.get()
+                if (pendingBoxPage != null && now >= pendingBoxPage.minFrameAt &&
+                    boxPageRequest.compareAndSet(pendingBoxPage, null)) {
+                    val (gridCoords, allowRecovery, _, callback) = pendingBoxPage
                     readBoxPageFromDimensions(image.width, image.height, gridCoords, allowRecovery, automaticFrame, "projection", callback) { l, top, w, h ->
                         OverlayIvProcessor.copyRegion(image, l, top, w, h)
                     }
@@ -940,21 +958,65 @@ class ScreenCaptureService : Service() {
             updateNotification("読取・確認が完了してから自動読み取りを開始してください")
             return
         }
-        val boxSaved = BoxReverseCheckpoint(this).load()
+        val checkpoint = BoxReverseCheckpoint(this)
+        val boxSaved = checkpoint.load()
         if (boxSaved != null && android.provider.Settings.canDrawOverlays(this)) {
-            val dialog = AlertDialog.Builder(this)
-                .setTitle("ボックスCPの結果が保持されています")
-                .setMessage(
-                    "${boxSaved.progressSummary()}\n" +
-                        "次: ${boxSaved.nextTargetLabel()}\n\n" +
-                        "このまま続きから再開しますか？"
+            val density = resources.displayMetrics.density
+            fun dp(v: Int) = (v * density + 0.5f).toInt()
+            lateinit var dialog: AlertDialog
+            fun choiceButton(label: String, color: Int, onClick: () -> Unit) = TextView(this).apply {
+                text = label
+                textSize = 13f
+                gravity = Gravity.CENTER
+                minHeight = dp(42)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                setTextColor(Color.WHITE)
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                background = GradientDrawable().apply {
+                    setColor(color)
+                    cornerRadius = dp(12).toFloat()
+                }
+                setOnClickListener {
+                    dialog.dismiss()
+                    onClick()
+                }
+            }
+            val body = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                setPadding(dp(18), dp(10), dp(18), dp(4))
+                addView(
+                    TextView(this@ScreenCaptureService).apply {
+                        text = "${boxSaved.progressSummary()}\n次: ${boxSaved.nextTargetLabel()}\n\n操作を選んでください。"
+                        textSize = 13f
+                        setTextColor(Color.rgb(45, 58, 52))
+                    },
+                    android.widget.LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) },
                 )
-                .setPositiveButton("続きから再開") { _, _ ->
-                    startBoxReverseReading(boxSaved.toResumeState())
-                }
-                .setNeutralButton("CPリストをリセット") { _, _ ->
-                    resetSavedBoxList(BoxReverseCheckpoint(this))
-                }
+                addView(
+                    choiceButton("続きから再開", Color.rgb(46, 139, 87)) {
+                        startBoxReverseReading(boxSaved.toResumeState())
+                    },
+                    android.widget.LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) },
+                )
+                addView(
+                    choiceButton("最初から新しく読み取る", Color.rgb(66, 98, 128)) {
+                        checkpoint.archive(boxSaved)
+                        checkpoint.clear()
+                        clearBoxReferenceCache()
+                        launchUnifiedScreenDetection(automation)
+                    },
+                    android.widget.LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) },
+                )
+                addView(
+                    choiceButton("CPリストをリセット", Color.rgb(122, 60, 60)) {
+                        resetSavedBoxList(checkpoint)
+                    },
+                    android.widget.LinearLayout.LayoutParams(-1, -2),
+                )
+            }
+            dialog = AlertDialog.Builder(this)
+                .setTitle("ボックスCPの結果が保持されています")
+                .setView(body)
                 .setNegativeButton("キャンセル", null)
                 .create()
             dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
@@ -1323,10 +1385,33 @@ class ScreenCaptureService : Service() {
                 }
             }
 
-            private fun cachedBoxFrame(): Pair<Bitmap, ReaderAutoScan.Frame?>? = synchronized(boxBitmapLock) {
+            private fun cachedBoxFrame(minCapturedAt: Long = 0L): Pair<Bitmap, ReaderAutoScan.Frame?>? = synchronized(boxBitmapLock) {
                 lastBoxScreenBitmap?.takeIf {
-                    !it.isRecycled && SystemClock.elapsedRealtime() - lastBoxScreenCapturedAt in 0..700
+                    !it.isRecycled &&
+                        lastBoxScreenCapturedAt >= minCapturedAt &&
+                        SystemClock.elapsedRealtime() - lastBoxScreenCapturedAt in 0..700
                 }?.copy(Bitmap.Config.ARGB_8888, false)?.let { it to lastBoxBitmapFrame }
+            }
+
+            private fun pauseRunningBoxOverlaysForCapture(): (() -> Unit)? {
+                val hiddenViews = listOfNotNull(runningStopRoot, runningStatusRoot)
+                    .filter { it.isAttachedToWindow && it.visibility == View.VISIBLE }
+                if (hiddenViews.isEmpty()) return null
+                hiddenViews.forEach { it.visibility = View.INVISIBLE }
+                var restored = false
+                return {
+                    if (!restored) {
+                        restored = true
+                        if (readerControl === control && !hasStopped) {
+                            hiddenViews.forEach { view ->
+                                if (view.isAttachedToWindow && (view === runningStopRoot || view === runningStatusRoot)) {
+                                    view.visibility = View.VISIBLE
+                                }
+                            }
+                            syncRunningStatusPosition()
+                        }
+                    }
+                }
             }
 
             private fun readCachedBitmap(
@@ -1353,17 +1438,26 @@ class ScreenCaptureService : Service() {
                     result(BoxReverseAutoScan.BoxPageResult(emptyList(), null))
                     return
                 }
-                val request = BoxPageRequest(grid, allowRecovery) { page ->
+                val restore = pauseRunningBoxOverlaysForCapture()
+                invalidateBoxCaptureWindow(settleMs = 110L)
+                val hiddenAt = boxOverlayHiddenAt
+                val minFrameAt = boxCaptureSettleUntil
+                val failsafeRestore = Runnable { restore?.invoke() }
+                if (restore != null) main.postDelayed(failsafeRestore, 700L)
+                val delivered: (BoxReverseAutoScan.BoxPageResult) -> Unit = { page ->
+                    main.removeCallbacks(failsafeRestore)
+                    restore?.invoke()
                     if (readerControl === control) result(page)
                 }
+                val request = BoxPageRequest(grid, allowRecovery, minFrameAt = minFrameAt, callback = delivered)
                 boxPageRequest.set(request)
                 if (!allowCached) return
                 main.postDelayed({
                     if (boxPageRequest.get() !== request) return@postDelayed
-                    val (bitmap, frame) = cachedBoxFrame() ?: return@postDelayed
+                    val (bitmap, frame) = cachedBoxFrame(minCapturedAt = hiddenAt + 25L) ?: return@postDelayed
                     try {
                         if (boxPageRequest.compareAndSet(request, null)) {
-                            readCachedBitmap(bitmap, frame, grid, allowRecovery, result)
+                            readCachedBitmap(bitmap, frame, grid, allowRecovery, delivered)
                         }
                     } finally {
                         bitmap.recycle()
@@ -1401,7 +1495,10 @@ class ScreenCaptureService : Service() {
                     result(BoxReverseAutoScan.BoxCpDecision.Stop)
                 }
             }
-            override fun dismissBoxCpReview() { resumePopup?.dismiss() }
+            override fun dismissBoxCpReview() {
+                resumePopup?.dismiss()
+                invalidateBoxCaptureWindow(settleMs = 110L)
+            }
             override fun showReturnToBox(available: Boolean) {
                 runningBoxAction?.visibility = if (available) View.VISIBLE else View.GONE
             }
@@ -1557,6 +1654,12 @@ class ScreenCaptureService : Service() {
                             onOpenLogs = { openUnifiedReaderAndBoxLogs() },
                             onResume = { resumeTarget -> startBoxReverseReading(resumeTarget.toResumeState()) },
                             onReset = { resetSavedBoxList(boxCheckpoint) },
+                            onRestart = {
+                                boxCheckpoint.archive(savedBox)
+                                boxCheckpoint.clear()
+                                clearBoxReferenceCache()
+                                startBoxReverseReading(null)
+                            },
                             onSkip = {
                                 val current = boxCheckpoint.load() ?: return@showBoxResume null
                                 val next = current.skipped()

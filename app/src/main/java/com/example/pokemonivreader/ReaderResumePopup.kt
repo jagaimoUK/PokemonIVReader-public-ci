@@ -32,9 +32,9 @@ internal class ReaderResumePopup(private val context: Context) {
     private enum class FloatingSize { STANDARD, EXPANDED }
 
     private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private var root: View? = null
+    @Volatile private var root: View? = null
     private var rootParams: WindowManager.LayoutParams? = null
-    private var mapRoot: View? = null
+    @Volatile private var mapRoot: View? = null
     private var mapParams: WindowManager.LayoutParams? = null
     private var slotActionDialog: AlertDialog? = null
     private var cpInput: AlertDialog? = null
@@ -114,6 +114,7 @@ internal class ReaderResumePopup(private val context: Context) {
         onResume: (BoxReverseCheckpoint.State) -> Unit,
         onSkip: (() -> BoxReverseCheckpoint.State?)? = null,
         onReset: (() -> Unit)? = null,
+        onRestart: (() -> Unit)? = null,
     ) {
         if (!Settings.canDrawOverlays(context)) return
         dismiss()
@@ -187,16 +188,36 @@ internal class ReaderResumePopup(private val context: Context) {
         actions.addView(closeBtn, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
         container.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
-        if (onReset != null) {
-            container.addView(
-                roundedButton(
-                    label = "CPリストをリセット",
-                    color = Color.rgb(122, 60, 60),
-                    description = "今回のCP収集計画を消して停止します。個体値履歴・学習・設定は保持します。",
-                    onClick = { dismiss(); onReset() },
-                ),
-                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
-            )
+        if (onReset != null || onRestart != null) {
+            val resetRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            if (onRestart != null) {
+                resetRow.addView(
+                    roundedButton(
+                        label = "最初から読み直す",
+                        color = Color.rgb(66, 98, 128),
+                        description = "現在のCPリストを退避して消去し、最初からボックスCPを読み直します。",
+                        onClick = { dismiss(); onRestart() },
+                    ),
+                    LinearLayout.LayoutParams(0, -2, 1f),
+                )
+            }
+            if (onReset != null) {
+                resetRow.addView(
+                    roundedButton(
+                        label = "CPリストをリセット",
+                        color = Color.rgb(122, 60, 60),
+                        description = "今回のCP収集計画を消して停止します。個体値履歴・学習・設定は保持します。",
+                        onClick = { dismiss(); onReset() },
+                    ),
+                    LinearLayout.LayoutParams(0, -2, 1f).apply {
+                        if (resetRow.childCount > 0) marginStart = dp(6)
+                    },
+                )
+            }
+            container.addView(resetRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         }
 
         if (!stopLog.isNullOrBlank() || !cpReport.isNullOrBlank() || onOpenLogs != null) {
@@ -387,22 +408,53 @@ internal class ReaderResumePopup(private val context: Context) {
             ) {
                 onDecision(BoxReverseAutoScan.BoxCpDecision.ContinueCollection)
             }
+            val editableIndices = review.collectedCps.indices.filter { it !in review.readSlots }
             addAction(
                 secondary,
                 "CP手入力",
-                "対象の未認識枠を選び、表示されているCPを手入力します。",
+                "未認識枠や誤認識したCPを手入力で補完・修正します。",
                 Color.rgb(88, 114, 148),
-                review.missing.isNotEmpty(),
+                review.missing.isNotEmpty() || editableIndices.isNotEmpty(),
                 marginStartDp = 6,
             ) {
-                showCpInput(review.missing, selectedFocus, onDecision)
+                val inputSlots = if (review.missing.isNotEmpty()) {
+                    review.missing
+                } else {
+                    editableIndices.map { idx ->
+                        val cpNote = review.collectedCps[idx]?.let { " (現在 CP$it)" }.orEmpty()
+                        BoxReverseAutoScan.MissingCp(
+                            idx,
+                            "${BoxReverseCheckpoint.missingCpPosition(review.collectedCps, idx)}$cpNote",
+                        )
+                    }
+                }
+                val preferred = selectedFocus?.takeIf { idx -> inputSlots.any { it.index == idx } }
+                    ?: inputSlots.lastOrNull()?.index
+                showCpInput(
+                    inputSlots,
+                    preferred,
+                    onDecision,
+                    initialCp = preferred?.let { review.collectedCps.getOrNull(it) },
+                    isExistingEdit = { idx -> review.collectedCps.getOrNull(idx) != null },
+                )
             }
 
+            if (review.collectedCps.isNotEmpty()) {
+                addAction(
+                    footer,
+                    "最初から読み直す",
+                    "現在のCPリストを退避して消去し、最初からボックスCPを読み直します。",
+                    Color.rgb(66, 98, 128),
+                ) {
+                    onDecision(BoxReverseAutoScan.BoxCpDecision.RestartFromBeginning)
+                }
+            }
             addAction(
                 footer,
                 "CPリストをリセット",
                 "今回のCP収集計画を消して停止します。個体値履歴・学習・設定は保持します。",
                 Color.rgb(122, 60, 60),
+                marginStartDp = if (footer.childCount > 0) 6 else 0,
             ) {
                 onDecision(BoxReverseAutoScan.BoxCpDecision.Reset)
             }
@@ -543,6 +595,7 @@ internal class ReaderResumePopup(private val context: Context) {
                         val cp = review.collectedCps.getOrNull(idx)
                         val isExcluded = inRange && idx in review.excludedSlots
                         val isMissing = inRange && cp == null && !isExcluded
+                        val isRead = inRange && idx in review.readSlots
                         val isFocus = idx == selectedFocus
                         val cellText = when {
                             !inRange -> "—"
@@ -572,7 +625,7 @@ internal class ReaderResumePopup(private val context: Context) {
                             )
                             if (isMissing || cp != null) setTypeface(typeface, android.graphics.Typeface.BOLD)
                             background = bg
-                            if (isMissing || isExcluded) {
+                            if (inRange && !isRead) {
                                 setOnClickListener {
                                     showSlotActionDialog(idx, review, onDecision)
                                 }
@@ -615,7 +668,7 @@ internal class ReaderResumePopup(private val context: Context) {
                     wrappedText(
                         sizeSp = 10.5f,
                         color = Color.rgb(196, 224, 210),
-                        initialText = "赤枠をタップで「× 空き枠 / CP入力 / 画像確認」を選べます",
+                        initialText = "枠をタップで「CP入力・修正 / × 空き枠 / 画像確認」を選べます",
                     ),
                     LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) },
                 )
@@ -664,6 +717,7 @@ internal class ReaderResumePopup(private val context: Context) {
         val rowNum = index / 3 + 1
         val colName = listOf("左列", "中列", "右列")[index % 3]
         val isExcluded = index in review.excludedSlots
+        val currentCp = review.collectedCps.getOrNull(index)
         val ref = review.referenceForIndex?.invoke(index)
 
         val body = LinearLayout(context).apply {
@@ -674,10 +728,10 @@ internal class ReaderResumePopup(private val context: Context) {
             wrappedText(
                 sizeSp = 12f,
                 color = Color.rgb(60, 74, 68),
-                initialText = if (isExcluded) {
-                    "この枠は「× 空き枠（個体なし）」に設定されています。"
-                } else {
-                    "この位置にポケモンがいない場合は「× 空き枠」に、CPが読める場合は「CPを手入力」を選んでください。"
+                initialText = when {
+                    isExcluded -> "この枠は「× 空き枠（個体なし）」に設定されています。"
+                    currentCp != null -> "現在 CP$currentCp が記録されています。誤認識がある場合は「CPを修正する」から正しい値に変更できます。"
+                    else -> "この位置にポケモンがいない場合は「× 空き枠」に、CPが読める場合は「CPを手入力」を選んでください。"
                 },
             ),
             LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) },
@@ -714,7 +768,7 @@ internal class ReaderResumePopup(private val context: Context) {
 
         body.addView(
             roundedButton(
-                label = "CPを手入力する",
+                label = if (currentCp != null) "CPを修正する" else "CPを手入力する",
                 color = Color.rgb(46, 139, 87),
                 bold = true,
                 onClick = {
@@ -723,11 +777,33 @@ internal class ReaderResumePopup(private val context: Context) {
                         listOf(BoxReverseAutoScan.MissingCp(index, BoxReverseCheckpoint.missingCpPosition(review.collectedCps, index))) +
                             review.missing
                     }
-                    showCpInput(slots, index, onDecision)
+                    showCpInput(
+                        slots,
+                        index,
+                        onDecision,
+                        initialCp = currentCp,
+                        isExistingEdit = { idx -> review.collectedCps.getOrNull(idx) != null },
+                    )
                 },
             ),
-            LinearLayout.LayoutParams(-1, -2).apply { if (ref != null) bottomMargin = dp(8) },
+            LinearLayout.LayoutParams(-1, -2).apply {
+                if ((!isExcluded && currentCp != null) || ref != null) bottomMargin = dp(8)
+            },
         )
+
+        if (!isExcluded && currentCp != null) {
+            body.addView(
+                roundedButton(
+                    label = "未認識（?）に戻す",
+                    color = Color.rgb(122, 86, 48),
+                    onClick = {
+                        dialog.dismiss()
+                        onDecision(BoxReverseAutoScan.BoxCpDecision.ClearCp(index))
+                    },
+                ),
+                LinearLayout.LayoutParams(-1, -2).apply { if (ref != null) bottomMargin = dp(8) },
+            )
+        }
 
         if (ref != null) {
             body.addView(
@@ -743,8 +819,9 @@ internal class ReaderResumePopup(private val context: Context) {
             )
         }
 
+        val cpSuffix = currentCp?.let { "・現在 CP$it" }.orEmpty()
         dialog = AlertDialog.Builder(context)
-            .setTitle("${rowNum}行目 ${colName}（${index + 1}枠目）")
+            .setTitle("${rowNum}行目 ${colName}（${index + 1}枠目$cpSuffix）")
             .setView(body)
             .setNegativeButton("閉じる", null)
             .create()
@@ -825,6 +902,8 @@ internal class ReaderResumePopup(private val context: Context) {
         slots: List<BoxReverseAutoScan.MissingCp>,
         preferredIndex: Int?,
         onDecision: (BoxReverseAutoScan.BoxCpDecision) -> Unit,
+        initialCp: Int? = null,
+        isExistingEdit: (Int) -> Boolean = { false },
     ) {
         val duplicateLabels = slots.groupBy { it.label }.filterValues { it.size > 1 }.keys
         val labels = slots.map { slot ->
@@ -839,6 +918,10 @@ internal class ReaderResumePopup(private val context: Context) {
             hint = "CP"
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
             filters = arrayOf(android.text.InputFilter.LengthFilter(5))
+            if (initialCp != null && initialCp in 10..99999) {
+                setText(initialCp.toString())
+                setSelection(text.length)
+            }
         }
         val fields = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -847,7 +930,7 @@ internal class ReaderResumePopup(private val context: Context) {
             addView(input)
         }
         val dialog = AlertDialog.Builder(context)
-            .setTitle("CPを手入力する")
+            .setTitle(if (initialCp != null) "CPを手入力・修正する" else "CPを手入力する")
             .setView(fields)
             .setNegativeButton("キャンセル", null)
             .setPositiveButton("保存", null)
@@ -863,7 +946,10 @@ internal class ReaderResumePopup(private val context: Context) {
             } else {
                 val index = slots[targets.selectedItemPosition].index
                 dialog.dismiss()
-                onDecision(BoxReverseAutoScan.BoxCpDecision.EnterCp(index, cp))
+                onDecision(
+                    if (isExistingEdit(index)) BoxReverseAutoScan.BoxCpDecision.EditCp(index, cp)
+                    else BoxReverseAutoScan.BoxCpDecision.EnterCp(index, cp)
+                )
             }
         }
     }

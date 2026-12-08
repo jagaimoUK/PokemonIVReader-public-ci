@@ -1680,4 +1680,103 @@ class BoxReverseAutoScanTest {
         ivRunner.cancel()
         store.clear()
     }
+
+    @Test fun manualRecollectCorrectsMisreadCpAndSupportsManualEditClearAndRestart() {
+        val main = Handler(Looper.getMainLooper())
+        val sig = signature(0x77777777)
+        var lastReview: BoxReverseAutoScan.BoxCpReview? = null
+        var decision: ((BoxReverseAutoScan.BoxCpDecision) -> Unit)? = null
+        var checkpoint: BoxReverseAutoScan.ResumeState? = null
+        val archived = mutableListOf<BoxReverseAutoScan.ResumeState>()
+        var cleared = 0
+        val attemptLogs = mutableListOf<BoxReverseAutoScan.BoxAttemptLog>()
+        var manualRows = listOf(
+            BoxGridCpReader.BoxRow(listOf(810, 800, 715), 100),
+            BoxGridCpReader.BoxRow(listOf(690, 680, 670), 300),
+        )
+        var autoRows = listOf(
+            BoxGridCpReader.BoxRow(listOf(1500, 1490, 1480), 100),
+        )
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), false)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                result(BoxReverseAutoScan.BoxPageResult(autoRows, 700f to 280f))
+            }
+            override fun readManualBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                result(BoxReverseAutoScan.BoxPageResult(manualRows, 700f to 280f))
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) = result(true)
+            override fun openAppraisal(result: (Boolean) -> Unit) = result(true)
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {}
+            override fun swipeRight(result: (Boolean) -> Unit) = result(true)
+            override fun saveCheckpoint(state: BoxReverseAutoScan.ResumeState) { checkpoint = state }
+            override fun archiveCheckpoint(state: BoxReverseAutoScan.ResumeState): Boolean {
+                archived += state
+                return true
+            }
+            override fun clearCheckpoint() { cleared++ }
+            override fun reviewBoxCps(review: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
+                lastReview = review
+                decision = result
+            }
+            override fun recordBoxAttempt(attempt: BoxReverseAutoScan.BoxAttemptLog) { attemptLogs += attempt }
+            override fun hint(message: String) {}
+        }
+
+        // Stored plan has 713 instead of 715 with missing=0 and collectionComplete=false.
+        val initial = listOf(900, 890, 880, 810, 800, 713, 690, 680, 670)
+        val scan = BoxReverseAutoScan(main, port) { _, _ -> }
+        scan.start(
+            BoxReverseAutoScan.ResumeState(
+                collectedCps = initial,
+                cpIndex = 8,
+                saved = 0,
+                collectingCps = true,
+                collectionComplete = false,
+            )
+        )
+        advance(50)
+        assertNotNull(lastReview)
+        assertTrue(lastReview!!.missing.isEmpty())
+
+        // 1. Manual edit directly changes unread 713 -> 714 and ClearCp sets it back to null.
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.EditCp(5, 714))
+        advance(50)
+        assertEquals(714, lastReview!!.collectedCps[5])
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.ClearCp(5))
+        advance(50)
+        assertNull(lastReview!!.collectedCps[5])
+
+        // Restore 713 and verify manual_recollect resolves conflict (713 -> 715) and continues scroll!
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.EnterCp(5, 713))
+        advance(50)
+        assertEquals(713, lastReview!!.collectedCps[5])
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        advance(50)
+        assertEquals(715, checkpoint!!.collectedCps[5])
+        assertTrue(attemptLogs.any { it.kind == "BOX_RECOLLECT" && it.reason == "OK" && it.trace.contains("713->715") })
+
+        // 2. RestartFromBeginning archives the old plan, clears checkpoint, and starts scanning fresh!
+        scan.cancel()
+        val scan2 = BoxReverseAutoScan(main, port) { _, _ -> }
+        scan2.start(
+            BoxReverseAutoScan.ResumeState(
+                collectedCps = listOf(900, 890, 880),
+                cpIndex = 2,
+                saved = 0,
+                collectingCps = true,
+                collectionComplete = false,
+            )
+        )
+        advance(50)
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.RestartFromBeginning)
+        advance(50)
+        assertEquals(1, archived.size)
+        assertEquals(listOf(900, 890, 880), archived.single().collectedCps)
+        assertTrue(cleared >= 1)
+        assertEquals(listOf(1500, 1490, 1480), checkpoint!!.collectedCps)
+        scan2.cancel()
+    }
 }

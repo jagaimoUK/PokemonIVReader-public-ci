@@ -449,5 +449,69 @@ class ReaderOverlayUsabilityTest {
             tempImage.delete()
         }
     }
+
+    @Test fun boxGapAllowsEditingExistingUnreadCpProtectsReadSlotsAndExposesRestartButton() {
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)
+        fun collectViews(v: android.view.View): List<android.view.View> =
+            listOf(v) + if (v is android.view.ViewGroup) (0 until v.childCount).flatMap { collectViews(v.getChildAt(it)) } else emptyList()
+
+        val popup = ReaderResumePopup(activity)
+        val decisions = mutableListOf<BoxReverseAutoScan.BoxCpDecision>()
+        try {
+            val review = BoxReverseAutoScan.BoxCpReview(
+                missing = emptyList(),
+                message = "取得済みCPのみの状態",
+                canContinueCollection = true,
+                title = "ボックスCP収集の再開（未認識 0件）",
+                collectedCps = listOf(547, 713, 496),
+                savedCount = 1,
+                focusIndex = 1,
+                readSlots = setOf(2),
+            )
+            assertTrue(popup.showBoxCpGaps(review) { decisions += it })
+            val rootField = popup.javaClass.getDeclaredField("root").apply { isAccessible = true }
+            val mapField = popup.javaClass.getDeclaredField("mapRoot").apply { isAccessible = true }
+            val slotDlgField = popup.javaClass.getDeclaredField("slotActionDialog").apply { isAccessible = true }
+            val cpInputField = popup.javaClass.getDeclaredField("cpInput").apply { isAccessible = true }
+            fun actionTexts(): List<TextView> = collectViews(rootField.get(popup) as android.view.View).filterIsInstance<TextView>()
+            fun mapTexts(): List<TextView> = collectViews(mapField.get(popup) as android.view.View).filterIsInstance<TextView>()
+
+            // Even with missing=0, CP手入力 is enabled because unread slots (0, 1) are editable.
+            val manualBtn = actionTexts().single { it.text.toString() == "CP手入力" }
+            assertTrue(manualBtn.isEnabled)
+
+            // Read slot (index 2 = "496") is protected and does not open edit dialog.
+            mapTexts().single { it.text.toString() == "496" }.performClick()
+            assertNull(slotDlgField.get(popup))
+
+            // Unread slot (index 1 = "713") opens edit dialog with CPを修正する & 未認識（?）に戻す.
+            mapTexts().single { it.text.toString() == "713" }.performClick()
+            val slotDlg = slotDlgField.get(popup) as android.app.AlertDialog
+            assertTrue(slotDlg.isShowing)
+            val dlgTexts = collectViews(slotDlg.window!!.decorView).filterIsInstance<TextView>()
+            assertTrue(dlgTexts.any { it.text.toString() == "未認識（?）に戻す" })
+            dlgTexts.single { it.text.toString() == "CPを修正する" }.performClick()
+
+            val inputDlg = cpInputField.get(popup) as android.app.AlertDialog
+            assertTrue(inputDlg.isShowing)
+            val editText = collectViews(inputDlg.window!!.decorView).filterIsInstance<android.widget.EditText>().single()
+            assertEquals("713", editText.text.toString())
+            editText.setText("715")
+            inputDlg.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+            assertEquals(listOf(BoxReverseAutoScan.BoxCpDecision.EditCp(1, 715)), decisions)
+
+            // Action bar exposes 最初から読み直す button.
+            actionTexts().single { it.text.toString() == "最初から読み直す" }.performClick()
+            assertEquals(
+                listOf(
+                    BoxReverseAutoScan.BoxCpDecision.EditCp(1, 715),
+                    BoxReverseAutoScan.BoxCpDecision.RestartFromBeginning,
+                ),
+                decisions,
+            )
+        } finally {
+            popup.dismiss()
+        }
+    }
 }
 
