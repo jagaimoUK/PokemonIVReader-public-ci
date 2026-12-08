@@ -31,7 +31,6 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import java.util.concurrent.Executors
 import android.view.accessibility.AccessibilityNodeInfo
-import android.widget.Toast
 import com.example.pokemonivreader.ScreenCaptureService
 import com.example.pokemonivreader.overlayqueue.GoCleanupKeyboard.Outcome
 import com.example.pokemonivreader.catchassist.CatchGameVision
@@ -596,8 +595,6 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             releaseVisualOverlay()
             if (frame == null || !frameCurrent(frame) || !gameInForeground()) {
                 frame?.bitmap?.recycle()
-                Toast.makeText(this, "ゲーム画面を取得できませんでした。スクリーンショットからも登録できます",
-                    Toast.LENGTH_LONG).show()
                 return
             }
             val teacher = CatchTeachingOverlay(this, frame.bitmap) { catchTeaching = null }
@@ -873,7 +870,6 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             lastCatchTrialStatus = message
             restoreReader()
             releaseVisualOverlay()
-            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         }
         lastCatchTrialStatus = "捕獲の試験版を実行中"
         catchTrial?.start()

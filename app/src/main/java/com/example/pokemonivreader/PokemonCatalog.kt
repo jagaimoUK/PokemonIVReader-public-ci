@@ -279,6 +279,44 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
         return exact.flatMap { byName[normalize(it.japanese)].orEmpty() }.distinctBy { it.id }
     }
 
+    private val genderBaseNames by lazy {
+        byGenderAlias.keys.filter { it.length >= 3 }.sortedByDescending { it.length }
+    }
+
+    /** Fallback candidate lookup when OCR has trailing/leading symbol noise on a multi-form or known name. */
+    fun looseVisualCandidates(name: String): List<Species> {
+        val exact = visualCandidates(name)
+        if (exact.isNotEmpty()) return exact
+        if (PumpkinForms.familyFromText(name) != null) return emptyList()
+        val trimmed = name.trim().trim { !it.isLetter() }
+        if (trimmed.isNotEmpty() && trimmed != name) {
+            val trimmedExact = visualCandidates(trimmed)
+            if (trimmedExact.isNotEmpty()) return trimmedExact
+        }
+        val cleaned = normalize(name)
+        if (cleaned.length >= 2) {
+            val noAsciiNoise = cleaned.replace(Regex("[a-z0-9]+$"), "").replace(Regex("^[a-z0-9]+"), "")
+            if (noAsciiNoise.length >= 2 && noAsciiNoise != cleaned) {
+                val strippedExact = visualCandidates(noAsciiNoise)
+                if (strippedExact.isNotEmpty()) return strippedExact
+            }
+            val matchedName = namesByLength.firstOrNull { it.length >= 3 && cleaned.contains(it) }
+            if (matchedName != null) {
+                return byName[matchedName].orEmpty().distinctBy { it.id }
+            }
+        }
+        val cleanedEn = normalizeEnglish(name)
+        if (cleanedEn.length >= 3) {
+            val genderBase = genderBaseNames.firstOrNull { cleanedEn.contains(it) }
+            if (genderBase != null) {
+                return byGenderAlias[genderBase].orEmpty()
+                    .flatMap { comparisonCandidates(it.id) }
+                    .distinctBy { it.id }
+            }
+        }
+        return emptyList()
+    }
+
     private val correctionSearch by lazy {
         byId.values.map { species ->
             val names=listOf(species.displayName,species.japanese)+species.englishNames

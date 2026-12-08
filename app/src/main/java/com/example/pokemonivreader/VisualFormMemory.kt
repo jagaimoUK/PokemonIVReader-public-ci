@@ -69,9 +69,47 @@ internal object VisualFormMemory {
         val exact=catalog.visualCandidates(name)
         if(exact.isNotEmpty())return exact
         val key=VisualMemoryIndex.ocrKey(name)
-        if(key.isEmpty())return emptyList()
-        return store(context).read().samples.filter { it.origin=="manual" && it.ocrKey==key }
-            .flatMap { catalog.comparisonCandidates(it.speciesId) }.distinctBy { it.id }
+        if(key.isNotEmpty()) {
+            val manual = store(context).read().samples.filter { it.origin=="manual" && it.ocrKey==key }
+                .flatMap { catalog.comparisonCandidates(it.speciesId) }.distinctBy { it.id }
+            if (manual.isNotEmpty()) return manual
+        }
+        return catalog.looseVisualCandidates(name)
+    }
+
+    fun suggestByImage(
+        context: Context,
+        catalog: PokemonCatalog,
+        feature: FloatArray,
+        observedTypes: Set<String> = emptySet(),
+        observedTypesComplete: Boolean = false,
+        typeCount: Int? = null,
+        observedGender: GenderRecognizer.Gender = GenderRecognizer.Gender.UNKNOWN,
+        minSimilarity: Double = 0.78,
+        limit: Int = 6,
+    ): List<PokemonCatalog.Species> {
+        val query = VisualMemoryIndex.normalized(feature) ?: return emptyList()
+        val usable = store(context).read().samples.filter {
+            it.origin in setOf("manual", "types") && VisualMemoryIndex.normalized(it.vector) != null
+        }
+        val ranked = usable.groupBy { it.speciesId }
+            .mapValues { (_, rows) -> rows.maxOf { VisualMemoryIndex.cosine(query, it.vector) } }
+            .entries
+            .filter { it.value >= minSimilarity }
+            .sortedByDescending { it.value }
+        val suggested = linkedMapOf<String, PokemonCatalog.Species>()
+        for ((speciesId, _) in ranked) {
+            val base = catalog.findById(speciesId) ?: continue
+            val group = catalog.comparisonCandidates(base.id).ifEmpty { listOf(base) }
+            val ordered = listOf(base) + group.filter { it.id != base.id }
+            for (cand in ordered) {
+                if (accepts(cand, observedTypes, observedTypesComplete, typeCount, observedGender)) {
+                    suggested.putIfAbsent(cand.id, cand)
+                    if (suggested.size >= limit) return suggested.values.toList()
+                }
+            }
+        }
+        return suggested.values.toList()
     }
     fun match(context:Context,name:String,vector:FloatArray,candidates:List<PokemonCatalog.Species>):VisualMemoryIndex.Match {
         val samples=store(context).read().samples

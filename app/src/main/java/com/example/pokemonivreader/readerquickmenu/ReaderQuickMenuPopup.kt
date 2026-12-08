@@ -18,7 +18,6 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import com.example.pokemonivreader.RankingEligibility
 import com.example.pokemonivreader.ClipboardCopy
 import com.example.pokemonivreader.overlayqueue.GoTextInputAccessibilityService
@@ -50,6 +49,7 @@ internal class ReaderQuickMenuPopup(
     private var content: View? = null
     val isShowing: Boolean get() = content != null
     private var busy = false
+    private var statusView: TextView? = null
     @Volatile private var destroyed = false
     private val ui = Handler(Looper.getMainLooper())
 
@@ -120,8 +120,12 @@ internal class ReaderQuickMenuPopup(
         background = capsule(Color.rgb(73, 99, 86))
         setOnClickListener { action() }
     }
-    private fun toast(message: String) =
-        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    private fun toast(message: String) {
+        statusView?.apply {
+            text = message
+            visibility = View.VISIBLE
+        }
+    }
 
     fun toggle(anchor: View) {
         if (content != null) {
@@ -168,11 +172,13 @@ internal class ReaderQuickMenuPopup(
                 dismiss()
                 setCatchEnabled.invoke(!running)
             }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(7) })
+
         }
 
         if (teachCatchSample != null) root.addView(textButton("捕獲の見本を教える") {
             dismiss(); teachCatchSample.invoke()
         }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(7) })
+
 
         liveThrow?.invoke()?.let { (label, action) ->
             root.addView(textButton(label) { dismiss(); action() },
@@ -227,6 +233,7 @@ internal class ReaderQuickMenuPopup(
             dismiss(); autoRead.invoke()
         }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(7) })
 
+
         if (resumeAutoRead != null) {
             val resumeLabel = if (boxState != null) {
                 "ボックス読取を再開 ←"
@@ -256,6 +263,7 @@ internal class ReaderQuickMenuPopup(
             dismiss(); boxRead.invoke()
         }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(7) })
 
+
         if (manageDifficultSpecies != null) root.addView(textButton("CP困難ポケモン登録") {
             dismiss(); manageDifficultSpecies.invoke()
         }, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(7) })
@@ -271,6 +279,7 @@ internal class ReaderQuickMenuPopup(
         }.apply {
             contentDescription = "GOのボタンと評価画面のボタンを学習"
         }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(7) })
+
         // Always actionable, including the first use with no imported data.
         val copy = textButton("非厳選を取得・コピー") { fetchAndCopy() }
         root.addView(copy, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(7) })
@@ -316,6 +325,16 @@ internal class ReaderQuickMenuPopup(
             com.example.pokemonivreader.ReaderHistoryDialog.show(context)
         }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(7) })
 
+
+        val menuStatus = TextView(context).apply {
+            textSize = 11.5f
+            setTextColor(Color.rgb(220, 238, 224))
+            visibility = View.GONE
+            setPadding(dp(4), dp(6), dp(4), dp(2))
+        }
+        statusView = menuStatus
+        root.addView(menuStatus, LinearLayout.LayoutParams(-1, -2))
+
         val location = IntArray(2)
         anchor.getLocationOnScreen(location)
         val visible = android.graphics.Rect().also(anchor::getWindowVisibleDisplayFrame)
@@ -357,6 +376,7 @@ internal class ReaderQuickMenuPopup(
     fun dismiss() {
         content?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         content = null
+        statusView = null
     }
 
     fun destroy() {

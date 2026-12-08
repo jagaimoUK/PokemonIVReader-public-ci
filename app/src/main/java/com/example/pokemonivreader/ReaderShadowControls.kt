@@ -80,7 +80,7 @@ internal object ReaderShadowControls {
                 val next = if (checked) ShadowRecognizer.Mode.SHADOW_ONLY else ShadowRecognizer.Mode.NORMAL_ONLY
                 val saved = prefs.edit().putString(ShadowRecognizer.MODE_KEY, next.name).commit()
                 refresh()
-                if (!saved) android.widget.Toast.makeText(context, "区分を保存できませんでした", android.widget.Toast.LENGTH_SHORT).show()
+                if (!saved) toggle.text = "保存失敗"
             }
         }
         // Follow changes from the app settings; unregister while the overlay is removed.

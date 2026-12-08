@@ -35,7 +35,6 @@ import android.provider.Settings
 import android.view.View
 import android.widget.PopupMenu
 import android.widget.TextView
-import android.widget.Toast
 import com.example.pokemonivreader.catchassist.CatchLiveThrow
 import com.example.pokemonivreader.catchassist.CatchLocalStore
 import com.example.pokemonivreader.catchassist.CatchPointerCrosshair
@@ -748,13 +747,12 @@ class ScreenCaptureService : Service() {
         overlay?.text = "CP —\nIV —\nタップで読取"
     }
 
-    private fun throwHint(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    private fun throwHint(message: String) = updateNotification(message)
 
     private fun teachCatchSample() {
         if (throwRecording != null || autoReading || scheduled || capturePending.get() || scanInProgress.get() ||
             pipeline.size() != 0 || appraisalReview.isShowing || !GoTextInputAccessibilityService.teachCatchSample(::captureSharedTeachingFrame)) {
-            Toast.makeText(this, "読み取りを止め、Pokémon GOで教えたい画面を表示してください",
-                Toast.LENGTH_LONG).show()
+            updateNotification("読み取りを止め、Pokémon GOで教えたい画面を表示してください")
         }
     }
 
@@ -785,7 +783,7 @@ class ScreenCaptureService : Service() {
             service.startCatchTrial(::pauseReaderOverlayForCatchGesture) -> "クイック捕獲をオンにしました"
             else -> service.catchTrialStatus()
         }
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        updateNotification(message)
     }
 
     private fun pauseReaderOverlayForCatchGesture(): (() -> Unit)? {
@@ -816,7 +814,7 @@ class ScreenCaptureService : Service() {
             capturePending.get() || scanInProgress.get() || pipeline.size() != 0 || appraisalReview.isShowing
 
     private fun showLearningFeedback(message: String) {
-        main.post { Toast.makeText(this, message, Toast.LENGTH_LONG).show() }
+        main.post { updateNotification(message) }
     }
 
     private fun showLearningDialog(dialog: AlertDialog) {
@@ -830,7 +828,7 @@ class ScreenCaptureService : Service() {
 
     private fun openButtonLearning(anchor: View) {
         if (isLearningBusy()) {
-            Toast.makeText(this, "読み取りや確認を終えてから学習を開いてください", Toast.LENGTH_SHORT).show()
+            updateNotification("読み取りや確認を終えてから学習を開いてください")
             return
         }
         anchor.post {
@@ -908,7 +906,7 @@ class ScreenCaptureService : Service() {
         learningPopup?.dismiss(); learningPopup = null
         learningDialog?.dismiss(); learningDialog = null
         if (GoTextInputAccessibilityService.isCatchTrialRunning()) {
-            Toast.makeText(this, "捕獲をオフにしてから読み取ってください", Toast.LENGTH_SHORT).show()
+            updateNotification("捕獲をオフにしてから読み取ってください")
             rejected("クイック捕獲中")
             return
         }
@@ -953,7 +951,7 @@ class ScreenCaptureService : Service() {
     private fun startUnifiedAutomation(automation: Boolean) {
         resumePopup?.dismiss()
         if (GoTextInputAccessibilityService.isCatchTrialRunning()) {
-            Toast.makeText(this, "捕獲をオフにしてから読み取ってください", Toast.LENGTH_SHORT).show()
+            updateNotification("捕獲をオフにしてから読み取ってください")
             return
         }
         if (throwRecording != null || autoReading || projection == null || pipeline.size() != 0 || appraisalReview.isShowing) {
@@ -1039,7 +1037,6 @@ class ScreenCaptureService : Service() {
         clearBoxReferenceCache()
         val message = if (checkpoint.clear()) "CPリストをリセットしました" else "CPリストをリセットできませんでした"
         updateNotification(message)
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
     private fun launchUnifiedScreenDetection(automation: Boolean) {
@@ -1055,7 +1052,6 @@ class ScreenCaptureService : Service() {
                             startBoxReverseReading(null, expectedTotalCount = boxCount)
                         } else {
                             updateNotification("ボックス一覧の範囲が未学習です。⋯ → ボタンを学習 → 画面を囲んで登録 から設定してください")
-                            Toast.makeText(this, "ボックス一覧の範囲を先に学習してください", Toast.LENGTH_LONG).show()
                         }
                     }
                     GoTextInputAccessibilityService.CurrentGoScreen.DETAIL_OR_APPRAISAL -> {
@@ -1063,7 +1059,6 @@ class ScreenCaptureService : Service() {
                     }
                     GoTextInputAccessibilityService.CurrentGoScreen.TAG_LIST -> {
                         updateNotification("タグ一覧を閉じて詳細またはボックス一覧を表示してから開始してください")
-                        Toast.makeText(this, "タグ一覧を閉じてから開始してください", Toast.LENGTH_SHORT).show()
                     }
                     GoTextInputAccessibilityService.CurrentGoScreen.OTHER,
                     GoTextInputAccessibilityService.CurrentGoScreen.UNAVAILABLE -> {
@@ -1071,7 +1066,6 @@ class ScreenCaptureService : Service() {
                             startAutomaticReading(automation = automation, resume = false)
                         } else {
                             updateNotification("GOのボックス一覧・個体詳細・評価画面のいずれかを開いて開始してください")
-                            Toast.makeText(this, "GOのボックス一覧・詳細・評価画面を開いてください", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
@@ -1082,7 +1076,7 @@ class ScreenCaptureService : Service() {
     private fun startAutomaticReading(automation:Boolean=false,resume:Boolean=false) {
         resumePopup?.dismiss()
         if (GoTextInputAccessibilityService.isCatchTrialRunning()) {
-            Toast.makeText(this, "捕獲をオフにしてから読み取ってください", Toast.LENGTH_SHORT).show()
+            updateNotification("捕獲をオフにしてから読み取ってください")
             return
         }
         if (resume) {
@@ -1105,7 +1099,6 @@ class ScreenCaptureService : Service() {
         val previous = if (resume) checkpoint.load() else null
         if (resume && previous == null) {
             updateNotification("再開できる読み取り履歴がありません")
-            Toast.makeText(this, "再開できる読み取り履歴がありません", Toast.LENGTH_SHORT).show()
             return
         }
         val control = com.example.pokemonivreader.overlayqueue.GoTextInputAccessibilityService.beginReaderAutomation {
@@ -1227,7 +1220,7 @@ class ScreenCaptureService : Service() {
             .setMessage(message)
             .setPositiveButton("読取を止めてボックスへ") { _, _ ->
                 autoScan?.cancel()
-                Toast.makeText(this, "CP順のボックス一覧を開いて「⋯ → ボックスCP読み取り ←」を押してください", Toast.LENGTH_LONG).show()
+                updateNotification("CP順のボックス一覧を開いて「⋯ → ボックスCP読み取り ←」を押してください")
             }
             .setNegativeButton("このまま続行", null)
             .create()
@@ -1265,16 +1258,14 @@ class ScreenCaptureService : Service() {
             .setView(container)
             .setPositiveButton("追加") { _, _ ->
                 val name = input.text?.toString().orEmpty().trim()
-                if (BoxDifficultSpeciesStore.add(this, name)) {
-                    Toast.makeText(this, "「$name」を登録しました", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(this, "登録できませんでした（空欄または登録済み）", Toast.LENGTH_SHORT).show()
-                }
+                val msg = if (BoxDifficultSpeciesStore.add(this, name)) "「$name」を登録しました"
+                else "登録できませんでした（空欄または登録済み）"
+                updateNotification(msg)
             }
             .setNeutralButton("登録を1件削除") { _, _ ->
                 val items = BoxDifficultSpeciesStore.list(this)
                 if (items.isEmpty()) {
-                    Toast.makeText(this, "削除できる登録がありません", Toast.LENGTH_SHORT).show()
+                    updateNotification("削除できる登録がありません")
                     return@setNeutralButton
                 }
                 val delDialog = AlertDialog.Builder(this)
@@ -1282,7 +1273,7 @@ class ScreenCaptureService : Service() {
                     .setItems(items.toTypedArray()) { _, idx ->
                         val target = items[idx]
                         if (BoxDifficultSpeciesStore.remove(this, target)) {
-                            Toast.makeText(this, "「$target」を削除しました", Toast.LENGTH_SHORT).show()
+                            updateNotification("「$target」を削除しました")
                         }
                     }
                     .setNegativeButton("閉じる", null)
@@ -1310,26 +1301,23 @@ class ScreenCaptureService : Service() {
         expectedTotalCount: Int? = null,
     ) {
         if (GoTextInputAccessibilityService.isCatchTrialRunning()) {
-            Toast.makeText(this, "捕獲をオフにしてから読み取ってください", Toast.LENGTH_SHORT).show()
+            updateNotification("捕獲をオフにしてから読み取ってください")
             return
         }
         if (throwRecording != null || autoReading || projection == null || pipeline.size() != 0 || appraisalReview.isShowing) {
             val msg = "読取・確認が完了してからボックスCP読み取りを開始してください"
             updateNotification(msg)
-            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             return
         }
         refreshPanel()
         if (panelCoordinates == null) {
             val msg = "先に評価パネルの範囲を設定してください"
             updateNotification(msg)
-            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             return
         }
         val boxGrid = com.example.pokemonivreader.overlayqueue.GoButtonTemplateStore(this).loadBoxGrid()
         if ((resumeState == null || resumeState.collectingCps) && boxGrid == null) {
             updateNotification("先に「⋯ → ボタンを学習 → ボックス一覧の範囲を学習」を設定してください")
-            Toast.makeText(this, "先に「ボタンを学習 → ボックス一覧の範囲を学習」を設定してください", Toast.LENGTH_LONG).show()
             return
         }
         val control = GoTextInputAccessibilityService.beginReaderAutomation {
@@ -1338,7 +1326,6 @@ class ScreenCaptureService : Service() {
         if (control == null) {
             val msg = "GOを開き、ユーザー補助と停止ボタンの表示を確認してください"
             updateNotification(msg)
-            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             return
         }
         resumePopup?.dismiss()
@@ -1493,7 +1480,7 @@ class ScreenCaptureService : Service() {
             override fun reviewBoxCps(review: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
                 val popup = resumePopup ?: ReaderResumePopup(this@ScreenCaptureService).also { resumePopup = it }
                 if (!popup.showBoxCpGaps(review, result)) {
-                    Toast.makeText(this@ScreenCaptureService, "CP収集を保存しました。案内を表示できません。", Toast.LENGTH_LONG).show()
+                    updateNotification("CP収集を保存しました。案内を表示できません。")
                     result(BoxReverseAutoScan.BoxCpDecision.Stop)
                 }
             }
@@ -1635,7 +1622,7 @@ class ScreenCaptureService : Service() {
                 val popup = resumePopup ?: ReaderResumePopup(this).also { resumePopup = it }
                 if (summary?.reason == BoxReverseAutoScan.StopReason.CP_RESET) {
                     clearBoxReferenceCache()
-                    Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+                    updateNotification(message)
                 } else if (completed) {
                     clearBoxReferenceCache()
                     val isUnbounded = resumeState?.unboundedReverse == true
@@ -2222,7 +2209,6 @@ class ScreenCaptureService : Service() {
 
     private fun reportReaderStartFailure(message: String) {
         updateNotification(message)
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
     private fun removeOverlay() {

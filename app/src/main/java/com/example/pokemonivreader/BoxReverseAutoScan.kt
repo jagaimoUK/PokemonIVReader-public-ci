@@ -1854,39 +1854,51 @@ internal class BoxReverseAutoScan(
         )
         port.reviewDetail(request) { decision ->
             if (stage != Stage.REVIEW_DETAIL || reviewGeneration != generation) return@reviewDetail
-            if (decision != DetailReviewDecision.Stop && !port.foreground()) {
-                runCatching { port.dismissDetailReview() }
-                stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
+            port.dismissDetailReview()
+            if (decision == DetailReviewDecision.Stop) {
+                cancel()
                 return@reviewDetail
             }
-            port.dismissDetailReview()
-            when (decision) {
-                is DetailReviewDecision.Resolved -> {
-                    val finalCp = decision.resolvedCp ?: resolvedCp
-                    if (!unboundedReverse && !uncollectedPage && expectedCp == null && finalCp != null &&
-                        cpIndex in collectedCps.indices
-                    ) {
-                        collectedCps = collectedCps.toMutableList().apply { this[cpIndex] = finalCp }
+            fun proceed(attempt: Int) {
+                if (stage != Stage.REVIEW_DETAIL || reviewGeneration != generation) return
+                if (!port.foreground()) {
+                    // Overlay search input or IME dismissal can transiently hold focus for a frame or two.
+                    if (attempt < 8) {
+                        handler.postDelayed({ proceed(attempt + 1) }, 60L)
+                        return
                     }
-                    val name = decision.speciesName?.takeIf { it.isNotBlank() && it != "要確認" }
-                    captureHistory.add(
-                        "#${captureHistory.size + 1} (idx=${if (unboundedReverse) "OCR" else cpIndex.toString()}): " +
-                            "割当=${expectedCp?.let { "CP$it" } ?: "OCR"} -> USER_TAUGHT(${name ?: "訂正"} / ${finalCp?.let { "CP$it" } ?: "未認識"})"
-                    )
-                    detailRetries = 0
-                    saved++
-                    if (!unboundedReverse && !uncollectedPage) readSlots.add(cpIndex)
-                    lastSavedLabel = listOfNotNull("${ordinal}体目", name, finalCp?.let { "CP$it" }).joinToString("・")
-                    port.saved(request.recordId)
-                    advanceAfterDetail(current)
+                    stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
+                    return
                 }
-                is DetailReviewDecision.SkipWithPending -> {
-                    if (decision.autoPendingForSession) autoPendingAfterReview = true
-                    startHoldCurrent(current, outcome, expectedCp, resolvedCp)
-                    if (busy) schedule()
+                when (decision) {
+                    is DetailReviewDecision.Resolved -> {
+                        val finalCp = decision.resolvedCp ?: resolvedCp
+                        if (!unboundedReverse && !uncollectedPage && expectedCp == null && finalCp != null &&
+                            cpIndex in collectedCps.indices
+                        ) {
+                            collectedCps = collectedCps.toMutableList().apply { this[cpIndex] = finalCp }
+                        }
+                        val name = decision.speciesName?.takeIf { it.isNotBlank() && it != "要確認" }
+                        captureHistory.add(
+                            "#${captureHistory.size + 1} (idx=${if (unboundedReverse) "OCR" else cpIndex.toString()}): " +
+                                "割当=${expectedCp?.let { "CP$it" } ?: "OCR"} -> USER_TAUGHT(${name ?: "訂正"} / ${finalCp?.let { "CP$it" } ?: "未認識"})"
+                        )
+                        detailRetries = 0
+                        saved++
+                        if (!unboundedReverse && !uncollectedPage) readSlots.add(cpIndex)
+                        lastSavedLabel = listOfNotNull("${ordinal}体目", name, finalCp?.let { "CP$it" }).joinToString("・")
+                        port.saved(request.recordId)
+                        advanceAfterDetail(current)
+                    }
+                    is DetailReviewDecision.SkipWithPending -> {
+                        if (decision.autoPendingForSession) autoPendingAfterReview = true
+                        startHoldCurrent(current, outcome, expectedCp, resolvedCp)
+                        if (busy) schedule()
+                    }
+                    DetailReviewDecision.Stop -> cancel()
                 }
-                DetailReviewDecision.Stop -> cancel()
             }
+            proceed(0)
         }
     }
 

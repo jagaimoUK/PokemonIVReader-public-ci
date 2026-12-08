@@ -2096,4 +2096,70 @@ class BoxReverseAutoScanTest {
         assertEquals(false, doneResult?.second)
         assertTrue(doneResult!!.first.contains("保存 0 体"))
     }
+
+    @Test fun reviewDetailWaitsBrieflyForTransientForegroundRecoveryWithoutFalseStop() {
+        val main = Handler(Looper.getMainLooper())
+        var sig = signature(0x44444444)
+        var appraisal = false
+        var fg = true
+        var pendingDecision: ((BoxReverseAutoScan.DetailReviewDecision) -> Unit)? = null
+        var stoppedReason: BoxReverseAutoScan.StopReason? = null
+        var doneResult: Pair<String, Boolean>? = null
+
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = fg
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), appraisal)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                result(BoxReverseAutoScan.BoxPageResult(listOf(BoxGridCpReader.BoxRow(listOf(200), 100)), 400f to 300f))
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                appraisal = true
+                sig = signature(0x55555555)
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = result(true)
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
+                result(
+                    OverlayIvProcessor.Outcome(
+                        text = "review",
+                        added = false,
+                        displayIv = "13,10,9",
+                        displayCp = cpOverride,
+                        phase = OverlayIvProcessor.Phase.REVIEW,
+                        recordId = "rec-200",
+                    )
+                )
+            }
+            override fun reviewDetail(
+                request: BoxReverseAutoScan.DetailReviewRequest,
+                result: (BoxReverseAutoScan.DetailReviewDecision) -> Unit,
+            ) {
+                pendingDecision = result
+            }
+            override fun swipeRight(result: (Boolean) -> Unit) = result(true)
+            override fun hint(message: String) {}
+            override fun stopped(stage: BoxReverseAutoScan.Stage, reason: BoxReverseAutoScan.StopReason, saved: Int, collectedCps: Int) {
+                stoppedReason = reason
+            }
+        }
+
+        val scan = BoxReverseAutoScan(main, port) { msg, completed ->
+            doneResult = msg to completed
+        }
+        scan.start()
+        advance(6_000)
+
+        // Simulate transient overlay/IME teardown holding focus for 120ms when decision fires.
+        fg = false
+        pendingDecision!!.invoke(BoxReverseAutoScan.DetailReviewDecision.Resolved("ニドラン♀", 200))
+        advance(100)
+        assertNull("Must wait briefly for GO focus return instead of stopping immediately", stoppedReason)
+        fg = true
+        advance(1_000)
+
+        assertEquals(BoxReverseAutoScan.StopReason.COMPLETED, stoppedReason)
+        assertEquals(true, doneResult?.second)
+        assertTrue(doneResult!!.first.contains("保存 1 体"))
+    }
 }
