@@ -93,7 +93,24 @@ internal class BoxReverseAutoScan(
 
     enum class Stage {
         SCAN_BOX, READING_BOX_PAGE, CLEAR_BOX_SELECTION, WAIT_SCROLL, REVIEW_BOX_CPS, TAP_LAST, WAIT_DETAIL,
-        CAPTURE_DETAIL, HOLDING, SWIPE_PREV, WAIT_PREV, STOPPED
+        CAPTURE_DETAIL, REVIEW_DETAIL, HOLDING, SWIPE_PREV, WAIT_PREV, STOPPED
+    }
+
+    data class DetailReviewRequest(
+        val recordId: String,
+        val diagnosticText: String,
+        val displayIv: String?,
+        val displayCp: Int?,
+        val ordinal: Int,
+        val totalCount: Int,
+        val cpCandidates: List<Int> = emptyList(),
+        val formCandidates: List<Pair<String, String>> = emptyList(),
+    )
+
+    sealed interface DetailReviewDecision {
+        data class Resolved(val speciesName: String?, val resolvedCp: Int? = null) : DetailReviewDecision
+        data class SkipWithPending(val autoPendingForSession: Boolean = false) : DetailReviewDecision
+        data object Stop : DetailReviewDecision
     }
 
     sealed interface BoxCpDecision {
@@ -146,6 +163,9 @@ internal class BoxReverseAutoScan(
         fun resetCpList(): Boolean = false
         fun reviewBoxCps(review: BoxCpReview, result: (BoxCpDecision) -> Unit) = result(BoxCpDecision.Stop)
         fun dismissBoxCpReview() {}
+        fun reviewDetail(request: DetailReviewRequest, result: (DetailReviewDecision) -> Unit) =
+            result(DetailReviewDecision.SkipWithPending())
+        fun dismissDetailReview() {}
         fun showReturnToBox(available: Boolean) {}
         fun readOpenIndividualCp(result: (Int?) -> Unit) = result(null)
         fun holdCurrent(
@@ -251,6 +271,7 @@ internal class BoxReverseAutoScan(
     private var reviewAfterUnplacedPage = false
     private var returnRequested = false
     private var reviewGeneration = 0
+    private var autoPendingAfterReview = false
     private var pendingCandidatePlan: ResumeState? = null
     private var expectedTotalCount: Int? = null
     private val attempted = mutableSetOf<Int>()
@@ -545,6 +566,9 @@ internal class BoxReverseAutoScan(
         stage = Stage.STOPPED
         handler.removeCallbacks(tick)
         handler.removeCallbacks(captureTimeout)
+        if (stoppedAtStage == Stage.REVIEW_DETAIL) {
+            runCatching { port.dismissDetailReview() }
+        }
         if (reason == StopReason.COMPLETED) {
             runCatching { port.clearCheckpoint() }
         } else if (reason != StopReason.CP_RESET &&
@@ -590,7 +614,7 @@ internal class BoxReverseAutoScan(
 
     private fun poll() {
         if (stage == Stage.STOPPED) return
-        if (stage == Stage.REVIEW_BOX_CPS) return
+        if (stage == Stage.REVIEW_BOX_CPS || stage == Stage.REVIEW_DETAIL) return
         if (!port.foreground()) {
             stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
             return
@@ -701,7 +725,7 @@ internal class BoxReverseAutoScan(
                     }
                 }
             }
-            Stage.REVIEW_BOX_CPS -> Unit
+            Stage.REVIEW_BOX_CPS, Stage.REVIEW_DETAIL -> Unit
             Stage.TAP_LAST -> schedule()
             Stage.WAIT_DETAIL -> {
                 if (frame == null) {
@@ -1778,37 +1802,19 @@ internal class BoxReverseAutoScan(
                     schedule(700L)
                     return@captureDetail
                 }
-                stage = Stage.HOLDING
-                port.hint("評価解析に失敗したため #pending タグを付けてスキップします…")
-                busy = true
-                handler.postDelayed(captureTimeout, GoHoldWorkflow.SCANNER_TIMEOUT_MS)
-                port.holdCurrent(current, resolvedCp) { holdOutcome ->
-                    if (stage != Stage.HOLDING) return@holdCurrent
-                    handler.removeCallbacks(captureTimeout)
-                    busy = false
-                    if (!port.foreground()) {
-                        stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
-                        return@holdCurrent
-                    }
-                    if (holdOutcome.tagged) {
-                        port.holdStatus(recordId, ReaderAutoScan.HoldState.TAGGED, holdOutcome)
-                        captureHistory.add(
-                            "#${captureHistory.size + 1} (idx=${if (unboundedReverse) "OCR" else cpIndex.toString()}): " +
-                                "割当=${expectedCp?.let { "CP$it" } ?: "OCR"} -> FAILED(${outcome.phase.name}) / #pending付与スキップ"
-                        )
-                        advanceAfterDetail(current, reopenAfterHold = true)
-                    } else {
-                        port.holdStatus(recordId, ReaderAutoScan.HoldState.TAG_FAILED, holdOutcome)
-                        captureHistory.add(
-                            "#${captureHistory.size + 1} (idx=${if (unboundedReverse) "OCR" else cpIndex.toString()}): " +
-                                "割当=${expectedCp?.let { "CP$it" } ?: "OCR"} -> FAILED(${outcome.phase.name}) / HOLD_FAILED(${holdOutcome.stage.name}/${holdOutcome.reason.name})"
-                        )
-                        stop(
-                            "評価の解析に失敗し、#pendingタグも付けられませんでした（${holdOutcome.stage.name}/${holdOutcome.reason.name}）\n${outcome.text}",
-                            StopReason.READ_FAILED,
-                        )
-                    }
+                if (!autoPendingAfterReview && outcome.phase == OverlayIvProcessor.Phase.REVIEW &&
+                    outcome.recordId.isNotBlank()
+                ) {
+                    reviewUnresolvedDetail(
+                        current = current,
+                        outcome = outcome,
+                        expectedCp = expectedCp,
+                        resolvedCp = resolvedCp,
+                        ordinal = ordinal,
+                    )
+                    return@captureDetail
                 }
+                startHoldCurrent(current, outcome, expectedCp, resolvedCp)
                 if (busy) schedule()
                 return@captureDetail
             }
@@ -1824,6 +1830,103 @@ internal class BoxReverseAutoScan(
             advanceAfterDetail(current)
         }
         if (busy) schedule()
+    }
+
+    private fun reviewUnresolvedDetail(
+        current: ReaderAutoScan.Frame,
+        outcome: OverlayIvProcessor.Outcome,
+        expectedCp: Int?,
+        resolvedCp: Int?,
+        ordinal: Int,
+    ) {
+        stage = Stage.REVIEW_DETAIL
+        port.hint("個体名の確認・見本登録待ち（${ordinal}体目）")
+        val generation = ++reviewGeneration
+        val request = DetailReviewRequest(
+            recordId = outcome.recordId,
+            diagnosticText = outcome.text,
+            displayIv = outcome.displayIv,
+            displayCp = resolvedCp,
+            ordinal = ordinal,
+            totalCount = if (unboundedReverse) saved + 1 else collectedCps.size,
+            cpCandidates = outcome.cpCandidates,
+            formCandidates = outcome.formCandidates,
+        )
+        port.reviewDetail(request) { decision ->
+            if (stage != Stage.REVIEW_DETAIL || reviewGeneration != generation) return@reviewDetail
+            if (decision != DetailReviewDecision.Stop && !port.foreground()) {
+                runCatching { port.dismissDetailReview() }
+                stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
+                return@reviewDetail
+            }
+            port.dismissDetailReview()
+            when (decision) {
+                is DetailReviewDecision.Resolved -> {
+                    val finalCp = decision.resolvedCp ?: resolvedCp
+                    if (!unboundedReverse && !uncollectedPage && expectedCp == null && finalCp != null &&
+                        cpIndex in collectedCps.indices
+                    ) {
+                        collectedCps = collectedCps.toMutableList().apply { this[cpIndex] = finalCp }
+                    }
+                    val name = decision.speciesName?.takeIf { it.isNotBlank() && it != "要確認" }
+                    captureHistory.add(
+                        "#${captureHistory.size + 1} (idx=${if (unboundedReverse) "OCR" else cpIndex.toString()}): " +
+                            "割当=${expectedCp?.let { "CP$it" } ?: "OCR"} -> USER_TAUGHT(${name ?: "訂正"} / ${finalCp?.let { "CP$it" } ?: "未認識"})"
+                    )
+                    detailRetries = 0
+                    saved++
+                    if (!unboundedReverse && !uncollectedPage) readSlots.add(cpIndex)
+                    lastSavedLabel = listOfNotNull("${ordinal}体目", name, finalCp?.let { "CP$it" }).joinToString("・")
+                    port.saved(request.recordId)
+                    advanceAfterDetail(current)
+                }
+                is DetailReviewDecision.SkipWithPending -> {
+                    if (decision.autoPendingForSession) autoPendingAfterReview = true
+                    startHoldCurrent(current, outcome, expectedCp, resolvedCp)
+                    if (busy) schedule()
+                }
+                DetailReviewDecision.Stop -> cancel()
+            }
+        }
+    }
+
+    private fun startHoldCurrent(
+        current: ReaderAutoScan.Frame,
+        outcome: OverlayIvProcessor.Outcome,
+        expectedCp: Int?,
+        resolvedCp: Int?,
+    ) {
+        stage = Stage.HOLDING
+        port.hint("評価解析に失敗したため #pending タグを付けてスキップします…")
+        busy = true
+        handler.postDelayed(captureTimeout, GoHoldWorkflow.SCANNER_TIMEOUT_MS)
+        port.holdCurrent(current, resolvedCp) { holdOutcome ->
+            if (stage != Stage.HOLDING) return@holdCurrent
+            handler.removeCallbacks(captureTimeout)
+            busy = false
+            if (!port.foreground()) {
+                stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
+                return@holdCurrent
+            }
+            if (holdOutcome.tagged) {
+                port.holdStatus(recordId, ReaderAutoScan.HoldState.TAGGED, holdOutcome)
+                captureHistory.add(
+                    "#${captureHistory.size + 1} (idx=${if (unboundedReverse) "OCR" else cpIndex.toString()}): " +
+                        "割当=${expectedCp?.let { "CP$it" } ?: "OCR"} -> FAILED(${outcome.phase.name}) / #pending付与スキップ"
+                )
+                advanceAfterDetail(current, reopenAfterHold = true)
+            } else {
+                port.holdStatus(recordId, ReaderAutoScan.HoldState.TAG_FAILED, holdOutcome)
+                captureHistory.add(
+                    "#${captureHistory.size + 1} (idx=${if (unboundedReverse) "OCR" else cpIndex.toString()}): " +
+                        "割当=${expectedCp?.let { "CP$it" } ?: "OCR"} -> FAILED(${outcome.phase.name}) / HOLD_FAILED(${holdOutcome.stage.name}/${holdOutcome.reason.name})"
+                )
+                stop(
+                    "評価の解析に失敗し、#pendingタグも付けられませんでした（${holdOutcome.stage.name}/${holdOutcome.reason.name}）\n${outcome.text}",
+                    StopReason.READ_FAILED,
+                )
+            }
+        }
     }
 
     private fun advanceAfterDetail(current: ReaderAutoScan.Frame, reopenAfterHold: Boolean = false) {

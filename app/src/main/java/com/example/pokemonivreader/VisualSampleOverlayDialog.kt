@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.view.ContextThemeWrapper
 import android.view.Gravity
@@ -16,8 +17,10 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Overlay popup launched from the reading menu ("⋯ → ポケモンの見本を登録")
@@ -203,6 +206,281 @@ internal object VisualSampleOverlayDialog {
             setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
+        dialog.show()
+    }
+
+    internal class BoxDetailReviewHandle {
+        @Volatile private var closed = false
+        private var dialog: AlertDialog? = null
+
+        val isClosed: Boolean get() = closed
+        val isShowing: Boolean get() = !closed && dialog?.isShowing == true
+
+        fun attach(alertDialog: AlertDialog) {
+            if (closed) {
+                runCatching { alertDialog.dismiss() }
+                return
+            }
+            dialog = alertDialog
+        }
+
+        fun dismiss() {
+            closed = true
+            runCatching { dialog?.dismiss() }
+            dialog = null
+        }
+    }
+
+    internal fun showBoxDetailReview(
+        context: Context,
+        request: BoxReverseAutoScan.DetailReviewRequest,
+        onDecision: (BoxReverseAutoScan.DetailReviewDecision) -> Unit,
+    ): BoxDetailReviewHandle {
+        val handle = BoxDetailReviewHandle()
+        val delivered = AtomicBoolean(false)
+        fun deliver(decision: BoxReverseAutoScan.DetailReviewDecision) {
+            if (!delivered.compareAndSet(false, true)) return
+            handle.dismiss()
+            onDecision(decision)
+        }
+
+        OverlayIvProcessor.worker.execute {
+            val row = AutoIvRecords.load(context).firstOrNull { it.recordId == request.recordId }
+            if (row == null) {
+                ui.post {
+                    if (!handle.isClosed) deliver(BoxReverseAutoScan.DetailReviewDecision.SkipWithPending())
+                }
+                return@execute
+            }
+            val catalog = PokemonCatalog.get(context)
+            val candidates = linkedMapOf<String, PokemonCatalog.Species>()
+            for ((id, _) in request.formCandidates) {
+                catalog.findById(id)?.let { candidates[it.id] = it }
+            }
+            for (species in catalog.visualCandidates(row.nameCandidate)) {
+                candidates.putIfAbsent(species.id, species)
+            }
+            if (candidates.isEmpty() && row.nameCandidate.isNotBlank()) {
+                val query = row.nameCandidate.trim()
+                for (len in query.length downTo 2) {
+                    val found = catalog.searchSpecies(query.substring(0, len))
+                    if (found.isNotEmpty()) {
+                        found.take(8).forEach { candidates.putIfAbsent(it.id, it) }
+                        break
+                    }
+                }
+            }
+            val initialCandidates = candidates.values.toList()
+            val thumbFile = VisualFormMemory.store(context).thumbnail(row.recordId)
+            val thumbBitmap = thumbFile?.let { runCatching { BitmapFactory.decodeFile(it.absolutePath) }.getOrNull() }
+            ui.post {
+                if (handle.isClosed) {
+                    thumbBitmap?.takeIf { !it.isRecycled }?.recycle()
+                    return@post
+                }
+                showBoxDetailDialogUi(
+                    context = context,
+                    handle = handle,
+                    request = request,
+                    row = row,
+                    catalog = catalog,
+                    initialCandidates = initialCandidates,
+                    thumbBitmap = thumbBitmap,
+                    deliver = ::deliver,
+                )
+            }
+        }
+        return handle
+    }
+
+    private fun showBoxDetailDialogUi(
+        context: Context,
+        handle: BoxDetailReviewHandle,
+        request: BoxReverseAutoScan.DetailReviewRequest,
+        row: AutoIvRecords.Row,
+        catalog: PokemonCatalog,
+        initialCandidates: List<PokemonCatalog.Species>,
+        thumbBitmap: android.graphics.Bitmap?,
+        deliver: (BoxReverseAutoScan.DetailReviewDecision) -> Unit,
+    ) {
+        val themed = ContextThemeWrapper(context, android.R.style.Theme_Material_Dialog_Alert)
+        val density = context.resources.displayMetrics.density
+        fun dp(v: Int) = (v * density + 0.5f).toInt()
+
+        val container = LinearLayout(themed).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(8))
+        }
+        val cpLabel = (request.displayCp ?: row.cp.takeIf { it > 0 })?.let { "CP$it" } ?: "CP未認識"
+        val ivLabel = request.displayIv?.takeIf { it.isNotBlank() } ?: row.iv.ifBlank { "—" }
+        container.addView(TextView(themed).apply {
+            text = "$cpLabel / IV $ivLabel\n${request.diagnosticText}\n候補または検索から名前を選ぶと、撮影した画像を見本に保存して次へ進みます。"
+            textSize = 12.5f
+        })
+
+        if (thumbBitmap != null) {
+            container.addView(
+                ImageView(themed).apply {
+                    adjustViewBounds = true
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setImageBitmap(thumbBitmap)
+                },
+                LinearLayout.LayoutParams(dp(120), dp(120)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    topMargin = dp(8)
+                },
+            )
+        }
+
+        var cpEdit: EditText? = null
+        if (request.displayCp == null && row.cp <= 0) {
+            val edit = EditText(themed).apply {
+                hint = "未認識のCPを入力（例: 126）"
+                inputType = InputType.TYPE_CLASS_NUMBER
+                isSingleLine = true
+                textSize = 14f
+            }
+            cpEdit = edit
+            container.addView(edit, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+            if (request.cpCandidates.isNotEmpty()) {
+                val cpRow = LinearLayout(themed).apply { orientation = LinearLayout.HORIZONTAL }
+                for (cand in request.cpCandidates.take(4)) {
+                    cpRow.addView(
+                        Button(themed).apply {
+                            text = "CP$cand"
+                            isAllCaps = false
+                            textSize = 12f
+                            setOnClickListener { edit.setText(cand.toString()) }
+                        },
+                        LinearLayout.LayoutParams(0, -2, 1f),
+                    )
+                }
+                container.addView(cpRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+            }
+        }
+
+        var busy = false
+        fun commitSpecies(species: PokemonCatalog.Species) {
+            if (busy || handle.isClosed) return
+            val enteredCp = cpEdit?.text?.toString()?.trim()?.toIntOrNull()?.takeIf { it in 10..99999 }
+            val resolvedCp = request.displayCp?.takeIf { it > 0 } ?: row.cp.takeIf { it > 0 } ?: enteredCp
+            if (resolvedCp == null) {
+                Toast.makeText(context, "先にCPを入力または選択してください", Toast.LENGTH_SHORT).show()
+                return
+            }
+            busy = true
+            OverlayIvProcessor.worker.execute {
+                if (row.cp <= 0) AutoIvRecords.selectCp(context, row.recordId, resolvedCp)
+                val msg = runCatching { AutoIvRecords.selectForm(context, row, species.id) }
+                    .getOrElse { "見本の登録に失敗しました" }
+                val updated = AutoIvRecords.load(context).firstOrNull { it.recordId == row.recordId }
+                val savedOk = updated?.manualFormId == species.id
+                ui.post {
+                    busy = false
+                    if (handle.isClosed) return@post
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    if (savedOk) {
+                        deliver(
+                            BoxReverseAutoScan.DetailReviewDecision.Resolved(
+                                speciesName = species.displayName,
+                                resolvedCp = updated?.cp?.takeIf { it > 0 } ?: resolvedCp,
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        if (initialCandidates.isNotEmpty()) {
+            container.addView(TextView(themed).apply {
+                text = "候補（タップで確定・見本保存）"
+                textSize = 12f
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            for (species in initialCandidates.take(4)) {
+                container.addView(
+                    Button(themed).apply {
+                        text = "${species.displayName}（見本に保存して確定）"
+                        isAllCaps = false
+                        textSize = 13f
+                        setOnClickListener { commitSpecies(species) }
+                    },
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) },
+                )
+            }
+        }
+
+        val searchBox = EditText(themed).apply {
+            hint = "その他のポケモン名を検索（日本語・英語）"
+            isSingleLine = true
+            textSize = 14f
+        }
+        container.addView(searchBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+        var displayedSpecies = initialCandidates
+        val adapter = ArrayAdapter(
+            themed,
+            android.R.layout.simple_list_item_1,
+            displayedSpecies.map { it.displayName }.toMutableList(),
+        )
+        val listView = ListView(themed).apply { this.adapter = adapter }
+        container.addView(listView, LinearLayout.LayoutParams(-1, dp(160)).apply { topMargin = dp(4) })
+
+        searchBox.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val q = s?.toString()?.take(80).orEmpty()
+                displayedSpecies = if (q.isBlank()) initialCandidates else catalog.searchSpecies(q)
+                adapter.clear()
+                adapter.addAll(displayedSpecies.map { it.displayName })
+                adapter.notifyDataSetChanged()
+            }
+        })
+        listView.setOnItemClickListener { _, _, position, _ ->
+            displayedSpecies.getOrNull(position)?.let(::commitSpecies)
+        }
+
+        container.addView(
+            Button(themed).apply {
+                text = "#pendingでスキップ（次へ）"
+                isAllCaps = false
+                textSize = 12.5f
+                setOnClickListener {
+                    if (!busy) deliver(BoxReverseAutoScan.DetailReviewDecision.SkipWithPending(false))
+                }
+            },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) },
+        )
+        container.addView(
+            Button(themed).apply {
+                text = "この回は以降自動で#pending"
+                isAllCaps = false
+                textSize = 12f
+                setOnClickListener {
+                    if (!busy) deliver(BoxReverseAutoScan.DetailReviewDecision.SkipWithPending(true))
+                }
+            },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) },
+        )
+
+        val scroller = ScrollView(themed).apply { addView(container) }
+        val titleCount = if (request.totalCount > 0) "${request.ordinal}/${request.totalCount}体目" else "${request.ordinal}体目"
+        val dialog = AlertDialog.Builder(themed)
+            .setTitle("個体確認・見本登録（$titleCount）")
+            .setView(scroller)
+            .setCancelable(false)
+            .setNegativeButton("停止") { _, _ ->
+                deliver(BoxReverseAutoScan.DetailReviewDecision.Stop)
+            }
+            .create()
+        dialog.setOnDismissListener {
+            thumbBitmap?.takeIf { !it.isRecycled }?.recycle()
+        }
+        dialog.window?.apply {
+            setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+        handle.attach(dialog)
         dialog.show()
     }
 }

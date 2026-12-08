@@ -175,6 +175,7 @@ class ScreenCaptureService : Service() {
     private var screenDetectionGeneration = 0
     private var readerQuickMenu: ReaderQuickMenuPopup? = null
     private var resumePopup: ReaderResumePopup? = null
+    private var boxDetailReviewHandle: VisualSampleOverlayDialog.BoxDetailReviewHandle? = null
     private var learningPopup: PopupMenu? = null
     private var learningDialog: AlertDialog? = null
     private var learningRequestGeneration = 0
@@ -431,14 +432,15 @@ class ScreenCaptureService : Service() {
                 }
                 val boxScan = boxReverseScan
                 if (boxScan != null && now - lastBoxScreenCapturedAt >= 300L &&
-                    resumePopup?.isShowing != true && now >= boxOverlayHiddenAt + 25L) {
+                    resumePopup?.isShowing != true && boxDetailReviewHandle?.isShowing != true &&
+                    now >= boxOverlayHiddenAt + 25L) {
                     val copy = runCatching {
                         OverlayIvProcessor.copyRegion(image, 0, 0, image.width, image.height)
                     }.getOrNull()
                     if (copy != null) {
                         synchronized(boxBitmapLock) {
                             if (boxReverseScan === boxScan && resumePopup?.isShowing != true &&
-                                now >= boxOverlayHiddenAt + 25L) {
+                                boxDetailReviewHandle?.isShowing != true && now >= boxOverlayHiddenAt + 25L) {
                                 lastBoxScreenBitmap?.recycle()
                                 lastBoxScreenBitmap = copy
                                 lastBoxScreenCapturedAt = now
@@ -1499,6 +1501,22 @@ class ScreenCaptureService : Service() {
                 resumePopup?.dismiss()
                 invalidateBoxCaptureWindow(settleMs = 110L)
             }
+            override fun reviewDetail(
+                request: BoxReverseAutoScan.DetailReviewRequest,
+                result: (BoxReverseAutoScan.DetailReviewDecision) -> Unit,
+            ) {
+                boxDetailReviewHandle?.dismiss()
+                boxDetailReviewHandle = VisualSampleOverlayDialog.showBoxDetailReview(
+                    context = this@ScreenCaptureService,
+                    request = request,
+                    onDecision = result,
+                )
+            }
+            override fun dismissDetailReview() {
+                boxDetailReviewHandle?.dismiss()
+                boxDetailReviewHandle = null
+                invalidateBoxCaptureWindow(settleMs = 110L)
+            }
             override fun showReturnToBox(available: Boolean) {
                 runningBoxAction?.visibility = if (available) View.VISIBLE else View.GONE
             }
@@ -2171,6 +2189,8 @@ class ScreenCaptureService : Service() {
             android.util.Log.w("ScreenCaptureService", "reader release: ${it.javaClass.simpleName}")
         }
         resumePopup?.dismiss()
+        boxDetailReviewHandle?.dismiss()
+        boxDetailReviewHandle = null
         return true
     }
 
@@ -2396,6 +2416,8 @@ class ScreenCaptureService : Service() {
         closeProjection(stopProjection = true)
         resumePopup?.dismiss()
         resumePopup = null
+        boxDetailReviewHandle?.dismiss()
+        boxDetailReviewHandle = null
         boxSuggestionDialog?.dismiss()
         boxSuggestionDialog = null
         boxPageRequest.set(null)
