@@ -686,6 +686,57 @@ class GoButtonLearningTest {
         assertEquals(listOf("評価パネルの範囲を削除しました"), statuses)
         assertFalse(store.hasAppraisalPanel())
     }
+
+    @Test fun pendingPositionModeAndLearnedDirectionPersistAndCanBeChangedInMenu() {
+        assertNull(store.loadPendingSearchHint().preferredTowardTop)
+        assertTrue(store.recordPendingFound(GoLearningTarget.PENDING, towardTop = false, scrolls = 3))
+        var hint = store.loadPendingSearchHint()
+        assertEquals(GoButtonTemplateStore.PendingLearnedDirection.BOTTOM, hint.learnedDirection)
+        assertEquals(3, hint.learnedScrolls)
+        assertEquals(false, hint.preferredTowardTop)
+
+        assertTrue(store.savePendingPositionMode(GoLearningTarget.PENDING, GoButtonTemplateStore.PendingPositionMode.TOP))
+        hint = GoButtonTemplateStore(context).loadPendingSearchHint()
+        assertEquals(GoButtonTemplateStore.PendingPositionMode.TOP, hint.mode)
+        assertEquals(true, hint.preferredTowardTop)
+
+        val activity = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
+        val anchor = android.view.View(activity).also { activity.setContentView(it) }
+        val menus = mutableListOf<android.widget.PopupMenu>()
+        val statuses = mutableListOf<String>()
+        GoButtonLearningMenu.show(
+            context = activity,
+            anchor = anchor,
+            isLocked = { false },
+            showDialog = {},
+            onStatus = { statuses += it },
+            onRename = {},
+            requestLearning = { _, _, _ -> },
+            onMenuOpened = { menus += it },
+        )
+        val rootMenu = menus.last().menu
+        assertTrue(rootMenu.performIdentifierAction(rootMenu.getItem(1).itemId, 0))
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val rolesMenu = menus.last().menu
+        val pendingIdx = (0 until rolesMenu.size()).first {
+            rolesMenu.getItem(it).title.toString().startsWith("タグ一覧の pending")
+        }
+        assertTrue(rolesMenu.performIdentifierAction(rolesMenu.getItem(pendingIdx).itemId, 0))
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val detailMenu = menus.last().menu
+        val posIdx = (0 until detailMenu.size()).first {
+            detailMenu.getItem(it).title.toString().startsWith("探す位置")
+        }
+        assertTrue(detailMenu.performIdentifierAction(detailMenu.getItem(posIdx).itemId, 0))
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        val posMenu = menus.last().menu
+        val bottomIdx = (0 until posMenu.size()).first {
+            posMenu.getItem(it).title.toString().startsWith("下側優先")
+        }
+        assertTrue(posMenu.performIdentifierAction(posMenu.getItem(bottomIdx).itemId, 0))
+        assertEquals(GoButtonTemplateStore.PendingPositionMode.BOTTOM, store.loadPendingSearchHint().mode)
+        assertEquals(listOf("pendingの探索を下側優先にしました"), statuses)
+    }
 }
 
 

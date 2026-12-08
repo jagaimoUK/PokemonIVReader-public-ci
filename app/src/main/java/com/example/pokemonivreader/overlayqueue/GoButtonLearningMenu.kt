@@ -82,7 +82,7 @@ internal object GoButtonLearningMenu {
             val roles = store.roles().map { it to store.count(it) }
                 .sortedByDescending { (_, count) -> count > 0 }
             for ((role, count) in roles) {
-                menu.add("${role.title}（$count 件）").setOnMenuItemClickListener {
+                menu.add(Menu.NONE, View.generateViewId(), Menu.NONE, "${role.title}（$count 件）").setOnMenuItemClickListener {
                     anchor.post {
                         if (!anchor.isAttachedToWindow || isLocked()) return@post
                         val detail = PopupMenu(context, anchor).apply {
@@ -106,6 +106,44 @@ internal object GoButtonLearningMenu {
                                 }
                                 menu.action("現在の画面で照合", store.load(role).isNotEmpty()) {
                                     learn(role, null, true)
+                                }
+                                if (role.target == GoLearningTarget.PENDING) {
+                                    val hint = store.loadPendingSearchHint(GoLearningTarget.PENDING)
+                                    menu.action("探す位置（${hint.statusLabel()}）", true) {
+                                        anchor.post {
+                                            if (!anchor.isAttachedToWindow || isLocked()) return@post
+                                            val positionMenu = PopupMenu(context, anchor).apply {
+                                                menu.action("自動学習（見つけた方向・回数を記憶）", true) {
+                                                    val ok = store.savePendingPositionMode(
+                                                        GoLearningTarget.PENDING,
+                                                        GoButtonTemplateStore.PendingPositionMode.AUTO,
+                                                    )
+                                                    onStatus(if (ok) "pendingの探索を自動学習にしました" else "設定を保存できませんでした")
+                                                }
+                                                menu.action("上側優先（先に上方向へ探す）", true) {
+                                                    val ok = store.savePendingPositionMode(
+                                                        GoLearningTarget.PENDING,
+                                                        GoButtonTemplateStore.PendingPositionMode.TOP,
+                                                    )
+                                                    onStatus(if (ok) "pendingの探索を上側優先にしました" else "設定を保存できませんでした")
+                                                }
+                                                menu.action("下側優先（先に下方向へ探す）", true) {
+                                                    val ok = store.savePendingPositionMode(
+                                                        GoLearningTarget.PENDING,
+                                                        GoButtonTemplateStore.PendingPositionMode.BOTTOM,
+                                                    )
+                                                    onStatus(if (ok) "pendingの探索を下側優先にしました" else "設定を保存できませんでした")
+                                                }
+                                                if (hint.learnedDirection != null) {
+                                                    menu.action("学習済みの位置をリセット", true) {
+                                                        val ok = store.clearPendingLearned(GoLearningTarget.PENDING)
+                                                        onStatus(if (ok) "pendingの位置学習をリセットしました" else "リセットできませんでした")
+                                                    }
+                                                }
+                                            }
+                                            showPopup(positionMenu, onMenuOpened)
+                                        }
+                                    }
                                 }
                                 menu.action("役割名を変更", true) { onRename(role) }
                                 repeat(count) { index ->

@@ -4,9 +4,15 @@ import android.os.Handler
 import android.os.SystemClock
 
 /** Operates only on the open reader individual. The scanner independently checks its appraisal. */
-internal class GoHoldWorkflow(handler: Handler, private val port: Port,
-                              val target: GoLearningTarget = GoLearningTarget.PENDING, private val expectedCp: Int? = null,
-                              private val done: (Result) -> Unit) {
+internal class GoHoldWorkflow(
+    handler: Handler,
+    private val port: Port,
+    val target: GoLearningTarget = GoLearningTarget.PENDING,
+    private val expectedCp: Int? = null,
+    private val searchHint: GoButtonTemplateStore.PendingSearchHint = GoButtonTemplateStore.PendingSearchHint(),
+    private val onSearchLearned: (towardTop: Boolean?, scrolls: Int) -> Unit = { _, _ -> },
+    private val done: (Result) -> Unit,
+) {
     data class Observation(val scene: GoWorkflowPolicy.Scene, val row: GoWorkflowPolicy.Box? = null,
                            val selected: Boolean? = null)
     data class Result(val tagged: Boolean, val stage: Stage, val reason: Reason)
@@ -15,6 +21,7 @@ internal class GoHoldWorkflow(handler: Handler, private val port: Port,
         fun appraisalVisible(after: Long): Boolean?
         fun closeAppraisal(result: (Boolean) -> Unit)
         fun scrollPicker(towardTop: Boolean, result: (Boolean) -> Unit) = result(false)
+        fun nudgePicker(towardTop: Boolean, result: (Boolean) -> Unit) = scrollPicker(towardTop, result)
         fun observe(result: (Observation?) -> Unit)
         fun tap(box: GoWorkflowPolicy.Box, result: (Boolean) -> Unit): Boolean
         fun exitPicker(): Boolean
@@ -38,8 +45,14 @@ internal class GoHoldWorkflow(handler: Handler, private val port: Port,
     private var observationAt = 0L
     private var lastWait: Pair<Stage, Event>? = null
     private var pickerMisses = 0
-    private var scrollsUp = 0
-    private var scrollsDown = 0
+    private var unknownCheckMisses = 0
+    private var firstScrolls = 0
+    private var secondScrolls = 0
+    private var firstDone = false
+    private var secondDone = false
+    private var pickerObserved = false
+    private var lastSearchTowardTop: Boolean? = null
+    private var lastDirectionScrolls = 0
     private var nextPickerObservationAt = 0L
     private var scrollBudgetStarted = false
     private var beforeScroll: List<Pair<String, Int>>? = null
@@ -58,6 +71,9 @@ internal class GoHoldWorkflow(handler: Handler, private val port: Port,
         pump.close()
         val endedAt = stage
         stage = Stage.DONE
+        if (reason == Reason.VERIFIED && pickerObserved) {
+            onSearchLearned(lastSearchTowardTop, lastDirectionScrolls)
+        }
         // Only dismiss a freshly observed, single-individual picker that this run opened.
         if (reason == Reason.TIMEOUT && endedAt in setOf(Stage.PICK, Stage.VERIFY, Stage.SAVE, Stage.RETURN) &&
             observation?.scene?.tagPickerCount == 1 && SystemClock.elapsedRealtime() - observationAt <= 1200 &&
@@ -163,12 +179,29 @@ internal class GoHoldWorkflow(handler: Handler, private val port: Port,
             Stage.MENU -> if (!s.tagList) {
                 if (s.tag != null) tap(s.tag, Stage.PICK) else waitFor(Event.TAG_NOT_FOUND)
             }
-            Stage.PICK -> when {
-                !s.tagList || s.tagPickerCount != 1 -> waitFor(Event.TAG_NOT_FOUND)
-                o.row == null -> searchPicker(s)
-                o.selected == true -> next(Stage.SAVE)
-                o.selected == false -> tap(o.row, Stage.VERIFY)
-                else -> waitFor(Event.CHECK_UNKNOWN)
+            Stage.PICK -> {
+                if (s.tagList && s.tagPickerCount == 1) pickerObserved = true
+                when {
+                    !s.tagList || s.tagPickerCount != 1 -> waitFor(Event.TAG_NOT_FOUND)
+                    o.row == null -> {
+                        unknownCheckMisses = 0
+                        searchPicker(s)
+                    }
+                    o.selected == true -> {
+                        unknownCheckMisses = 0
+                        next(Stage.SAVE)
+                    }
+                    o.selected == false -> {
+                        unknownCheckMisses = 0
+                        tap(o.row, Stage.VERIFY)
+                    }
+                    s.height > 0 && o.row.bottom > s.height * .72f && !(firstDone && secondDone) &&
+                        ++unknownCheckMisses >= 2 -> {
+                        unknownCheckMisses = 0
+                        nudgePicker(towardTop = false)
+                    }
+                    else -> waitFor(Event.CHECK_UNKNOWN)
+                }
             }
             Stage.VERIFY -> if (s.tagPickerCount == 1 && o.selected == true) next(Stage.SAVE)
             Stage.SAVE -> if (s.tagPickerCount == 1 && o.selected == true && s.tagDone != null)
@@ -187,41 +220,84 @@ internal class GoHoldWorkflow(handler: Handler, private val port: Port,
         }
     }
 
+    private fun maxScrollsFor(towardTop: Boolean): Int =
+        if (towardTop) MAX_UP_SCROLLS else MAX_DOWN_SCROLLS
+
+    private fun dispatchPickerSwipe(towardTop: Boolean, nudge: Boolean) {
+        busy = true
+        val callback: (Boolean) -> Unit = { completed ->
+            busy = false
+            if (!closed) {
+                port.event(stage, Event.PICKER_SCROLL, completed)
+                if (completed) {
+                    if (!scrollBudgetStarted) {
+                        scrollBudgetStarted = true
+                        deadline = SystemClock.elapsedRealtime() + 45_000L
+                    }
+                    nextPickerObservationAt = SystemClock.elapsedRealtime() + 260L
+                } else {
+                    firstDone = true
+                    secondDone = true
+                }
+            }
+        }
+        if (nudge) port.nudgePicker(towardTop, callback) else port.scrollPicker(towardTop, callback)
+    }
+
+    private fun nudgePicker(towardTop: Boolean) {
+        waitFor(Event.CHECK_UNKNOWN)
+        dispatchPickerSwipe(towardTop, nudge = true)
+    }
+
     private fun searchPicker(scene: GoWorkflowPolicy.Scene) {
         waitFor(Event.TAG_NOT_FOUND)
-        if (++pickerMisses < 2 || scrollsDown >= MAX_DOWN_SCROLLS) return
-        pickerMisses = 0
+        if (firstDone && secondDone) return
+        val firstDir = searchHint.preferredTowardTop ?: true
+        val secondDir = !firstDir
         val rows = scene.lines
-            .filter { it.box.cy in (scene.height * .24f).toInt()..(scene.height * .72f).toInt() }
+            .filter { it.box.cy in (scene.height * .24f).toInt()..(scene.height * .78f).toInt() }
             .map { GoWorkflowPolicy.normalized(it.text) to it.box.cy / 12 }
             .distinct()
             .sortedWith(compareBy({ it.second }, { it.first }))
+        if (rows.isEmpty() && ++pickerMisses < 2) return
+        pickerMisses = 0
         if (rows.isNotEmpty() && rows == beforeScroll) {
-            if (scrollsDown > 0) {
-                scrollsDown = MAX_DOWN_SCROLLS
+            if (!firstDone && lastSearchTowardTop == firstDir) {
+                firstDone = true
+            } else {
+                secondDone = true
                 return
             }
-            scrollsUp = MAX_UP_SCROLLS
         }
-        val towardTop = scrollsUp < MAX_UP_SCROLLS
-        if (towardTop) scrollsUp++ else scrollsDown++
-        beforeScroll = rows
-        busy = true
-        port.scrollPicker(towardTop) { completed ->
-            busy = false
-            if (closed) return@scrollPicker
-            port.event(stage, Event.PICKER_SCROLL, completed)
-            if (completed) {
-                if (!scrollBudgetStarted) {
-                    scrollBudgetStarted = true
-                    deadline = SystemClock.elapsedRealtime() + 45_000L
+        val towardTop = when {
+            !firstDone && firstScrolls < maxScrollsFor(firstDir) -> {
+                firstScrolls++
+                lastDirectionScrolls = firstScrolls
+                firstDir
+            }
+            !firstDone -> {
+                firstDone = true
+                if (secondScrolls >= maxScrollsFor(secondDir)) {
+                    secondDone = true
+                    return
                 }
-                nextPickerObservationAt = SystemClock.elapsedRealtime() + 450L
-            } else {
-                scrollsUp = MAX_UP_SCROLLS
-                scrollsDown = MAX_DOWN_SCROLLS
+                secondScrolls++
+                lastDirectionScrolls = secondScrolls
+                secondDir
+            }
+            !secondDone && secondScrolls < maxScrollsFor(secondDir) -> {
+                secondScrolls++
+                lastDirectionScrolls = secondScrolls
+                secondDir
+            }
+            else -> {
+                secondDone = true
+                return
             }
         }
+        lastSearchTowardTop = towardTop
+        beforeScroll = rows
+        dispatchPickerSwipe(towardTop, nudge = false)
     }
 
     companion object {

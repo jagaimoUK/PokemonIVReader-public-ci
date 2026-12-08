@@ -35,12 +35,24 @@ class GoHoldWorkflowTest {
             result(closeAccepted)
         }
         val scrolls = mutableListOf<Boolean>()
+        val nudges = mutableListOf<Boolean>()
         var onScroll: ((Boolean) -> Unit)? = null
+        var onNudge: ((Boolean) -> Unit)? = null
         override fun scrollPicker(towardTop: Boolean, result: (Boolean) -> Unit) {
             scrolls += towardTop
             val action = onScroll
             action?.invoke(towardTop)
             result(action != null)
+        }
+        override fun nudgePicker(towardTop: Boolean, result: (Boolean) -> Unit) {
+            nudges += towardTop
+            val action = onNudge
+            if (action != null) {
+                action.invoke(towardTop)
+                result(true)
+            } else {
+                scrollPicker(towardTop, result)
+            }
         }
         val taps=mutableListOf<GoWorkflowPolicy.Box>()
         val events=mutableListOf<GoHoldWorkflow.Event>()
@@ -263,6 +275,117 @@ class GoHoldWorkflowTest {
         tick()
         assertEquals(GoHoldWorkflow.Reason.VERIFIED, results.single().reason)
         assertTrue(results.single().tagged)
+    }
+
+    @Test fun learnedBottomDirectionSearchesDownFirstAndRelearnsTopWhenMoved() {
+        val p = Port(detail())
+        val learned = mutableListOf<Pair<Boolean?, Int>>()
+        val results = mutableListOf<GoHoldWorkflow.Result>()
+        val hint = GoButtonTemplateStore.PendingSearchHint(
+            mode = GoButtonTemplateStore.PendingPositionMode.AUTO,
+            learnedDirection = GoButtonTemplateStore.PendingLearnedDirection.BOTTOM,
+            learnedScrolls = 2,
+        )
+        val workflow = GoHoldWorkflow(
+            Handler(Looper.getMainLooper()),
+            p,
+            GoLearningTarget.PENDING,
+            searchHint = hint,
+            onSearchLearned = { dir, scrolls -> learned += dir to scrolls },
+        ) { results += it }
+        workflow.start()
+        tick(3)
+        p.o = GoHoldWorkflow.Observation(GoWorkflowPolicy.Scene(tag = tag)); tick()
+        val picker = GoWorkflowPolicy.Scene(
+            tagList = true,
+            tagDone = done,
+            tagPickerCount = 1,
+            width = 320,
+            height = 711,
+            lines = listOf(GoWorkflowPolicy.Line("other", hold)),
+        )
+        p.o = GoHoldWorkflow.Observation(picker)
+        p.onScroll = { towardTop ->
+            if (!towardTop) {
+                p.o = GoHoldWorkflow.Observation(
+                    picker.copy(lines = listOf(GoWorkflowPolicy.Line("pending", hold))),
+                    hold,
+                    false,
+                )
+            }
+        }
+        tick(5)
+        assertEquals(listOf(false), p.scrolls)
+        p.o = p.o.copy(selected = true); tick(2)
+        p.o = detail(held = true); tick()
+        assertEquals(listOf(true), results.map { it.tagged })
+        assertEquals(listOf<Pair<Boolean?, Int>>(false to 1), learned)
+
+        // When moved back to top, flips bottom -> top cleanly and re-learns top.
+        val p2 = Port(detail())
+        val learned2 = mutableListOf<Pair<Boolean?, Int>>()
+        val results2 = mutableListOf<GoHoldWorkflow.Result>()
+        val workflow2 = GoHoldWorkflow(
+            Handler(Looper.getMainLooper()),
+            p2,
+            GoLearningTarget.PENDING,
+            searchHint = hint,
+            onSearchLearned = { dir, scrolls -> learned2 += dir to scrolls },
+        ) { results2 += it }
+        workflow2.start()
+        tick(3)
+        p2.o = GoHoldWorkflow.Observation(GoWorkflowPolicy.Scene(tag = tag)); tick()
+        p2.o = GoHoldWorkflow.Observation(picker)
+        p2.onScroll = { towardTop ->
+            if (towardTop) {
+                p2.o = GoHoldWorkflow.Observation(
+                    picker.copy(lines = listOf(GoWorkflowPolicy.Line("pending", hold))),
+                    hold,
+                    false,
+                )
+            }
+        }
+        tick(8)
+        assertEquals(listOf(false, true), p2.scrolls)
+        p2.o = p2.o.copy(selected = true); tick(2)
+        p2.o = detail(held = true); tick()
+        assertEquals(listOf(true), results2.map { it.tagged })
+        assertEquals(listOf<Pair<Boolean?, Int>>(true to 1), learned2)
+    }
+
+    @Test fun bottomEdgeUnknownCheckboxNudgesDownwardThenVerifies() {
+        val p = Port(detail())
+        val results = mutableListOf<Boolean>()
+        val workflow = run(p, results)
+        tick(3)
+        p.o = GoHoldWorkflow.Observation(GoWorkflowPolicy.Scene(tag = tag)); tick()
+        val bottomEdgeRow = GoWorkflowPolicy.Box(30, 560, 90, 600)
+        val picker = GoWorkflowPolicy.Scene(
+            tagList = true,
+            tagDone = done,
+            tagPickerCount = 1,
+            width = 320,
+            height = 711,
+            lines = listOf(GoWorkflowPolicy.Line("pending", bottomEdgeRow)),
+        )
+        p.o = GoHoldWorkflow.Observation(picker, bottomEdgeRow, null)
+        p.onNudge = { towardTop ->
+            if (!towardTop) {
+                p.o = GoHoldWorkflow.Observation(
+                    picker.copy(lines = listOf(GoWorkflowPolicy.Line("pending", hold))),
+                    hold,
+                    false,
+                )
+            }
+        }
+        tick(6)
+        assertEquals(listOf(false), p.nudges)
+        assertTrue(p.scrolls.isEmpty())
+        assertEquals(hold, p.taps.last())
+        p.o = p.o.copy(selected = true); tick(2)
+        p.o = detail(held = true); tick()
+        assertEquals(listOf(true), results)
+        assertEquals(GoHoldWorkflow.Stage.DONE, workflow.stage)
     }
 
 }
