@@ -391,4 +391,40 @@ class BoxGridCpReaderTest {
         collector.repairPage(manualPage, 0, allowOverrideOccupied = true)
         assertEquals(listOf(547, 530, 496, 492), collector.flattenedCps())
     }
+
+    @Test fun editCpAndMinorConflictLocateFixUnreadMisreadWhileProtectingReadSlotsAndWrongBoxes() {
+        val collector = BoxGridCpReader.Collector()
+        collector.restore(
+            listOf(713, 600, 500, 400, 300, 200),
+            protectedSlots = setOf(5),
+        )
+        // Manual edit / clear works on unread slots and rejects protected readSlots.
+        assertTrue(collector.editCp(0, 715))
+        assertEquals(715, collector.flattenedCps()[0])
+        assertTrue(collector.editCp(0, null))
+        assertEquals(null, collector.flattenedCps()[0])
+        assertTrue(collector.editCp(0, 713))
+        assertFalse(collector.editCp(5, 299))
+
+        // 1 misread CP (713 -> 715) with 5 matching CPs (4+ distinct) is accepted by minor-conflict locate and overwritten.
+        val correctedPage = listOf(
+            BoxGridCpReader.BoxRow(listOf(715, 600, 500), 100),
+            BoxGridCpReader.BoxRow(listOf(400, 300, 200), 300),
+        )
+        assertNull(collector.locatePage(correctedPage))
+        assertEquals(0, collector.locatePageAllowingMinorConflicts(correctedPage))
+        val corrections = collector.repairPageWithCorrections(correctedPage, 0, overwriteConflicts = true)
+        assertEquals(listOf(BoxGridCpReader.Collector.ConflictCorrection(0, 713, 715)), corrections)
+        assertEquals(listOf(715, 600, 500, 400, 300, 200), collector.flattenedCps())
+
+        // Conflict on a protected read slot or another box with too many mismatches is rejected.
+        assertNull(collector.locatePageAllowingMinorConflicts(listOf(
+            BoxGridCpReader.BoxRow(listOf(715, 600, 500), 100),
+            BoxGridCpReader.BoxRow(listOf(400, 300, 299), 300),
+        )))
+        assertNull(collector.locatePageAllowingMinorConflicts(listOf(
+            BoxGridCpReader.BoxRow(listOf(715, 600, 999), 100),
+            BoxGridCpReader.BoxRow(listOf(888, 300, 777), 300),
+        )))
+    }
 }
