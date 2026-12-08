@@ -75,4 +75,58 @@ class ManualSpeciesTeachingTest {
   assertEquals("quagsire",VisualFormMemory.match(context,"Qvagsire",vector(0),candidates).speciesId)
   assertNull(VisualFormMemory.match(context,"Qvagsire",vector(1),candidates).speciesId)
  }
+
+ @Test fun boxDetailReviewPopupSelectsCandidateAndSavesVisualSample() {
+  assertTrue(AutoIvRecords.save(context, "box-nidoran", pending("box-nidoran"), true))
+  assertTrue(AutoIvRecords.attachVisual(context, "box-nidoran", vector(0), jpeg, null))
+  val decisions = mutableListOf<BoxReverseAutoScan.DetailReviewDecision>()
+  val handle = VisualSampleOverlayDialog.showBoxDetailReview(
+   context = context,
+   request = BoxReverseAutoScan.DetailReviewRequest(
+    recordId = "box-nidoran",
+    diagnosticText = "1,12,15 / 図鑑の名前と一致しません：要確認として仮保存",
+    displayIv = "1,12,15",
+    displayCp = 131,
+    ordinal = 1,
+    totalCount = 5,
+    formCandidates = listOf("nidoran_male" to "ニドラン♂", "nidoran_female" to "ニドラン♀"),
+   ),
+   onDecision = { decisions += it },
+  )
+  val deadline = System.currentTimeMillis() + 5_000L
+  while (org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog() == null &&
+   System.currentTimeMillis() < deadline
+  ) {
+   org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+   Thread.sleep(20)
+  }
+  val dialog = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+  assertNotNull(dialog)
+  assertTrue(handle.isShowing)
+
+  val buttons = mutableListOf<android.widget.Button>()
+  fun collectButtons(v: android.view.View) {
+   if (v is android.widget.Button) buttons += v
+   if (v is android.view.ViewGroup) {
+    for (i in 0 until v.childCount) collectButtons(v.getChildAt(i))
+   }
+  }
+  dialog.window?.decorView?.let(::collectButtons)
+  val femaleBtn = buttons.first { it.text.toString().contains("ニドラン♀") }
+  assertTrue(femaleBtn.performClick())
+
+  val saveDeadline = System.currentTimeMillis() + 5_000L
+  while (decisions.isEmpty() && System.currentTimeMillis() < saveDeadline) {
+   org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+   Thread.sleep(20)
+  }
+  assertEquals(
+   listOf(BoxReverseAutoScan.DetailReviewDecision.Resolved("ニドラン♀", 131)),
+   decisions,
+  )
+  val corrected = AutoIvRecords.load(context).single()
+  assertEquals("nidoran_female", corrected.sourceId)
+  assertTrue(corrected.ready)
+  assertEquals("nidoran_female", VisualFormMemory.store(context).read().samples.single().speciesId)
+ }
 }

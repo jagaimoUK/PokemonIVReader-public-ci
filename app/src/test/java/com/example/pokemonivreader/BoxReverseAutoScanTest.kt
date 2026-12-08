@@ -1916,4 +1916,184 @@ class BoxReverseAutoScanTest {
         assertTrue(attemptLogs.none { it.reason == "PLACEMENT_FAILED" })
         assertEquals(2, scrolls)
     }
+
+    @Test fun reviewPhaseOpensVisualTeachDialogAndSelectingCandidateSavesRecordAndResumes() {
+        val main = Handler(Looper.getMainLooper())
+        var sig = signature(0x44444444)
+        var appraisal = false
+        var cpIndexCaptureCount = 0
+        var holdCalls = 0
+        val savedIds = mutableListOf<String>()
+        val reviewRequests = mutableListOf<BoxReverseAutoScan.DetailReviewRequest>()
+        var pendingDecision: ((BoxReverseAutoScan.DetailReviewDecision) -> Unit)? = null
+        var dismissed = 0
+        var doneResult: Pair<String, Boolean>? = null
+
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), appraisal)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                result(BoxReverseAutoScan.BoxPageResult(listOf(BoxGridCpReader.BoxRow(listOf(100, 200), 100)), 400f to 300f))
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                appraisal = true
+                sig = signature(0x55555555)
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = result(true)
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
+                cpIndexCaptureCount++
+                if (cpOverride == 200) {
+                    result(
+                        OverlayIvProcessor.Outcome(
+                            text = "13,10,9 / 図鑑の名前と一致しません：要確認として仮保存",
+                            added = false,
+                            displayIv = "13,10,9",
+                            displayCp = 200,
+                            phase = OverlayIvProcessor.Phase.REVIEW,
+                            recordId = "rec-200",
+                            formCandidates = listOf("nidoran_male" to "ニドラン♂", "nidoran_female" to "ニドラン♀"),
+                        )
+                    )
+                } else {
+                    result(OverlayIvProcessor.Outcome("ok", true, "0,15,15", cpOverride, OverlayIvProcessor.Phase.SAVED, recordId))
+                }
+            }
+            override fun reviewDetail(
+                request: BoxReverseAutoScan.DetailReviewRequest,
+                result: (BoxReverseAutoScan.DetailReviewDecision) -> Unit,
+            ) {
+                reviewRequests += request
+                pendingDecision = result
+            }
+            override fun dismissDetailReview() {
+                dismissed++
+            }
+            override fun holdCurrent(
+                expected: ReaderAutoScan.Frame,
+                expectedCp: Int?,
+                result: (com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result) -> Unit,
+            ) {
+                holdCalls++
+                result(
+                    com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result(
+                        true,
+                        com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Stage.DONE,
+                        com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Reason.VERIFIED,
+                    )
+                )
+            }
+            override fun swipeRight(result: (Boolean) -> Unit) {
+                sig = signature(0x66666666)
+                result(true)
+            }
+            override fun saved(recordId: String) { savedIds += recordId }
+            override fun hint(message: String) {}
+        }
+
+        val scan = BoxReverseAutoScan(main, port) { msg, completed ->
+            doneResult = msg to completed
+        }
+        scan.start()
+        advance(6_000)
+
+        assertEquals(1, reviewRequests.size)
+        assertEquals("rec-200", reviewRequests.single().recordId)
+        assertEquals(200, reviewRequests.single().displayCp)
+        assertEquals(BoxReverseAutoScan.Stage.REVIEW_DETAIL, reviewRequests.single().let { BoxReverseAutoScan.Stage.REVIEW_DETAIL })
+        assertEquals(0, holdCalls)
+        assertNull(doneResult)
+
+        // Ensure scan stays cleanly paused in REVIEW_DETAIL for longer than capture timeout before user chooses.
+        advance(35_000)
+        assertNull(doneResult)
+
+        pendingDecision!!.invoke(BoxReverseAutoScan.DetailReviewDecision.Resolved("ニドラン♀", 200))
+        advance(4_000)
+
+        assertEquals(1, dismissed)
+        assertEquals(0, holdCalls)
+        assertTrue(savedIds.contains("rec-200"))
+        assertEquals(true, doneResult?.second)
+        assertTrue(doneResult!!.first.contains("保存 2 体"))
+    }
+
+    @Test fun reviewDetailCanSkipWithPendingAndEnableAutoPendingForRestOfSession() {
+        val main = Handler(Looper.getMainLooper())
+        var sig = signature(0x44444444)
+        var appraisal = false
+        var reviewCalls = 0
+        var holdCalls = 0
+        var pendingDecision: ((BoxReverseAutoScan.DetailReviewDecision) -> Unit)? = null
+        var doneResult: Pair<String, Boolean>? = null
+
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), appraisal)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                result(BoxReverseAutoScan.BoxPageResult(listOf(BoxGridCpReader.BoxRow(listOf(100, 200), 100)), 400f to 300f))
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                appraisal = true
+                sig = signature(0x55555555)
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = result(true)
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
+                result(
+                    OverlayIvProcessor.Outcome(
+                        text = "review",
+                        added = false,
+                        displayIv = "13,10,9",
+                        displayCp = cpOverride,
+                        phase = OverlayIvProcessor.Phase.REVIEW,
+                        recordId = "rec-$cpOverride",
+                    )
+                )
+            }
+            override fun reviewDetail(
+                request: BoxReverseAutoScan.DetailReviewRequest,
+                result: (BoxReverseAutoScan.DetailReviewDecision) -> Unit,
+            ) {
+                reviewCalls++
+                pendingDecision = result
+            }
+            override fun holdCurrent(
+                expected: ReaderAutoScan.Frame,
+                expectedCp: Int?,
+                result: (com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result) -> Unit,
+            ) {
+                holdCalls++
+                result(
+                    com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result(
+                        true,
+                        com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Stage.DONE,
+                        com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Reason.VERIFIED,
+                    )
+                )
+            }
+            override fun swipeRight(result: (Boolean) -> Unit) {
+                sig = signature(0x66666666)
+                result(true)
+            }
+            override fun hint(message: String) {}
+        }
+
+        val scan = BoxReverseAutoScan(main, port) { msg, completed ->
+            doneResult = msg to completed
+        }
+        scan.start()
+        advance(6_000)
+
+        assertEquals(1, reviewCalls)
+        pendingDecision!!.invoke(BoxReverseAutoScan.DetailReviewDecision.SkipWithPending(autoPendingForSession = true))
+        advance(8_000)
+
+        assertEquals("Only first REVIEW item should open popup; second auto-skips to #pending", 1, reviewCalls)
+        assertEquals(2, holdCalls)
+        assertEquals(false, doneResult?.second)
+        assertTrue(doneResult!!.first.contains("保存 0 体"))
+    }
 }

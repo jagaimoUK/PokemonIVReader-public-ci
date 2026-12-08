@@ -430,6 +430,23 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 val control=this
                 val readerDiagnostics = com.example.pokemonivreader.ReaderDiagnostics(this@GoTextInputAccessibilityService)
                 val holdTarget = GoLearningTarget.PENDING
+                val searchHint = buttonTemplates.loadPendingSearchHint(holdTarget)
+                val swipePicker: (Boolean, Float, Float, Long, (Boolean) -> Unit) -> Unit =
+                    { towardTop, topRatio, bottomRatio, durationMs, done ->
+                        val bounds = readerGameBounds()
+                        if (bounds == null || !foreground() || keyboardVisible()) {
+                            done(false)
+                        } else {
+                            val x = bounds.exactCenterX()
+                            val top = bounds.top + bounds.height() * topRatio
+                            val bottom = bounds.top + bounds.height() * bottomRatio
+                            val path = Path().apply {
+                                moveTo(x, if (towardTop) top else bottom)
+                                lineTo(x, if (towardTop) bottom else top)
+                            }
+                            gesture(path, durationMs, done)
+                        }
+                    }
                 val run=GoHoldWorkflow(main,object:GoHoldWorkflow.Port {
                     override fun foreground()=control.foreground()
                     override fun appraisalVisible(after: Long) = appraisalVisible.invoke(after)
@@ -444,19 +461,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         control.tapPoint(bounds.exactCenterX(), bounds.top + bounds.height() * .925f, result)
                     }
                     override fun scrollPicker(towardTop: Boolean, result: (Boolean) -> Unit) {
-                        val bounds = readerGameBounds()
-                        if (bounds == null || !foreground() || keyboardVisible()) {
-                            result(false)
-                            return
-                        }
-                        val x = bounds.exactCenterX()
-                        val top = bounds.top + bounds.height() * .29f
-                        val bottom = bounds.top + bounds.height() * .72f
-                        val path = Path().apply {
-                            moveTo(x, if (towardTop) top else bottom)
-                            lineTo(x, if (towardTop) bottom else top)
-                        }
-                        gesture(path, 420L, result)
+                        swipePicker(towardTop, .20f, .82f, 320L, result)
+                    }
+                    override fun nudgePicker(towardTop: Boolean, result: (Boolean) -> Unit) {
+                        swipePicker(towardTop, .40f, .60f, 240L, result)
                     }
                     override fun observe(result:(GoHoldWorkflow.Observation?)->Unit) {
                         holdObservation=null
@@ -471,7 +479,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     override fun event(stage: GoHoldWorkflow.Stage, event: GoHoldWorkflow.Event, success: Boolean) {
                         runCatching { readerDiagnostics.holdEvent(stage, event, success, holdTarget) }
                     }
-                }, target = holdTarget, expectedCp = expectedCp) { outcome ->
+                }, target = holdTarget, expectedCp = expectedCp, searchHint = searchHint, onSearchLearned = { dir, count ->
+                    buttonTemplates.recordPendingFound(holdTarget, dir, count)
+                }) { outcome ->
                     runCatching {
                         readerDiagnostics.holdResult(
                             if (outcome.tagged) com.example.pokemonivreader.ReaderAutoScan.HoldState.TAGGED

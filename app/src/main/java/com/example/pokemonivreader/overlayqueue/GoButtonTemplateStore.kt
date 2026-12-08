@@ -327,6 +327,76 @@ internal class GoButtonTemplateStore(
         }
     }
 
+    enum class PendingPositionMode(val label: String) {
+        AUTO("自動学習"),
+        TOP("上側優先"),
+        BOTTOM("下側優先"),
+    }
+
+    enum class PendingLearnedDirection { INITIAL, TOP, BOTTOM }
+
+    data class PendingSearchHint(
+        val mode: PendingPositionMode = PendingPositionMode.AUTO,
+        val learnedDirection: PendingLearnedDirection? = null,
+        val learnedScrolls: Int = 0,
+    ) {
+        val preferredTowardTop: Boolean? get() = when (mode) {
+            PendingPositionMode.TOP -> true
+            PendingPositionMode.BOTTOM -> false
+            PendingPositionMode.AUTO -> when (learnedDirection) {
+                PendingLearnedDirection.TOP -> true
+                PendingLearnedDirection.BOTTOM -> false
+                PendingLearnedDirection.INITIAL, null -> null
+            }
+        }
+
+        fun statusLabel(): String {
+            val learned = when (learnedDirection) {
+                PendingLearnedDirection.INITIAL -> "学習:初期画面"
+                PendingLearnedDirection.TOP -> "学習:上側(${learnedScrolls}回)"
+                PendingLearnedDirection.BOTTOM -> "学習:下側(${learnedScrolls}回)"
+                null -> "未学習"
+            }
+            return "${mode.label} / $learned"
+        }
+    }
+
+    fun loadPendingSearchHint(target: GoLearningTarget = GoLearningTarget.PENDING): PendingSearchHint {
+        val modeRaw = prefs.getString("pending_pos_mode:${target.name}", null)
+        val mode = PendingPositionMode.entries.firstOrNull { it.name == modeRaw } ?: PendingPositionMode.AUTO
+        val dirRaw = prefs.getString("pending_pos_dir:${target.name}", null)
+        val dir = PendingLearnedDirection.entries.firstOrNull { it.name == dirRaw }
+        val scrolls = prefs.getInt("pending_pos_scrolls:${target.name}", 0).coerceIn(0, 10)
+        return PendingSearchHint(mode, dir, scrolls)
+    }
+
+    fun savePendingPositionMode(
+        target: GoLearningTarget = GoLearningTarget.PENDING,
+        mode: PendingPositionMode,
+    ): Boolean = prefs.edit().putString("pending_pos_mode:${target.name}", mode.name).commit()
+
+    fun recordPendingFound(
+        target: GoLearningTarget = GoLearningTarget.PENDING,
+        towardTop: Boolean?,
+        scrolls: Int,
+    ): Boolean {
+        val dir = when {
+            towardTop == null || scrolls <= 0 -> PendingLearnedDirection.INITIAL
+            towardTop -> PendingLearnedDirection.TOP
+            else -> PendingLearnedDirection.BOTTOM
+        }
+        return prefs.edit()
+            .putString("pending_pos_dir:${target.name}", dir.name)
+            .putInt("pending_pos_scrolls:${target.name}", if (dir == PendingLearnedDirection.INITIAL) 0 else scrolls.coerceIn(1, 10))
+            .commit()
+    }
+
+    fun clearPendingLearned(target: GoLearningTarget = GoLearningTarget.PENDING): Boolean =
+        prefs.edit()
+            .remove("pending_pos_dir:${target.name}")
+            .remove("pending_pos_scrolls:${target.name}")
+            .commit()
+
     companion object {
         const val MAX_SAMPLES = 4
         const val EXPORT_FORMAT = "pokemonivreader-button-templates-v1"
