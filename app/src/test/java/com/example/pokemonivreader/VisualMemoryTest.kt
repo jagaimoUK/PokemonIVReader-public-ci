@@ -13,8 +13,19 @@ class VisualMemoryTest {
         val root=Files.createTempDirectory("visual-memory-test").toFile()
         return try { test(VisualMemoryStore(root),root) } finally { root.deleteRecursively() }
     }
-    @Test fun rejectsUnseenFormsEvenWhenOneReferenceMatchesExactly() {
-        assertNull(VisualMemoryIndex.match(vector(0),setOf("normal","regional"),listOf(sample("normal",0))).speciesId)
+    private fun vectorWithSimilarity(similarity: Float): FloatArray {
+        val rest = kotlin.math.sqrt((1.0 - similarity * similarity).coerceAtLeast(0.0)).toFloat()
+        return FloatArray(VisualMemoryIndex.DIMENSIONS).apply {
+            this[0] = similarity
+            this[2] = rest
+        }
+    }
+    @Test fun singleFormAcceptsHighConfidenceMatchWhileModerateSimilarityWaitsForCompetingForm() {
+        val single = listOf(sample("normal", 0))
+        // Moderate similarity (< 0.97) must still wait until competing forms are represented.
+        assertNull(VisualMemoryIndex.match(vectorWithSimilarity(0.93f), setOf("normal", "regional"), single).speciesId)
+        // High similarity (>= 0.97) can resolve even before the competing form is seen.
+        assertEquals("normal", VisualMemoryIndex.match(vector(0), setOf("normal", "regional"), single).speciesId)
     }
     @Test fun confidentDistinctReferencesResolveButTiesAndDistantImagesDoNot() {
         val samples=listOf(sample("normal",0),sample("regional",1))
@@ -25,8 +36,8 @@ class VisualMemoryTest {
     }
     @Test fun predictionsAndUnrelatedSpeciesNeverSupplyTeachers() {
         val candidates=setOf("normal","regional")
-        assertNull(VisualMemoryIndex.match(vector(0),candidates,listOf(sample("normal",0),sample("regional",1,"visual"))).speciesId)
-        assertNull(VisualMemoryIndex.match(vector(0),candidates,listOf(sample("normal",0),sample("other",1))).speciesId)
+        assertNull(VisualMemoryIndex.match(vector(1),candidates,listOf(sample("normal",0),sample("regional",1,"visual"))).speciesId)
+        assertNull(VisualMemoryIndex.match(vector(1),candidates,listOf(sample("normal",0),sample("other",1))).speciesId)
     }
     @Test fun rejectsInvalidFeatureVectors() {
         assertNull(VisualMemoryIndex.normalized(FloatArray(1024)))

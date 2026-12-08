@@ -41,14 +41,16 @@ class ManualSpeciesTeachingTest {
   assertEquals("nidoran_female",sample.speciesId);assertEquals("manual",sample.origin)
   assertEquals(VisualMemoryIndex.ocrKey("Nidoran早"),sample.ocrKey)
  }
- @Test fun taughtTypoOpensOnlyRelatedCandidatesAndStillNeedsCompetingFormReferences(){
+ @Test fun taughtTypoOpensOnlyRelatedCandidatesAndSingleFormNeedsHighConfidence(){
   val m=VisualFormMemory.store(context);val c=PokemonCatalog.get(context)
   m.capture("female",vector(0),jpeg);m.teach("female","nidoran_female","manual","Nidoran早")
   val candidates=VisualFormMemory.candidates(context,c,"Nidoran早")
   assertEquals(setOf("nidoran_female","nidoran_male"),candidates.map{it.id}.toSet())
-  assertNull(VisualFormMemory.match(context,"Nidoran早",vector(0),candidates).speciesId)
-  m.capture("male",vector(1),jpeg);m.teach("male","nidoran_male","manual")
+  val moderate=FloatArray(1024).apply { this[0]=0.93f; this[2]=kotlin.math.sqrt((1.0 - 0.93 * 0.93)).toFloat() }
+  assertNull(VisualFormMemory.match(context,"Nidoran早",moderate,candidates).speciesId)
   assertEquals("nidoran_female",VisualFormMemory.match(context,"Nidoran早",vector(0),candidates).speciesId)
+  m.capture("male",vector(1),jpeg);m.teach("male","nidoran_male","manual")
+  assertEquals("nidoran_female",VisualFormMemory.match(context,"Nidoran早",moderate,candidates).speciesId)
   assertTrue(VisualFormMemory.candidates(context,c,"unrelated typo").isEmpty())
  }
  @Test fun missingImageStillAllowsCorrectionButCannotClaimTeaching(){
@@ -128,5 +130,62 @@ class ManualSpeciesTeachingTest {
   assertEquals("nidoran_female", corrected.sourceId)
   assertTrue(corrected.ready)
   assertEquals("nidoran_female", VisualFormMemory.store(context).read().samples.single().speciesId)
+ }
+
+ @Test fun looseVisualCandidatesMatchesNoisyNidoranAndBlankOcrShowsStoredImageCandidatesWithNonFocusablePopup() {
+  val c = PokemonCatalog.get(context)
+  for (noisy in listOf("ニドラン8", "ニドラン早", "Nidoran8", "Nidoran?")) {
+   assertEquals(setOf("nidoran_male", "nidoran_female"), c.looseVisualCandidates(noisy).map { it.id }.toSet())
+  }
+  assertEquals(setOf("raichu", "raichu_alolan"), c.looseVisualCandidates("アローラ ライチュウ2").map { it.id }.toSet())
+
+  // Teach one Nidoran male sample first, then open popup for a record with completely blank name OCR.
+  val m = VisualFormMemory.store(context)
+  m.capture("prior-male", vector(0), jpeg)
+  assertTrue(m.teach("prior-male", "nidoran_male", "manual"))
+  val blankNamePending = pending("blank-name").put("nameCandidate", "")
+  assertTrue(AutoIvRecords.save(context, "blank-name", blankNamePending, true))
+  assertTrue(AutoIvRecords.attachVisual(context, "blank-name", vector(0), jpeg, null))
+
+  val decisions = mutableListOf<BoxReverseAutoScan.DetailReviewDecision>()
+  val handle = VisualSampleOverlayDialog.showBoxDetailReview(
+   context = context,
+   request = BoxReverseAutoScan.DetailReviewRequest(
+    recordId = "blank-name",
+    diagnosticText = "1,12,15 / 下側の捕獲文から名前を抽出できません：要確認として仮保存",
+    displayIv = "1,12,15",
+    displayCp = 131,
+    ordinal = 1,
+    totalCount = 5,
+    formCandidates = emptyList(),
+   ),
+   onDecision = { decisions += it },
+  )
+  val deadline = System.currentTimeMillis() + 5_000L
+  while (org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog() == null &&
+   System.currentTimeMillis() < deadline
+  ) {
+   org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+   Thread.sleep(20)
+  }
+  val dialog = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+  assertNotNull(dialog)
+  assertTrue(handle.isShowing)
+  assertTrue(
+   "Popup must keep FLAG_NOT_FOCUSABLE initially so GO foreground check is not tripped",
+   (dialog.window!!.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0,
+  )
+
+  val buttonTexts = mutableListOf<String>()
+  fun collect(v: android.view.View) {
+   if (v is android.widget.Button) buttonTexts += v.text.toString()
+   if (v is android.view.ViewGroup) {
+    for (i in 0 until v.childCount) collect(v.getChildAt(i))
+   }
+  }
+  dialog.window?.decorView?.let(::collect)
+  assertTrue(buttonTexts.any { it.contains("ニドラン♂") })
+  assertTrue(buttonTexts.any { it.contains("ニドラン♀") })
+  handle.dismiss()
  }
 }
