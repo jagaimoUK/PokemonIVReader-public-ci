@@ -4,7 +4,6 @@ import android.app.AlertDialog
 import android.content.Context
 import android.view.ContextThemeWrapper
 import android.view.WindowManager
-import android.widget.Toast
 
 /** Reuse the existing atomic delete/undo store without leaving the game. */
 internal object ReaderHistoryDialog {
@@ -43,6 +42,8 @@ internal object ReaderHistoryDialog {
             checked.indices.forEach { list.setItemChecked(it, checked[it]) }
         }
     }
-    private fun toast(context: Context, message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    private fun toast(context: Context, message: String) {
+        android.util.Log.i("ReaderHistoryDialog", message)
+    }
 }
 

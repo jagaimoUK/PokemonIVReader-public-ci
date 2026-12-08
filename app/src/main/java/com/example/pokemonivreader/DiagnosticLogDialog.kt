@@ -34,7 +34,7 @@ internal object DiagnosticLogDialog {
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
             ClipboardCopy.write(context,title,report)
-            android.widget.Toast.makeText(context,"${title}をコピーしました",android.widget.Toast.LENGTH_SHORT).show()
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).text = "コピー済み"
         }
         return dialog
     }
@@ -108,7 +108,6 @@ internal object DiagnosticLogDialog {
             setOnClickListener {
                 val (title, content) = report()
                 ClipboardCopy.write(context, title, content)
-                android.widget.Toast.makeText(context, "ログをコピーしました", android.widget.Toast.LENGTH_SHORT).show()
             }
         }
         toolbar.addView(copyButton("表示中をコピー") { titles[selected] to fullReports[selected] },
@@ -161,11 +160,6 @@ internal object DiagnosticLogDialog {
         if (!starredBundleReport.isNullOrEmpty()) {
             builder.setPositiveButton("★ 解決に必要なログをすべてコピー") { _, _ ->
                 ClipboardCopy.write(context, "★ 最新エラー解決ログ", starredBundleReport)
-                android.widget.Toast.makeText(
-                    context,
-                    "★ 解決に必要なログをすべてコピーしました",
-                    android.widget.Toast.LENGTH_SHORT,
-                ).show()
             }
         }
         return builder.create()
@@ -228,11 +222,6 @@ internal object DiagnosticLogDialog {
                 detailView.visibility = if (expand) View.VISIBLE else View.GONE
                 headerView.text = "${if (expand) "▼" else "▶"} $prefix${item.header}"
                 ClipboardCopy.write(context, "${prefix}${item.relativeTime}のログ", item.detail)
-                android.widget.Toast.makeText(
-                    context,
-                    "${prefix}${item.relativeTime}の詳細ログをコピーしました",
-                    android.widget.Toast.LENGTH_SHORT,
-                ).show()
             }
             list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         }
@@ -256,7 +245,7 @@ internal object DiagnosticLogDialog {
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
             ClipboardCopy.write(context, title, fullReport)
-            android.widget.Toast.makeText(context, "${title}をコピーしました", android.widget.Toast.LENGTH_SHORT).show()
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).text = "コピー済み"
         }
         return dialog
     }
@@ -332,7 +321,6 @@ internal object DiagnosticLogDialog {
             setOnClickListener {
                 val (title, content) = report()
                 ClipboardCopy.write(context, title, content)
-                android.widget.Toast.makeText(context, "ログをコピーしました", android.widget.Toast.LENGTH_SHORT).show()
             }
         }
 

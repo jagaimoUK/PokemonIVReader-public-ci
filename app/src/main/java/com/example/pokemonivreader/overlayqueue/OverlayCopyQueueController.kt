@@ -26,7 +26,6 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.PopupMenu
 import android.widget.TextView
-import android.widget.Toast
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -279,7 +278,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         }
     }
     private fun dp(n: Int) = (n * app.resources.displayMetrics.density + .5f).toInt()
-    private fun toast(s: String) = Toast.makeText(app, s, Toast.LENGTH_SHORT).show()
+    private fun toast(s: String) = setInputStatus(s)
     private fun setInputStatus(message: String?) {
         learningResult = null
         renderInputStatus(message)

@@ -470,7 +470,6 @@ internal class ReaderResumePopup(private val context: Context) {
                     if (opener != null) opener()
                     else if (!review.diagnosticLog.isNullOrBlank()) {
                         ClipboardCopy.write(context, "BOX診断ログ", review.diagnosticLog)
-                        android.widget.Toast.makeText(context, "診断ログをコピーしました", android.widget.Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -835,7 +834,6 @@ internal class ReaderResumePopup(private val context: Context) {
         referenceDialog?.dismiss()
         val bitmap = runCatching { BitmapFactory.decodeFile(reference.imagePath) }.getOrNull()
         if (bitmap == null) {
-            android.widget.Toast.makeText(context, "撮影時点の参考画像を読み込めませんでした", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
         val ts = SimpleDateFormat("MM/dd HH:mm:ss", Locale.ROOT).format(Date(reference.capturedAtMs))
@@ -1143,7 +1141,7 @@ internal class ReaderResumePopup(private val context: Context) {
         setOnClickListener {
             runCatching {
                 ClipboardCopy.write(context, "読み取り停止ログ", stopLog)
-                android.widget.Toast.makeText(context, "停止ログをコピーしました", android.widget.Toast.LENGTH_SHORT).show()
+                text = "コピー済み"
             }
         }
         help.attachLongPress(this, "停止時の診断ログをクリップボードへコピーします。")
@@ -1163,7 +1161,7 @@ internal class ReaderResumePopup(private val context: Context) {
         setOnClickListener {
             runCatching {
                 ClipboardCopy.write(context, "ボックスCP読み取りリスト", cpReport)
-                android.widget.Toast.makeText(context, "読み取ったCPリストをコピーしました", android.widget.Toast.LENGTH_SHORT).show()
+                text = "CPコピー済み"
             }
         }
         help.attachLongPress(this, "収集済みCPリストをクリップボードへコピーします。")

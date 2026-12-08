@@ -6,7 +6,6 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
-import android.widget.Toast
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -54,7 +53,7 @@ internal object ReaderWebTransfer {
                     app.startActivity(Intent(Intent.ACTION_VIEW,uri).addCategory(Intent.CATEGORY_BROWSABLE)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 } catch (_:Exception) {
-                    Toast.makeText(app,"自動厳選を開始できませんでした。保存済み履歴とWebの接続を確認してください",Toast.LENGTH_LONG).show()
+                    android.util.Log.w("ReaderWebTransfer", "automation transfer failed")
                 } finally {busy.set(false)}
             }
         }
@@ -69,15 +68,15 @@ internal object ReaderWebTransfer {
                 try {
                     val text = snapshot.getOrThrow()
                     if (text.isBlank()) {
-                        Toast.makeText(app, "送れる自動登録データがありません。CP・区分・元のポケモンを確認してください。", Toast.LENGTH_LONG).show()
+                        android.util.Log.i("ReaderWebTransfer", "no auto records ready to send")
                     } else {
                         app.startActivity(Intent(Intent.ACTION_VIEW, uri(text))
                             .addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }
                 } catch (error: IllegalArgumentException) {
-                    Toast.makeText(app, error.message ?: "送信内容を確認できませんでした。", Toast.LENGTH_LONG).show()
+                    android.util.Log.w("ReaderWebTransfer", error.message ?: "invalid transfer payload")
                 } catch (_: Exception) {
-                    Toast.makeText(app, "厳選アプリを開けませんでした。コピー用ボタンから手動で貼り付けてください。", Toast.LENGTH_LONG).show()
+                    android.util.Log.w("ReaderWebTransfer", "failed to open web app")
                 } finally { busy.set(false) }
             }
         }

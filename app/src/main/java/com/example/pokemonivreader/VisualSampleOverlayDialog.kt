@@ -21,7 +21,6 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -181,7 +180,7 @@ internal object VisualSampleOverlayDialog {
                     .getOrElse { "見本の登録に失敗しました" }
                 ui.post {
                     busy = false
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    infoText.text = msg
                     dialog.dismiss()
                 }
             }
@@ -195,7 +194,7 @@ internal object VisualSampleOverlayDialog {
                     .getOrElse { "見本での再判定に失敗しました" }
                 ui.post {
                     busy = false
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    infoText.text = msg
                     dialog.dismiss()
                 }
             }
@@ -325,10 +324,11 @@ internal object VisualSampleOverlayDialog {
         }
         val cpLabel = (request.displayCp ?: row.cp.takeIf { it > 0 })?.let { "CP$it" } ?: "CP未認識"
         val ivLabel = request.displayIv?.takeIf { it.isNotBlank() } ?: row.iv.ifBlank { "—" }
-        container.addView(TextView(themed).apply {
+        val statusInfo = TextView(themed).apply {
             text = "$cpLabel / IV $ivLabel\n${request.diagnosticText}\n候補または検索から名前を選ぶと、撮影した画像を見本に保存して次へ進みます。"
             textSize = 12.5f
-        })
+        }
+        container.addView(statusInfo)
 
         if (thumbBitmap != null) {
             container.addView(
@@ -377,7 +377,7 @@ internal object VisualSampleOverlayDialog {
             val enteredCp = cpEdit?.text?.toString()?.trim()?.toIntOrNull()?.takeIf { it in 10..99999 }
             val resolvedCp = request.displayCp?.takeIf { it > 0 } ?: row.cp.takeIf { it > 0 } ?: enteredCp
             if (resolvedCp == null) {
-                Toast.makeText(context, "先にCPを入力または選択してください", Toast.LENGTH_SHORT).show()
+                statusInfo.text = "先にCPを入力または選択してください"
                 return
             }
             busy = true
@@ -390,7 +390,6 @@ internal object VisualSampleOverlayDialog {
                 ui.post {
                     busy = false
                     if (handle.isClosed) return@post
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     if (savedOk) {
                         deliver(
                             BoxReverseAutoScan.DetailReviewDecision.Resolved(
@@ -398,6 +397,8 @@ internal object VisualSampleOverlayDialog {
                                 resolvedCp = updated?.cp?.takeIf { it > 0 } ?: resolvedCp,
                             )
                         )
+                    } else {
+                        statusInfo.text = msg
                     }
                 }
             }

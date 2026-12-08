@@ -114,6 +114,7 @@ class ManualSpeciesTeachingTest {
    }
   }
   dialog.window?.decorView?.let(::collectButtons)
+  org.robolectric.shadows.ShadowToast.reset()
   val femaleBtn = buttons.first { it.text.toString().contains("ニドラン♀") }
   assertTrue(femaleBtn.performClick())
 
@@ -122,6 +123,7 @@ class ManualSpeciesTeachingTest {
    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
    Thread.sleep(20)
   }
+  assertEquals(0, org.robolectric.shadows.ShadowToast.shownToastCount())
   assertEquals(
    listOf(BoxReverseAutoScan.DetailReviewDecision.Resolved("ニドラン♀", 131)),
    decisions,
