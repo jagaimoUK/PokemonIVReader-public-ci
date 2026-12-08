@@ -1779,4 +1779,141 @@ class BoxReverseAutoScanTest {
         assertEquals(listOf(1500, 1490, 1480), checkpoint!!.collectedCps)
         scan2.cancel()
     }
+
+    @Test fun midScrollTrimsBottomButtonZoneOccludedRowAndReadsItAfterScroll() {
+        val main = Handler(Looper.getMainLooper())
+        val occupied = BoxGridCpReader.Occupancy.OCCUPIED
+        val unknown = BoxGridCpReader.Occupancy.UNKNOWN
+        var sig = signature(0x11111111)
+        var pageNum = 0
+        var scrolls = 0
+        var tapped = false
+        var reviewOpened = false
+        val page1Rows = listOf(
+            BoxGridCpReader.BoxRow(listOf(900, 890, 880), 100),
+            BoxGridCpReader.BoxRow(listOf(870, 860, 850), 600),
+            BoxGridCpReader.BoxRow(listOf(840, 830, 820), 1100),
+            BoxGridCpReader.BoxRow(listOf(810, 800, 790), 1600),
+            // Row 4 sits in Pokémon GO's bottom × / sort button zone (centerY >= 1812): center & right occluded.
+            BoxGridCpReader.BoxRow(listOf(780, null, null), 2096, occupiedCount = 3, occupancy = listOf(occupied, unknown, occupied)),
+        )
+        val page2Rows = listOf(
+            BoxGridCpReader.BoxRow(listOf(840, 830, 820), 100),
+            BoxGridCpReader.BoxRow(listOf(810, 800, 790), 600),
+            // Previously occluded row now sits cleanly in the middle of the screen.
+            BoxGridCpReader.BoxRow(listOf(780, 770, 760), 1100),
+            BoxGridCpReader.BoxRow(listOf(750, 740, null), 1600, occupiedCount = 2),
+        )
+        lateinit var scan: BoxReverseAutoScan
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), false)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                pageNum++
+                val rows = if (pageNum == 1) page1Rows else page2Rows
+                result(
+                    BoxReverseAutoScan.BoxPageResult(
+                        rows = rows,
+                        lastTapPoint = 450f to 1650f,
+                        cardTapPoint = { r, c -> (100f + c * 300f) to (rows[r].centerY + 50f) },
+                        bottomButtonZoneY = 1812,
+                    )
+                )
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) {
+                scrolls++
+                if (scrolls == 1) sig = signature(0x22222222)
+                result(true)
+            }
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                tapped = true
+                scan.cancel()
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = error("unexpected")
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) = error("unexpected")
+            override fun swipeRight(result: (Boolean) -> Unit) = error("unexpected")
+            override fun reviewBoxCps(review: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
+                reviewOpened = true
+                result(BoxReverseAutoScan.BoxCpDecision.Stop)
+            }
+            override fun hint(message: String) {}
+        }
+        scan = BoxReverseAutoScan(main, port) { _, _ -> }
+        scan.start()
+        advance(6_000)
+        assertFalse("Should not halt on bottom-button occluded row", reviewOpened)
+        assertTrue("Should complete bottom scan and start IV automatically", tapped)
+        assertEquals(2, scrolls)
+    }
+
+    @Test fun bottomBounceWithIdenticalTailRowsTransitionsToIvWithoutPlacementFailed() {
+        val main = Handler(Looper.getMainLooper())
+        var sig = signature(0x33333333)
+        var scrolls = 0
+        var tapped = false
+        var reviewCount = 0
+        var decision: ((BoxReverseAutoScan.BoxCpDecision) -> Unit)? = null
+        val attemptLogs = mutableListOf<BoxReverseAutoScan.BoxAttemptLog>()
+        val tailRows = listOf(
+            BoxGridCpReader.BoxRow(listOf(590, 580, 570), 200),
+            BoxGridCpReader.BoxRow(listOf(560, 550, 540), 700),
+            BoxGridCpReader.BoxRow(listOf(530, 520, 510), 1200),
+        )
+        lateinit var scan: BoxReverseAutoScan
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), false)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                result(
+                    BoxReverseAutoScan.BoxPageResult(
+                        rows = tailRows,
+                        lastTapPoint = 750f to 1300f,
+                        cardTapPoint = { r, c -> (100f + c * 300f) to (tailRows[r].centerY + 80f) },
+                    )
+                )
+            }
+            override fun readManualBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) = readBoxPage(result)
+            override fun scrollBoxDown(result: (Boolean) -> Unit) {
+                scrolls++
+                // Simulate rubber-band bounce at the bottom changing the viewport signature on every scroll.
+                sig = signature(0x33333333 + scrolls * 0x11111111)
+                result(true)
+            }
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                tapped = true
+                scan.cancel()
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = error("unexpected")
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) = error("unexpected")
+            override fun swipeRight(result: (Boolean) -> Unit) = error("unexpected")
+            override fun reviewBoxCps(review: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
+                reviewCount++
+                decision = result
+            }
+            override fun recordBoxAttempt(attempt: BoxReverseAutoScan.BoxAttemptLog) { attemptLogs += attempt }
+            override fun hint(message: String) {}
+        }
+
+        // Start from incomplete plan with 2 missing tail slots, resolve via manual recollect, then bounce at bottom.
+        scan = BoxReverseAutoScan(main, port) { _, _ -> }
+        scan.start(
+            BoxReverseAutoScan.ResumeState(
+                collectedCps = listOf(590, 580, 570, 560, 550, 540, 530, null, null),
+                cpIndex = 8,
+                saved = 0,
+                collectingCps = true,
+                collectionComplete = false,
+            )
+        )
+        advance(50)
+        assertEquals(1, reviewCount)
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        advance(8_000)
+        assertTrue("Should confirm bottom after bounce and tap into IV", tapped)
+        assertEquals("Should not re-open review popup with PLACEMENT_FAILED", 1, reviewCount)
+        assertTrue(attemptLogs.none { it.reason == "PLACEMENT_FAILED" })
+        assertEquals(2, scrolls)
+    }
 }
