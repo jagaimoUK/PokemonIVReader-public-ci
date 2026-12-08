@@ -101,7 +101,7 @@ internal object GoTagRecognition {
         val menu = !tagList && !scene.list && !scene.rename && !scene.keyboard && !scene.searchSuggestions &&
             scene.lines.any { GoWorkflowPolicy.normalized(it.text) in menuLabels }
         val selectAll = if (tagList || scene.detail || scene.rename || scene.searchSuggestions) null else selectAll(scene)
-        val withPicker = scene.copy(tagList = tagList, tagPickerCount = pickerCount)
+        val withPicker = scene.copy(tagList = tagList, tagPickerCount = pickerCount, list = scene.list && !tagList)
         val bulk = bulk(withPicker, selectAll, learned)
         return withPicker.copy(
             selectAll = selectAll, bulkTag = bulk?.first, selectedCount = bulk?.second,

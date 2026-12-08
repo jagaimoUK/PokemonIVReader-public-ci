@@ -222,4 +222,47 @@ class GoHoldWorkflowTest {
         assertEquals(GoHoldWorkflow.Stage.DONE, workflow.stage)
     }
 
+    @Test fun tagOnePokemonHeaderDoesNotAbortPendingPickAsBoxList() {
+        val p = Port(detail(126))
+        val results = mutableListOf<GoHoldWorkflow.Result>()
+        val workflow = GoHoldWorkflow(Handler(Looper.getMainLooper()), p, GoLearningTarget.PENDING, expectedCp = 126) {
+            results += it
+        }
+        workflow.start()
+        tick(3)
+        p.o = GoHoldWorkflow.Observation(GoWorkflowPolicy.Scene(tag = tag))
+        tick()
+
+        val observed = GoWorkflowPolicy.observe(
+            lines = listOf(
+                GoWorkflowPolicy.Line("TAG 1 POKÉMON", GoWorkflowPolicy.Box(90, 45, 230, 75)),
+                GoWorkflowPolicy.Line("prev", GoWorkflowPolicy.Box(30, 260, 90, 290)),
+                GoWorkflowPolicy.Line("pending", hold),
+            ),
+            width = 320,
+            height = 711,
+            keyboard = false,
+            close = done,
+        )
+        val annotated = GoTagRecognition.annotate(observed, selected = false).copy(tagDone = done)
+        assertFalse("TAG 1 POKÉMON must not be classified as BOX list", annotated.list)
+        assertTrue(annotated.tagList)
+        assertEquals(1, annotated.tagPickerCount)
+
+        p.o = GoHoldWorkflow.Observation(
+            annotated,
+            GoTagRecognition.row(annotated, GoLearningTarget.PENDING),
+            false,
+        )
+        tick(2)
+        assertEquals(listOf(menu, tag, hold), p.taps)
+        p.o = p.o.copy(selected = true)
+        tick(2)
+        assertEquals(done, p.taps.last())
+        p.o = detail(126, held = true)
+        tick()
+        assertEquals(GoHoldWorkflow.Reason.VERIFIED, results.single().reason)
+        assertTrue(results.single().tagged)
+    }
+
 }
