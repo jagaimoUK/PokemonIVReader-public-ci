@@ -135,7 +135,7 @@ internal class GoHoldWorkflow(handler: Handler, private val port: Port,
 
     private fun accept(o: Observation) {
         val s = o.scene
-        if (s.keyboard || s.list || s.rename || s.searchSuggestions ||
+        if (s.keyboard || (s.list && !s.tagList) || s.rename || s.searchSuggestions ||
             (s.tagList && s.tagPickerCount != null && s.tagPickerCount != 1)) {
             finish(Reason.CHANGED); return
         }
