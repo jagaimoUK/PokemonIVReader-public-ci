@@ -10,7 +10,9 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.view.ContextThemeWrapper
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -212,6 +214,7 @@ internal object VisualSampleOverlayDialog {
     internal class BoxDetailReviewHandle {
         @Volatile private var closed = false
         private var dialog: AlertDialog? = null
+        var beforeDismiss: (() -> Unit)? = null
 
         val isClosed: Boolean get() = closed
         val isShowing: Boolean get() = !closed && dialog?.isShowing == true
@@ -226,6 +229,8 @@ internal object VisualSampleOverlayDialog {
 
         fun dismiss() {
             closed = true
+            runCatching { beforeDismiss?.invoke() }
+            beforeDismiss = null
             runCatching { dialog?.dismiss() }
             dialog = null
         }
@@ -257,21 +262,28 @@ internal object VisualSampleOverlayDialog {
             for ((id, _) in request.formCandidates) {
                 catalog.findById(id)?.let { candidates[it.id] = it }
             }
-            for (species in catalog.visualCandidates(row.nameCandidate)) {
+            for (species in VisualFormMemory.candidates(context, catalog, row.nameCandidate)) {
                 candidates.putIfAbsent(species.id, species)
+            }
+            val store = VisualFormMemory.store(context)
+            val feature = store.feature(row.recordId)
+            if (feature != null) {
+                for (species in VisualFormMemory.suggestByImage(context, catalog, feature, limit = 6)) {
+                    candidates.putIfAbsent(species.id, species)
+                }
             }
             if (candidates.isEmpty() && row.nameCandidate.isNotBlank()) {
                 val query = row.nameCandidate.trim()
                 for (len in query.length downTo 2) {
                     val found = catalog.searchSpecies(query.substring(0, len))
                     if (found.isNotEmpty()) {
-                        found.take(8).forEach { candidates.putIfAbsent(it.id, it) }
+                        found.take(6).forEach { candidates.putIfAbsent(it.id, it) }
                         break
                     }
                 }
             }
             val initialCandidates = candidates.values.toList()
-            val thumbFile = VisualFormMemory.store(context).thumbnail(row.recordId)
+            val thumbFile = store.thumbnail(row.recordId)
             val thumbBitmap = thumbFile?.let { runCatching { BitmapFactory.decodeFile(it.absolutePath) }.getOrNull() }
             ui.post {
                 if (handle.isClosed) {
@@ -396,7 +408,7 @@ internal object VisualSampleOverlayDialog {
                 text = "候補（タップで確定・見本保存）"
                 textSize = 12f
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-            for (species in initialCandidates.take(4)) {
+            for (species in initialCandidates.take(6)) {
                 container.addView(
                     Button(themed).apply {
                         text = "${species.displayName}（見本に保存して確定）"
@@ -478,7 +490,32 @@ internal object VisualSampleOverlayDialog {
         }
         dialog.window?.apply {
             setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+            addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+        var usedKeyboardFocus = false
+        fun enableKeyboardInput(edit: EditText?) {
+            edit?.setOnTouchListener { _, event ->
+                if (event.action == MotionEvent.ACTION_UP) {
+                    dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+                    usedKeyboardFocus = true
+                    edit.post {
+                        edit.requestFocus()
+                        context.getSystemService(InputMethodManager::class.java)
+                            ?.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
+                    }
+                }
+                false
+            }
+        }
+        enableKeyboardInput(searchBox)
+        enableKeyboardInput(cpEdit)
+        handle.beforeDismiss = {
+            if (usedKeyboardFocus) {
+                context.getSystemService(InputMethodManager::class.java)
+                    ?.hideSoftInputFromWindow(searchBox.windowToken, 0)
+                dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+            }
         }
         handle.attach(dialog)
         dialog.show()
