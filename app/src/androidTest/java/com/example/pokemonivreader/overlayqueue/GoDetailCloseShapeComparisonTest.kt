@@ -90,7 +90,7 @@ class GoDetailCloseShapeComparisonTest {
     }
 
     private enum class Glyph { X, PLUS, MENU, SLASH, DISK, X_WITHOUT_DISK, TWO_X }
-    private enum class Cover { NONE, RIM, TIP, HALF }
+    private enum class Cover { NONE, RIM, TIP, HALF, TOP_TOAST }
     private data class NativeFixture(
         val name: String,
         val width: Int = 720,
@@ -145,6 +145,10 @@ class GoDetailCloseShapeComparisonTest {
                     Cover.RIM -> canvas.drawRect(x - r, y - r - 1, x - r * .44f, y + r + 1, paint)
                     Cover.TIP -> canvas.drawRect(x + arm * .72f, y - arm - stroke, x + arm + stroke, y - arm * .70f, paint)
                     Cover.HALF -> canvas.drawRect(x, y - r - 1, x + r + 1, y + r + 1, paint)
+                    Cover.TOP_TOAST -> {
+                        paint.color = Color.rgb(34, 34, 38)
+                        canvas.drawRoundRect(x - r * 2.8f, y - r * 1.45f, x + r * 2.8f, y - r * .55f, 18f, 18f, paint)
+                    }
                 }
             }
             if (glyph == Glyph.TWO_X) {
@@ -171,6 +175,12 @@ class GoDetailCloseShapeComparisonTest {
                 foreground = Color.rgb(230, 230, 230)),
             NativeFixture("partial_rim", cover = Cover.RIM),
             NativeFixture("partial_stroke", cover = Cover.TIP),
+            NativeFixture("top_toast_460", width = 460, x = .484, y = .933, radius = .074,
+                background = Color.rgb(250, 250, 250), disk = Color.rgb(32, 126, 133),
+                foreground = Color.rgb(185, 248, 244), cover = Cover.TOP_TOAST),
+            NativeFixture("detail_460_teal", width = 460, x = .484, y = .933, radius = .074,
+                background = Color.rgb(250, 250, 250), disk = Color.rgb(32, 126, 133),
+                foreground = Color.rgb(185, 248, 244)),
             NativeFixture("plus", glyph = Glyph.PLUS, expected = false),
             NativeFixture("menu", glyph = Glyph.MENU, expected = false),
             NativeFixture("single_slash", glyph = Glyph.SLASH, expected = false),
@@ -186,6 +196,7 @@ class GoDetailCloseShapeComparisonTest {
 
         fun benchmark(label: String, detect: (Bitmap) -> GoDetailCloseShape.Result): Measurement {
             val samples = mutableListOf<Long>()
+            val centerErrors = mutableListOf<Double>()
             var hits = 0
             var falseHits = 0
             repeat(4) { round ->
@@ -200,6 +211,9 @@ class GoDetailCloseShapeComparisonTest {
                         val localized = box != null &&
                             abs(box.cx - fixture.cx) <= .012 * fixture.width &&
                             abs(box.cy - fixture.cy) <= .012 * fixture.width
+                        if (box != null && fixture.expected) {
+                            centerErrors += kotlin.math.hypot((box.cx - fixture.cx).toDouble(), (box.cy - fixture.cy).toDouble())
+                        }
                         if (fixture.expected && localized) hits++
                         if (!fixture.expected && box != null) falseHits++
                         Log.i("CloseShapeBenchmark", "$label ${fixture.name} expected=${fixture.expected} " +
@@ -209,10 +223,13 @@ class GoDetailCloseShapeComparisonTest {
             }
             val ordered = samples.sorted()
             val positive = fixtures.count { it.expected }
+            val meanErr = if (centerErrors.isNotEmpty()) centerErrors.average() else -1.0
+            val maxErr = centerErrors.maxOrNull() ?: -1.0
             Log.i("CloseShapeBenchmark", "$label matched=$hits/$positive false=$falseHits/${fixtures.size - positive} " +
                 "median_ms=${ordered[ordered.size / 2] / 1_000_000.0} " +
                 "p95_ms=${ordered[(.95 * ordered.size).roundToInt() - 1] / 1_000_000.0} " +
-                "max_ms=${ordered.last() / 1_000_000.0}")
+                "max_ms=${ordered.last() / 1_000_000.0} " +
+                "mean_err_px=$meanErr max_err_px=$maxErr")
             return Measurement(hits, falseHits)
         }
 
@@ -228,9 +245,50 @@ class GoDetailCloseShapeComparisonTest {
                 }, result.score, result.reason)
             }
             val composite = benchmark("composite_shape", GoDetailCloseShape::find)
+            val baseTemplateBitmap = images[0]
+            val templateGray = GoButtonTemplateStore.gray(baseTemplateBitmap)
+            val cropRatio = templateGray.width.toFloat() / baseTemplateBitmap.width
+            val tc = (fixtures[0].cx * cropRatio).roundToInt()
+            val tr = (fixtures[0].cy * cropRatio).roundToInt()
+            val tw = (.12 * templateGray.width).roundToInt()
+            val tPixels = FloatArray(tw * tw) { i ->
+                val y = (tr - tw / 2 + i / tw).coerceIn(0, templateGray.height - 1)
+                val x = (tc - tw / 2 + i % tw).coerceIn(0, templateGray.width - 1)
+                templateGray.pixels[y * templateGray.width + x]
+            }
+            val closeTemplate = GoButtonMatcher.Template(
+                GoButtonMatcher.Gray(tw, tw, tPixels), fixtures[0].y.toFloat())
+            fun matchTemplate320(bitmap: Bitmap, left: Float = .28f, top: Float = .78f,
+                                 right: Float = .72f, bottom: Float = 1f): GoButtonMatcher.Box? {
+                val gray = GoButtonTemplateStore.gray(bitmap)
+                val reg = GoButtonMatcher.Box((gray.width * left).roundToInt(),
+                    (gray.height * top).roundToInt(), (gray.width * right).roundToInt(),
+                    (gray.height * bottom).roundToInt())
+                val found = GoButtonMatcher.detect(gray, listOf(closeTemplate), region = reg, minScore = .82f)
+                    ?: GoButtonMatcher.detect(gray, listOf(closeTemplate), contrastInvariant = true, region = reg, minScore = .82f)
+                val b = found?.box ?: return null
+                val s = bitmap.width.toFloat() / gray.width
+                return GoButtonMatcher.Box((b.left * s).roundToInt(), (b.top * s).roundToInt(),
+                    (b.right * s).roundToInt(), (b.bottom * s).roundToInt())
+            }
+            val currentOrder = benchmark("current_order_learned_first") { bmp ->
+                val tBox = matchTemplate320(bmp)
+                if (tBox != null) GoDetailCloseShape.Result(tBox, 1.0, "learned")
+                else GoDetailCloseShape.find(bmp)
+            }
+            val opencvFirst = benchmark("opencv_prioritized") { bmp ->
+                val s = GoDetailCloseShape.find(bmp)
+                if (s.box != null || s.reason in setOf("ambiguous", "no_cross")) s
+                else matchTemplate320(bmp, .38f, .82f, .62f, .99f)?.let {
+                    GoDetailCloseShape.Result(it, 1.0, "learned")
+                } ?: s
+            }
             assertEquals(Measurement(fixtures.count { it.expected }, 0), composite)
+            assertEquals(Measurement(fixtures.count { it.expected }, 0), opencvFirst)
             assertTrue(composite.hits >= previous.hits)
             assertTrue(composite.falseHits <= previous.falseHits)
+            assertTrue(opencvFirst.hits >= currentOrder.hits)
+            assertTrue(opencvFirst.falseHits <= currentOrder.falseHits)
         } finally {
             images.forEach(Bitmap::recycle)
             Core.setNumThreads(threads)

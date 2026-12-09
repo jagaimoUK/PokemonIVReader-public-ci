@@ -12,13 +12,19 @@ internal object GoNicknameTrigger {
     data class Hint(val frame: Frame, val name: GoButtonMatcher.Box) {
         // The OCR box is in original bitmap pixels, before Scene maps to display coordinates.
         fun forFrame(next: Frame): GoButtonMatcher.Box? {
-            if (frame.windowId != next.windowId || frame.bounds != next.bounds ||
-                frame.width != next.width || frame.height != next.height || frame.width <= 0 ||
-                next.capturedAt - frame.capturedAt !in 0 until FRAME_MAX_AGE_MS) return null
+            if (!matchesFrame(next)) return null
             val scale = GoButtonMatcher.WORK_WIDTH.toFloat() / frame.width
             return GoButtonMatcher.Box((name.left * scale).roundToInt(), (name.top * scale).roundToInt(),
                 (name.right * scale).roundToInt(), (name.bottom * scale).roundToInt())
         }
+
+        fun forOriginalFrame(next: Frame): GoButtonMatcher.Box? =
+            name.takeIf { matchesFrame(next) }
+
+        private fun matchesFrame(next: Frame): Boolean =
+            frame.windowId == next.windowId && frame.bounds == next.bounds &&
+                frame.width == next.width && frame.height == next.height && frame.width > 0 &&
+                next.capturedAt - frame.capturedAt in 0 until FRAME_MAX_AGE_MS
     }
 
     enum class Status { SCREEN_CHANGED, INPUT_DEADLINE, FRAME_EXPIRED }

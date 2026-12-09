@@ -3698,7 +3698,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 return@captureGameScreen
             }
             val bitmap = frame.bitmap
-            val name = hint?.forFrame(frame.nicknameFrame())
+            val nickFrame = frame.nicknameFrame()
+            val name = hint?.forFrame(nickFrame)
+            val nameNative = hint?.forOriginalFrame(nickFrame)
             fun expiredAt(now: Long) = GoNicknameTrigger.invalid(now, frame.capturedAt, deadline,
                 requestId == generation)
             try {
@@ -3708,18 +3710,37 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     val diagnostics = GoButtonMatcher.PencilDiagnostics()
                     var failure = "template_load_error"
                     val match = if (initial != null) null else runCatching {
-                        val templates = buttonTemplates.load(GoLearningTarget.NICKNAME)
-                        diagnostics.templateCount = templates.size
-                        failure = "image_conversion_error"
-                        val gray = GoButtonTemplateStore.gray(bitmap)
-                        failure = "matcher_error"
-                        GoButtonMatcher.detectPencil(gray, templates, name, diagnostics) {
+                        failure = "opencv_error"
+                        val ocv = GoPencilShape.detect(bitmap, nameNative) {
                             expiredAt(SystemClock.elapsedRealtime()) != null
-                        }?.box?.let { b ->
-                            val sx = bitmap.width.toFloat() / gray.width
-                            val sy = bitmap.height.toFloat() / gray.height
-                            frame.toDisplay(Rect((b.left * sx).roundToInt(), (b.top * sy).roundToInt(),
-                                (b.right * sx).roundToInt(), (b.bottom * sy).roundToInt()))
+                        }
+                        if (ocv.box != null) {
+                            diagnostics.candidateCount = ocv.candidateCount
+                            diagnostics.bestScore = ocv.bestScore?.toFloat()
+                            diagnostics.nextScore = ocv.nextScore?.toFloat()
+                            diagnostics.reason = ocv.reason
+                            frame.toDisplay(Rect(ocv.box.left, ocv.box.top, ocv.box.right, ocv.box.bottom))
+                        } else if (ocv.reason == "scan_interrupted" || ocv.reason == "competing_candidate") {
+                            diagnostics.candidateCount = ocv.candidateCount
+                            diagnostics.bestScore = ocv.bestScore?.toFloat()
+                            diagnostics.nextScore = ocv.nextScore?.toFloat()
+                            diagnostics.reason = ocv.reason
+                            null
+                        } else {
+                            failure = "template_load_error"
+                            val templates = buttonTemplates.load(GoLearningTarget.NICKNAME)
+                            diagnostics.templateCount = templates.size
+                            failure = "image_conversion_error"
+                            val gray = GoButtonTemplateStore.gray(bitmap)
+                            failure = "matcher_error"
+                            GoButtonMatcher.detectPencil(gray, templates, name, diagnostics) {
+                                expiredAt(SystemClock.elapsedRealtime()) != null
+                            }?.box?.let { b ->
+                                val sx = bitmap.width.toFloat() / gray.width
+                                val sy = bitmap.height.toFloat() / gray.height
+                                frame.toDisplay(Rect((b.left * sx).roundToInt(), (b.top * sy).roundToInt(),
+                                    (b.right * sx).roundToInt(), (b.bottom * sy).roundToInt()))
+                            }
                         }
                     }.onFailure { diagnostics.reason = failure }.getOrNull()
                     val matchedAt = SystemClock.elapsedRealtime()
@@ -3752,18 +3773,27 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 bitmap.recycle(); result(null); return@captureGameScreen
             }
             visionWorker.execute {
+                var blocked = false
                 val match = try {
-                    val templates = buttonTemplates.load(GoLearningTarget.SEARCH)
-                    val image = GoButtonTemplateStore.gray(bitmap)
-                    val ratio = image.width.toFloat() / bitmap.width
-                    val region = GoButtonMatcher.Box(0, 0, image.width, (image.height * .32f).toInt())
-                    val detected = GoButtonMatcher.detect(image, templates, region = region, minScore = .88f)
-                        ?: GoButtonMatcher.detect(image, templates, dense = true, minScore = .82f)
-                        ?: GoButtonMatcher.detect(image, templates, contrastInvariant = true, dense = true, minScore = .82f)
-                    detected?.box?.let { b ->
-                        Rect((b.left / ratio).toInt(), (b.top / ratio).toInt(),
-                            (b.right / ratio).toInt(), (b.bottom / ratio).toInt())
-                    }
+                    val ocv = GoSearchShape.detect(bitmap)
+                    if (ocv.box != null) {
+                        Rect(ocv.box.left, ocv.box.top, ocv.box.right, ocv.box.bottom)
+                    } else if (ocv.reason == "competing_candidate") {
+                        blocked = true
+                        null
+                    } else if (ocv.reason in setOf("opencv_unavailable", "opencv_error")) {
+                        val templates = buttonTemplates.load(GoLearningTarget.SEARCH)
+                        val image = GoButtonTemplateStore.gray(bitmap)
+                        val ratio = image.width.toFloat() / bitmap.width
+                        val region = GoButtonMatcher.Box(0, 0, image.width, (image.height * .32f).toInt())
+                        val detected = GoButtonMatcher.detect(image, templates, region = region, minScore = .88f)
+                            ?: GoButtonMatcher.detect(image, templates, dense = true, minScore = .82f)
+                            ?: GoButtonMatcher.detect(image, templates, contrastInvariant = true, dense = true, minScore = .82f)
+                        detected?.box?.let { b ->
+                            Rect((b.left / ratio).toInt(), (b.top / ratio).toInt(),
+                                (b.right / ratio).toInt(), (b.bottom / ratio).toInt())
+                        }
+                    } else null
                 } catch (_: Exception) { null }
                 main.post {
                     if (requestId != generation || !gameInForeground() || keyboardVisible() ||
@@ -3773,6 +3803,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     } else if (match != null) {
                         val displayMatch = frame.toDisplay(match)
                         bitmap.recycle(); result(displayMatch)
+                    } else if (blocked) {
+                        bitmap.recycle(); result(null)
                     } else {
                         // OCR receives unobstructed GO pixels as well.
                         detectOcrSearchTrigger(frame, requestId, capturedAt, result)
@@ -4124,14 +4156,24 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             fun fromSmall(box: GoWorkflowPolicy.Box) =
                 GoWorkflowPolicy.Box((box.left / smallRatio).roundToInt(), (box.top / smallRatio).roundToInt(),
                     (box.right / smallRatio).roundToInt(), (box.bottom / smallRatio).roundToInt())
+            fun toBitmap(displayBox: GoWorkflowPolicy.Box) = GoWorkflowPolicy.Box(
+                ((displayBox.left - frame.displayBounds.left).toFloat() * bitmap.width / frame.displayBounds.width()).roundToInt(),
+                ((displayBox.top - frame.displayBounds.top).toFloat() * bitmap.height / frame.displayBounds.height()).roundToInt(),
+                ((displayBox.right - frame.displayBounds.left).toFloat() * bitmap.width / frame.displayBounds.width()).roundToInt(),
+                ((displayBox.bottom - frame.displayBounds.top).toFloat() * bitmap.height / frame.displayBounds.height()).roundToInt(),
+            )
             fun toSmall(displayBox: GoWorkflowPolicy.Box) = GoWorkflowPolicy.Box(
                 (((displayBox.left - frame.displayBounds.left).toFloat() * bitmap.width / frame.displayBounds.width()) * smallRatio).roundToInt(),
                 (((displayBox.top - frame.displayBounds.top).toFloat() * bitmap.height / frame.displayBounds.height()) * smallRatio).roundToInt(),
                 (((displayBox.right - frame.displayBounds.left).toFloat() * bitmap.width / frame.displayBounds.width()) * smallRatio).roundToInt(),
                 (((displayBox.bottom - frame.displayBounds.top).toFloat() * bitmap.height / frame.displayBounds.height()) * smallRatio).roundToInt(),
             )
-            val favoriteOn = if (scanFavoriteStar) {
-                GoFavoriteStar.find(smallPixels, smallWidth, smallHeight)?.let(::fromSmall)
+            val expectedBitmapStar = sendWorkflow?.expectedFavoriteBox?.let(::toBitmap)
+            val starShape = if (scanFavoriteStar) GoFavoriteStarShape.detect(bitmap, expectedBitmapStar) else null
+            val starAmbiguous = starShape?.reason == "ambiguous_on" || starShape?.reason == "ambiguous_off"
+            val favoriteOn = if (scanFavoriteStar && !starAmbiguous) {
+                starShape?.takeIf { it.state == GoFavoriteStarShape.State.ON }?.box
+                    ?: GoFavoriteStar.find(smallPixels, smallWidth, smallHeight)?.let(::fromSmall)
                     ?: match(GoLearningTarget.FAVORITE_STAR, GoFavoriteStar.LEFT, GoFavoriteStar.TOP,
                         GoFavoriteStar.RIGHT, GoFavoriteStar.BOTTOM)?.takeIf { box ->
                         val sample = GoWorkflowPolicy.Box((box.left * smallRatio).roundToInt(),
@@ -4140,11 +4182,12 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         GoFavoriteStar.hasYellow(smallPixels, smallWidth, smallHeight, sample)
                     }
             } else null
-            val favoriteOff = if (scanFavoriteStar && favoriteOn == null) {
-                GoFavoriteStar.findOutline(smallPixels, smallWidth, smallHeight)?.let(::fromSmall)
+            val favoriteOff = if (scanFavoriteStar && !starAmbiguous && favoriteOn == null) {
+                starShape?.takeIf { it.state == GoFavoriteStarShape.State.OFF }?.box
+                    ?: GoFavoriteStar.findOutline(smallPixels, smallWidth, smallHeight)?.let(::fromSmall)
                     ?: sendWorkflow?.expectedFavoriteBox?.let { expectedDisplay ->
                         GoFavoriteStar.verifyOutlineAt(smallPixels, smallWidth, smallHeight, toSmall(expectedDisplay))
-                            ?.let { expectedDisplay }
+                            ?.let { toBitmap(expectedDisplay) }
                     }
             } else null
             val needsPrevSearchProof = !cleanup && bulkWorkflow?.needsGeometry() == true
@@ -4217,36 +4260,49 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     ?.let { "${it.attack}/${it.defense}/${it.hp}" }
             } else null
             val needReaderMenu = holdStage == GoHoldWorkflow.Stage.DETAIL || (readerActive && appraisal == null)
-            val menuCandidates = if (needsMenu && detailGray != null && (!readerActive || needReaderMenu))
-                buttonTemplates.load(GoLearningTarget.DETAIL_MENU) + menuTemplates else emptyList()
-            val menu = if (menuCandidates.isNotEmpty() && detailGray != null) {
+            val allowMenuSearch = needsMenu && base.detail && !keyboard && !base.rename && !base.list &&
+                !tagged.tagList && (!readerActive || needReaderMenu)
+            val menuShape = if (allowMenuSearch) GoDetailMenuShape.find(bitmap) else null
+            val menuCandidates = if (allowMenuSearch && menuShape?.box == null &&
+                menuShape?.reason !in setOf("ambiguous", "no_menu_bars") && detailGray != null
+            ) {
+                buttonTemplates.load(GoLearningTarget.DETAIL_MENU) + menuTemplates
+            } else emptyList()
+            val menuLearned = if (menuCandidates.isNotEmpty() && detailGray != null) {
                 val region = GoButtonMatcher.Box((detailGray.width * .7f).toInt(),
                     (detailGray.height * .85f).toInt(), detailGray.width, detailGray.height)
                 (GoButtonMatcher.detect(detailGray, menuCandidates, region = region)
                     ?: GoButtonMatcher.detect(detailGray, menuCandidates, contrastInvariant = true, region = region))?.box
             } else null
-            val menuBox = menu?.let { b -> val r = bitmap.width.toFloat() / detailGray!!.width
-                GoWorkflowPolicy.Box((b.left*r).roundToInt(),(b.top*r).roundToInt(),(b.right*r).roundToInt(),(b.bottom*r).roundToInt())
+            val menuBox = menuShape?.box?.let { b ->
+                GoWorkflowPolicy.Box(b.left, b.top, b.right, b.bottom)
+            } ?: menuLearned?.let { b ->
+                val r = bitmap.width.toFloat() / detailGray!!.width
+                GoWorkflowPolicy.Box((b.left * r).roundToInt(), (b.top * r).roundToInt(),
+                    (b.right * r).roundToInt(), (b.bottom * r).roundToInt())
             }
             var closeEvidence: String? = null
             var closeFromShape = false
             val close = if (needsClose && base.detail && !tagged.tagList) {
                 val started = SystemClock.elapsedRealtime()
                 val labels = GoWorkflowPolicy.detailCloseLabels(base)
-                val templates = if (labels.isEmpty()) buttonTemplates.load(GoLearningTarget.DETAIL_CLOSE) else emptyList()
+                val canUseShape = !keyboard && !base.rename && !base.list && labels.size <= 1
+                val shape = if (canUseShape) GoDetailCloseShape.find(bitmap) else null
+                val ocr = labels.singleOrNull()
+                val allowLearnedFallback = shape?.box == null && ocr == null && labels.size <= 1 &&
+                    shape?.reason !in setOf("ambiguous", "no_cross")
+                val templates = if (allowLearnedFallback) buttonTemplates.load(GoLearningTarget.DETAIL_CLOSE) else emptyList()
                 val template = if (templates.isNotEmpty()) {
-                    match(GoLearningTarget.DETAIL_CLOSE, .28f, .78f, .72f, 1f, templates)
+                    match(GoLearningTarget.DETAIL_CLOSE, .38f, .82f, .62f, .99f, templates)
                 } else null
-                val canUseShape = !keyboard && !base.rename && !base.list
-                val shape = if (labels.isEmpty() && template == null && canUseShape) GoDetailCloseShape.find(bitmap) else null
-                val found = labels.singleOrNull() ?: template ?: shape?.box?.let { box ->
+                val found = shape?.box?.let { box ->
                     GoWorkflowPolicy.Box(box.left, box.top, box.right, box.bottom)
-                }
+                } ?: ocr ?: template
                 val method = when {
-                    labels.size > 1 -> "ocr_ambiguous"
-                    labels.size == 1 -> "ocr"
-                    template != null -> "learned"
                     shape?.box != null -> "opencv"
+                    labels.size > 1 -> "ocr_ambiguous"
+                    ocr != null -> "ocr"
+                    template != null -> "learned"
                     else -> shape?.reason ?: "none"
                 }
                 closeFromShape = method == "opencv"
