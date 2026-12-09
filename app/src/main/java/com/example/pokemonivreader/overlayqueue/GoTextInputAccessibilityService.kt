@@ -3698,7 +3698,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 return@captureGameScreen
             }
             val bitmap = frame.bitmap
-            val name = hint?.forFrame(frame.nicknameFrame())
+            val nickFrame = frame.nicknameFrame()
+            val name = hint?.forFrame(nickFrame)
+            val nameNative = hint?.forOriginalFrame(nickFrame)
             fun expiredAt(now: Long) = GoNicknameTrigger.invalid(now, frame.capturedAt, deadline,
                 requestId == generation)
             try {
@@ -3708,18 +3710,37 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     val diagnostics = GoButtonMatcher.PencilDiagnostics()
                     var failure = "template_load_error"
                     val match = if (initial != null) null else runCatching {
-                        val templates = buttonTemplates.load(GoLearningTarget.NICKNAME)
-                        diagnostics.templateCount = templates.size
-                        failure = "image_conversion_error"
-                        val gray = GoButtonTemplateStore.gray(bitmap)
-                        failure = "matcher_error"
-                        GoButtonMatcher.detectPencil(gray, templates, name, diagnostics) {
+                        failure = "opencv_error"
+                        val ocv = GoPencilShape.detect(bitmap, nameNative) {
                             expiredAt(SystemClock.elapsedRealtime()) != null
-                        }?.box?.let { b ->
-                            val sx = bitmap.width.toFloat() / gray.width
-                            val sy = bitmap.height.toFloat() / gray.height
-                            frame.toDisplay(Rect((b.left * sx).roundToInt(), (b.top * sy).roundToInt(),
-                                (b.right * sx).roundToInt(), (b.bottom * sy).roundToInt()))
+                        }
+                        if (ocv.box != null) {
+                            diagnostics.candidateCount = ocv.candidateCount
+                            diagnostics.bestScore = ocv.bestScore?.toFloat()
+                            diagnostics.nextScore = ocv.nextScore?.toFloat()
+                            diagnostics.reason = ocv.reason
+                            frame.toDisplay(Rect(ocv.box.left, ocv.box.top, ocv.box.right, ocv.box.bottom))
+                        } else if (ocv.reason == "scan_interrupted" || ocv.reason == "competing_candidate") {
+                            diagnostics.candidateCount = ocv.candidateCount
+                            diagnostics.bestScore = ocv.bestScore?.toFloat()
+                            diagnostics.nextScore = ocv.nextScore?.toFloat()
+                            diagnostics.reason = ocv.reason
+                            null
+                        } else {
+                            failure = "template_load_error"
+                            val templates = buttonTemplates.load(GoLearningTarget.NICKNAME)
+                            diagnostics.templateCount = templates.size
+                            failure = "image_conversion_error"
+                            val gray = GoButtonTemplateStore.gray(bitmap)
+                            failure = "matcher_error"
+                            GoButtonMatcher.detectPencil(gray, templates, name, diagnostics) {
+                                expiredAt(SystemClock.elapsedRealtime()) != null
+                            }?.box?.let { b ->
+                                val sx = bitmap.width.toFloat() / gray.width
+                                val sy = bitmap.height.toFloat() / gray.height
+                                frame.toDisplay(Rect((b.left * sx).roundToInt(), (b.top * sy).roundToInt(),
+                                    (b.right * sx).roundToInt(), (b.bottom * sy).roundToInt()))
+                            }
                         }
                     }.onFailure { diagnostics.reason = failure }.getOrNull()
                     val matchedAt = SystemClock.elapsedRealtime()
