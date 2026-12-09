@@ -20,7 +20,8 @@ import org.opencv.imgproc.Imgproc
 internal object GoSearchShape {
     private const val SAMPLE_SIDE = 24
     private const val SAMPLE_AREA = SAMPLE_SIDE * SAMPLE_SIDE
-    private const val DICE_THRESHOLD = .60
+    private const val DICE_THRESHOLD = .61
+    private const val STRONG_COMPETITOR_MIN = .68
 
     data class Result(
         val box: GoButtonMatcher.Box?,
@@ -75,9 +76,9 @@ internal object GoSearchShape {
         if (width < 120 || height < 240) return@use Result(null, null, "unsupported_frame")
 
         val left = (.05 * width).roundToInt().coerceIn(0, width - 1)
-        val top = (.06 * height).roundToInt().coerceIn(0, height - 1)
+        val top = (.075 * height).roundToInt().coerceIn(0, height - 1)
         val right = (.95 * width).roundToInt().coerceIn(left + 1, width)
-        val bottom = (.32 * height).roundToInt().coerceIn(top + 1, height)
+        val bottom = (.235 * height).roundToInt().coerceIn(top + 1, height)
         val rw = right - left
         val rh = bottom - top
         if (rw < 16 || rh < 16) return@use Result(null, null, "unsupported_roi")
@@ -93,13 +94,12 @@ internal object GoSearchShape {
             val g = px ushr 8 and 255
             val b = px and 255
             grayBytes[i] = (0.299 * r + 0.587 * g + 0.114 * b).roundToInt().coerceIn(0, 255).toByte()
-            if (maxOf(r, g, b) - minOf(r, g, b) <= 50) neutralBytes[i] = 255.toByte()
+            if (maxOf(r, g, b) - minOf(r, g, b) <= 72) neutralBytes[i] = 255.toByte()
         }
 
         val grayMat = mats.create(rh, rw, CvType.CV_8U).apply { put(0, 0, grayBytes) }
         val smooth = mats.create()
-        val blur = if (width >= 900) 5.0 else 3.0
-        Imgproc.GaussianBlur(grayMat, smooth, Size(blur, blur), 0.7)
+        Imgproc.GaussianBlur(grayMat, smooth, Size(3.0, 3.0), 0.7)
 
         val blackHatSize = maxOf(5, (.024 * width).roundToInt() or 1).toDouble()
         val kernel = mats.own(Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(blackHatSize, blackHatSize)))
@@ -111,36 +111,46 @@ internal object GoSearchShape {
         Core.inRange(blackHat, Scalar(18.0), Scalar(255.0), darkMask)
         Core.bitwise_and(darkMask, neutralMat, darkMask)
 
-        val bridgeSide = maxOf(3, (.004 * width).roundToInt() or 1).toDouble()
-        val bridgeKernel = mats.own(Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(bridgeSide, bridgeSide)))
-        val closed = mats.create()
-        Imgproc.morphologyEx(darkMask, closed, Imgproc.MORPH_CLOSE, bridgeKernel)
-
         val rawBytes = ByteArray(source.size).also { darkMask.get(0, 0, it) }
-        val contours = ArrayList<MatOfPoint>()
-        val hierarchy = mats.create()
-        Imgproc.findContours(closed, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
-
         val minSide = maxOf(10, (.028 * width).roundToInt())
         val maxSide = maxOf(minSide + 8, (.095 * width).roundToInt())
-        val matches = mutableListOf<Pair<GoButtonMatcher.Box, Double>>()
 
-        for (c in contours) {
-            val rect = Imgproc.boundingRect(c)
-            c.release()
-            val w = rect.width
-            val h = rect.height
-            if (w !in minSide..maxSide || h !in minSide..maxSide) continue
-            if (w.toFloat() / h !in .74f..1.35f) continue
-
-            val actual = sampleGrid(rw, rect.x, rect.y, w, h, rawBytes)
-            val score = scoreMagnifier(actual) ?: continue
-            if (score >= DICE_THRESHOLD) {
-                matches += GoButtonMatcher.Box(left + rect.x, top + rect.y, left + rect.x + w, top + rect.y + h) to score
+        fun scanContours(sourceMask: Mat): List<Pair<GoButtonMatcher.Box, Double>> {
+            val found = mutableListOf<Pair<GoButtonMatcher.Box, Double>>()
+            val contours = ArrayList<MatOfPoint>()
+            val hierarchy = mats.create()
+            val work = sourceMask.clone()
+            try {
+                Imgproc.findContours(work, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+                for (c in contours) {
+                    val rect = Imgproc.boundingRect(c)
+                    c.release()
+                    val w = rect.width
+                    val h = rect.height
+                    if (w !in minSide..maxSide || h !in minSide..maxSide) continue
+                    if (w.toFloat() / h !in .74f..1.35f) continue
+                    val actual = sampleGrid(rw, rect.x, rect.y, w, h, rawBytes)
+                    val score = scoreMagnifier(actual) ?: continue
+                    if (score >= DICE_THRESHOLD) {
+                        found += GoButtonMatcher.Box(left + rect.x, top + rect.y, left + rect.x + w, top + rect.y + h) to score
+                    }
+                }
+            } finally {
+                work.release()
+                hierarchy.release()
+                contours.clear()
             }
+            return found
         }
-        hierarchy.release()
-        contours.clear()
+
+        // First scan crisp darkMask without closing adjacent query characters into the magnifier.
+        var matches = scanContours(darkMask)
+        if (matches.isEmpty()) {
+            val bridgeKernel = mats.own(Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0)))
+            val closed = mats.create()
+            Imgproc.morphologyEx(darkMask, closed, Imgproc.MORPH_CLOSE, bridgeKernel)
+            matches = scanContours(closed)
+        }
 
         if (matches.isEmpty()) return@use Result(null, null, "no_search")
         val sorted = matches.sortedByDescending { it.second }
@@ -149,7 +159,9 @@ internal object GoSearchShape {
             abs(b.cx - best.first.cx) > (best.first.right - best.first.left) ||
                 abs(b.cy - best.first.cy) > (best.first.bottom - best.first.top)
         }
-        if (competitor != null && best.second - competitor.second < .08) {
+        if (competitor != null && competitor.second >= STRONG_COMPETITOR_MIN &&
+            best.second - competitor.second < .06
+        ) {
             return@use Result(null, best.second, "competing_candidate")
         }
         Result(best.first, best.second, "matched_opencv")
@@ -194,11 +206,11 @@ internal object GoSearchShape {
         val total = actual.count { it }
         if (total == 0) return null
         val coreHit = coreCells.count { actual[it] }
-        if (coreCells.isEmpty() || coreHit > coreCells.size * .20) return null
+        if (coreCells.isEmpty() || coreHit > coreCells.size * .16) return null
         val ringHit = ringCells.count { actual[it] }
-        if (ringCells.isEmpty() || ringHit < ringCells.size * .46) return null
+        if (ringCells.isEmpty() || ringHit < ringCells.size * .50) return null
         val handleHit = handleCells.count { actual[it] }
-        if (handleCells.isEmpty() || handleHit < handleCells.size * .40) return null
+        if (handleCells.isEmpty() || handleHit < handleCells.size * .44) return null
 
         var offCorner = 0
         for (by in 0 until SAMPLE_SIDE) for (bx in 0 until SAMPLE_SIDE) {

@@ -18,7 +18,16 @@ import org.opencv.core.Core
 
 @RunWith(AndroidJUnit4::class)
 class GoSearchShapeComparisonTest {
-    private enum class Style { COLLAPSED, OPEN_NO_TEXT, DIMMED_OPEN, NEG_BACK_ARROW_ONLY, NEG_RING_NO_HANDLE, NEG_COMPETING }
+    private enum class Style {
+        COLLAPSED,
+        OPEN_NO_TEXT,
+        DIMMED_OPEN,
+        OPEN_WITH_QUERY_ZERO_MONS,
+        COLLAPSED_WITH_QUERY_TIGHT,
+        NEG_BACK_ARROW_ONLY,
+        NEG_RING_NO_HANDLE,
+        NEG_COMPETING,
+    }
 
     private data class Fixture(
         val name: String,
@@ -69,11 +78,14 @@ class GoSearchShapeComparisonTest {
 
             // Search bar pill background
             paint.color = if (dim) Color.rgb(92, 98, 92) else Color.rgb(236, 239, 231)
-            val pillLeft = if (style == Style.COLLAPSED) width * .045f else width * .15f
+            val pillLeft = when (style) {
+                Style.COLLAPSED, Style.COLLAPSED_WITH_QUERY_TIGHT -> width * .045f
+                else -> width * .15f
+            }
             canvas.drawRoundRect(pillLeft, cy - width * .045f, width * .955f, cy + width * .045f, width * .045f, width * .045f, paint)
 
             val size = (width * sizeFrac).toFloat()
-            if (style == Style.OPEN_NO_TEXT || style == Style.DIMMED_OPEN || style == Style.NEG_BACK_ARROW_ONLY) {
+            if (style in setOf(Style.OPEN_NO_TEXT, Style.DIMMED_OPEN, Style.OPEN_WITH_QUERY_ZERO_MONS, Style.NEG_BACK_ARROW_ONLY)) {
                 // Left '<' back arrow
                 paint.style = Paint.Style.STROKE
                 paint.color = ink
@@ -94,6 +106,24 @@ class GoSearchShapeComparisonTest {
                     canvas.drawText("Search", cx + width * .04f, cy + width * .014f, paint)
                 }
                 Style.OPEN_NO_TEXT, Style.DIMMED_OPEN -> drawMagnifier(canvas, cx, cy, size, ink)
+                Style.OPEN_WITH_QUERY_ZERO_MONS, Style.COLLAPSED_WITH_QUERY_TIGHT -> {
+                    drawMagnifier(canvas, cx, cy, size, ink)
+                    paint.style = Paint.Style.FILL
+                    paint.color = ink
+                    paint.textSize = width * .038f
+                    canvas.drawText("!prev&!#send&age0", cx + size * .85f, cy + width * .014f, paint)
+                    // Clear '×' button at right of search pill
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = maxOf(1.5f, size * .12f)
+                    val clx = width * .89f
+                    val cr = size * .28f
+                    canvas.drawLine(clx - cr, cy - cr, clx + cr, cy + cr, paint)
+                    canvas.drawLine(clx - cr, cy + cr, clx + cr, cy - cr, paint)
+                    // Empty-box banner message around y=.27H (must not confuse ROI)
+                    paint.style = Paint.Style.FILL
+                    paint.textSize = width * .036f
+                    canvas.drawText("No Pokémon (0)", width * .32f, height * .27f, paint)
+                }
                 Style.NEG_BACK_ARROW_ONLY -> Unit
                 Style.NEG_RING_NO_HANDLE -> {
                     paint.style = Paint.Style.STROKE
@@ -120,6 +150,8 @@ class GoSearchShapeComparisonTest {
             Fixture("search_460_open_no_text", width = 460, cxFrac = .205, cyFrac = .146, style = Style.OPEN_NO_TEXT),
             Fixture("search_1220_open_no_text", width = 1220, cxFrac = .205, cyFrac = .146, style = Style.OPEN_NO_TEXT),
             Fixture("search_460_dimmed_open", width = 460, cxFrac = .205, cyFrac = .146, style = Style.DIMMED_OPEN),
+            Fixture("search_1220_open_with_query_0_mons", width = 1220, cxFrac = .205, cyFrac = .146, style = Style.OPEN_WITH_QUERY_ZERO_MONS),
+            Fixture("search_1220_collapsed_with_query_tight", width = 1220, cxFrac = .105, cyFrac = .146, style = Style.COLLAPSED_WITH_QUERY_TIGHT),
             Fixture("neg_back_arrow_only", width = 460, expected = false, style = Style.NEG_BACK_ARROW_ONLY),
             Fixture("neg_ring_no_handle", width = 460, expected = false, style = Style.NEG_RING_NO_HANDLE),
             Fixture("neg_competing", width = 1220, expected = false, style = Style.NEG_COMPETING),
@@ -163,7 +195,21 @@ class GoSearchShapeComparisonTest {
             val ocv = GoSearchShape.detect(bmp)
             if (ocv.box != null) return ocv.box
             if (ocv.reason == "competing_candidate") return null
-            if (ocv.reason in setOf("opencv_unavailable", "opencv_error")) return runLegacy(f, bmp, templates)
+            if (templates.isNotEmpty()) {
+                val gray = GoButtonTemplateStore.gray(bmp)
+                val r = gray.width.toFloat() / bmp.width
+                val reg = GoButtonMatcher.Box(0, 0, gray.width, (gray.height * .32f).toInt())
+                val ocvMissing = ocv.reason in setOf("opencv_unavailable", "opencv_error")
+                val m = GoButtonMatcher.detect(gray, templates, region = reg, minScore = .88f)
+                    ?: GoButtonMatcher.detect(gray, templates, dense = true, minScore = if (ocvMissing) .82f else .86f)
+                    ?: if (ocvMissing) {
+                        GoButtonMatcher.detect(gray, templates, contrastInvariant = true, dense = true, minScore = .82f)
+                    } else null
+                if (m != null) {
+                    return GoButtonMatcher.Box((m.box.left / r).toInt(), (m.box.top / r).toInt(),
+                        (m.box.right / r).toInt(), (m.box.bottom / r).toInt())
+                }
+            }
             return ocrWordBox(f)
         }
 
