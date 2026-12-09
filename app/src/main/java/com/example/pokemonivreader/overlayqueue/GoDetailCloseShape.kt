@@ -116,7 +116,7 @@ internal object GoDetailCloseShape {
         Imgproc.HoughCircles(
             smooth, circleOutput, Imgproc.HOUGH_GRADIENT, 1.2, .055 * width, 65.0,
             maxOf(10, (26.0 * width / 1220).roundToInt()).toDouble(),
-            maxOf(1, (.035 * width).roundToInt()), maxOf(2, (.078 * width).roundToInt()),
+            maxOf(1, (.028 * width).roundToInt()), maxOf(2, (.082 * width).roundToInt()),
         )
         fun inCenterBand(center: Center): Boolean =
             center.x + left in (.43 * width)..(.57 * width) &&
@@ -197,7 +197,7 @@ internal object GoDetailCloseShape {
                 values[i].toDouble(), values[i + 1].toDouble(),
                 (values[i + 2] - values[i]).toDouble(), (values[i + 3] - values[i + 1]).toDouble(),
             )
-            if (line.length !in (.011 * width)..(.043 * width)) continue
+            if (line.length !in (.011 * width)..(.070 * width)) continue
             if (line.angle in 30.0..60.0) down += line
             if (line.angle in 120.0..150.0) up += line
         }
@@ -246,14 +246,14 @@ internal object GoDetailCloseShape {
     }
 
     private class Geometry(width: Int, private val stride: Int) {
-        private val patchHalf = (.024 * width).roundToInt()
+        private val patchHalf = (.029 * width).roundToInt()
         private val shift = (.004 * width).roundToInt()
         private val shifts = buildList {
             for (y in -shift..shift) for (x in -shift..shift) add(x to y)
         }.sortedBy { (x, y) -> x * x + y * y }.map { (x, y) -> y * stride + x }.toIntArray()
         private val templates = buildList {
-            for (halfArm in listOf(.008, .010, .012, .014)) {
-                for (lineWidth in listOf(.002, .003, .004, .005)) {
+            for (halfArm in listOf(.008, .010, .012, .014, .018, .022)) {
+                for (lineWidth in listOf(.002, .003, .004, .005, .007)) {
                     add(template((halfArm * width).roundToInt(), maxOf(1, (lineWidth * width).roundToInt())))
                 }
             }
@@ -261,8 +261,8 @@ internal object GoDetailCloseShape {
         val rings = buildList {
             val tolerance = .003 * width
             val step = maxOf(1.0, tolerance)
-            var radius = .037 * width
-            while (radius <= .074 * width) {
+            var radius = .028 * width
+            while (radius <= .080 * width) {
                 val xOffsets = IntArray(RING_ANGLES * 3)
                 val yOffsets = IntArray(RING_ANGLES * 3)
                 for (angle in 0 until RING_ANGLES) {

@@ -4233,20 +4233,23 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             val close = if (needsClose && base.detail && !tagged.tagList) {
                 val started = SystemClock.elapsedRealtime()
                 val labels = GoWorkflowPolicy.detailCloseLabels(base)
-                val templates = if (labels.isEmpty()) buttonTemplates.load(GoLearningTarget.DETAIL_CLOSE) else emptyList()
+                val canUseShape = !keyboard && !base.rename && !base.list && labels.size <= 1
+                val shape = if (canUseShape) GoDetailCloseShape.find(bitmap) else null
+                val ocr = labels.singleOrNull()
+                val allowLearnedFallback = shape?.box == null && ocr == null && labels.size <= 1 &&
+                    shape?.reason !in setOf("ambiguous", "no_cross")
+                val templates = if (allowLearnedFallback) buttonTemplates.load(GoLearningTarget.DETAIL_CLOSE) else emptyList()
                 val template = if (templates.isNotEmpty()) {
-                    match(GoLearningTarget.DETAIL_CLOSE, .28f, .78f, .72f, 1f, templates)
+                    match(GoLearningTarget.DETAIL_CLOSE, .38f, .82f, .62f, .99f, templates)
                 } else null
-                val canUseShape = !keyboard && !base.rename && !base.list
-                val shape = if (labels.isEmpty() && template == null && canUseShape) GoDetailCloseShape.find(bitmap) else null
-                val found = labels.singleOrNull() ?: template ?: shape?.box?.let { box ->
+                val found = shape?.box?.let { box ->
                     GoWorkflowPolicy.Box(box.left, box.top, box.right, box.bottom)
-                }
+                } ?: ocr ?: template
                 val method = when {
-                    labels.size > 1 -> "ocr_ambiguous"
-                    labels.size == 1 -> "ocr"
-                    template != null -> "learned"
                     shape?.box != null -> "opencv"
+                    labels.size > 1 -> "ocr_ambiguous"
+                    ocr != null -> "ocr"
+                    template != null -> "learned"
                     else -> shape?.reason ?: "none"
                 }
                 closeFromShape = method == "opencv"
