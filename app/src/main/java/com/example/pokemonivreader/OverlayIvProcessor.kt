@@ -22,7 +22,8 @@ internal object OverlayIvProcessor {
                        val recordId: String = "", val cpCandidates: List<Int> = emptyList(),
                        val formCandidates: List<Pair<String,String>> = emptyList(),
                        val cpMissing: Boolean = false,
-                       val speciesName: String? = null)
+                       val speciesName: String? = null,
+                       val pendingTagVisible: Boolean = false)
     internal var worker: java.util.concurrent.Executor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r,"IvReaderStorage").apply { isDaemon=true }
     }
@@ -39,6 +40,7 @@ internal object OverlayIvProcessor {
                 scanModeOverride: ShadowRecognizer.Mode? = null,
                 recordIdOverride: String? = null,
                 cpOverride: Int? = null,
+                detectPendingTag: Boolean = false,
                 done: (Outcome) -> Unit) {
         var observedCp: Int? = cpOverride
         var cpFramesTransferred = false
@@ -114,6 +116,7 @@ internal object OverlayIvProcessor {
         val shadowCrop: Bitmap
         val heightCrop: Bitmap
         val visualCrop: Bitmap
+        val pendingTagCrop: Bitmap?
         var aura = ShadowRecognizer.Evidence(false, "オーラ未解析")
         var genderReading = GenderRecognizer.Result(GenderRecognizer.Gender.UNKNOWN, "性別未解析")
         val crops = mutableListOf<Bitmap>()
@@ -132,6 +135,9 @@ internal object OverlayIvProcessor {
             heightCrop = copyNormalized(frame, 0.665, 0.455, 0.985, 0.635).also { crops += it }
             // Fixed action-button band. Nicknames/caught text cannot confirm shadow.
             shadowCrop = copyNormalized(frame, 0.04, 0.72, 0.47, 0.83).also { crops += it }
+            pendingTagCrop = if (detectPendingTag) {
+                copyNormalized(frame, 0.02, 0.45, 0.72, 0.68).also { crops += it }
+            } else null
             aura = shadowFrames.lastOrNull() ?: inspectShadowFrame(frame)
             genderReading = inspectGenderFrame(frame)
         } catch (e: Exception) {
@@ -158,6 +164,7 @@ internal object OverlayIvProcessor {
                 cpFrames
             }
             ScreenTextRecognizer.recognize(nameCrop, cpCrop, typeCrop, shadowCrop, cpFallback, heightCrop,
+                pendingTagCrop = pendingTagCrop,
                 cpFrames = recognitionCpFrames,
                 needsTypes = { name -> PumpkinForms.familyFromText(name) == null &&
                     PokemonCatalog.get(context).recognize(name, observedGender=genderReading.gender).species==null },
@@ -272,7 +279,8 @@ internal object OverlayIvProcessor {
                         val note = if (updated) "要確認として仮保存" else "仮保存済み・更新失敗"
                         return@recognize finish(Outcome("$ivText / $reason：$note", false, displayIvText, effectiveCp, Phase.REVIEW,
                             recordId, ocr.cpCandidates, if(species==null) candidates.map { it.id to it.displayName } else emptyList(),
-                            cpMissing = updated && effectiveCp == null, speciesName = resolvedSpeciesName))
+                            cpMissing = updated && effectiveCp == null, speciesName = resolvedSpeciesName,
+                            pendingTagVisible = ocr.pendingTagVisible))
                     }
                     // No ambiguity: valid IV, recognized species/form, and numeric CP.
                     val evaluation = catalog.evaluate(
@@ -314,7 +322,8 @@ internal object OverlayIvProcessor {
                                 true
                             ), effectiveCp,
                         if(shadow==ShadowRecognizer.State.UNKNOWN || evaluation.genderPending.isNotEmpty() || !result.reliable) Phase.REVIEW else Phase.SAVED,
-                        speciesName = resolvedSpeciesName))
+                        speciesName = resolvedSpeciesName,
+                        pendingTagVisible = ocr.pendingTagVisible))
                 } catch (e: Exception) {
                     record.put("status", "pending")
                     record.put("targets", JSONArray())

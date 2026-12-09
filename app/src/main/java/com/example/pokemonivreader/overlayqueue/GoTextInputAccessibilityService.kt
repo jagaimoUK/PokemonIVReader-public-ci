@@ -337,7 +337,12 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     internal interface ReaderControl {
         fun foreground(): Boolean
         fun openAppraisal(result: (Boolean) -> Unit)
-        fun holdCurrent(expectedCp: Int?, appraisalVisible: (Long) -> Boolean?, result: (GoHoldWorkflow.Result) -> Unit)
+        fun holdCurrent(
+            expectedCp: Int?,
+            appraisalVisible: (Long) -> Boolean?,
+            remove: Boolean = false,
+            result: (GoHoldWorkflow.Result) -> Unit,
+        )
         fun readOpenIndividualCp(result: (Int?) -> Unit)
         fun swipeLeft(result: (Boolean) -> Unit)
         fun swipeRight(result: (Boolean) -> Unit)
@@ -421,7 +426,12 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     tapReaderPoint(box.cx.toFloat(), box.cy.toFloat(), result)
                 }
             }
-            override fun holdCurrent(expectedCp: Int?, appraisalVisible: (Long) -> Boolean?, result: (GoHoldWorkflow.Result) -> Unit) {
+            override fun holdCurrent(
+                expectedCp: Int?,
+                appraisalVisible: (Long) -> Boolean?,
+                remove: Boolean,
+                result: (GoHoldWorkflow.Result) -> Unit,
+            ) {
                 if (!foreground() || holdWorkflow != null) {
                     result(GoHoldWorkflow.Result(false, GoHoldWorkflow.Stage.DETAIL, GoHoldWorkflow.Reason.CHANGED))
                     return
@@ -480,7 +490,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     }
                 }, target = holdTarget, expectedCp = expectedCp, searchHint = searchHint, onSearchLearned = { dir, count ->
                     buttonTemplates.recordPendingFound(holdTarget, dir, count)
-                }) { outcome ->
+                }, remove = remove) { outcome ->
                     runCatching {
                         readerDiagnostics.holdResult(
                             if (outcome.tagged) com.example.pokemonivreader.ReaderAutoScan.HoldState.TAGGED
@@ -1457,7 +1467,11 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 result(false, cancelMessage)
                 return@resolveGoLocale
             }
-            val name = goLocale?.let { catalog.goSearchSpeciesName(token, it) }
+            val parts = normalized.split('&')
+            val name = goLocale?.let {
+                catalog.goSearchEvolutionFamilyToken(token, it, parts.drop(1)) ?:
+                    catalog.goSearchSpeciesName(token, it, parts.drop(1))
+            }
             if (name == null) {
                 val msg = "Pokémon GOの表示言語を確認できないため、prev一括解除を停止しました"
                 metrics.recordStop("BULK", "PREV_INPUT", GoAutomationMetrics.failureEvent(msg),
@@ -1467,8 +1481,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 result(false, msg)
                 return@resolveGoLocale
             }
-            val parts = normalized.split('&')
-            val exclusions = catalog.goSearchPrefixExclusions(name, goLocale)
+            val exclusions = if (name.startsWith('+')) "" else catalog.goSearchPrefixExclusions(name, goLocale)
                 .filterNot { ex -> parts.any { it.equals("!$ex", ignoreCase = true) } }
                 .joinToString("") { "&!$it" }
             val resolvedQuery = if ('&' in normalized) "$name&${normalized.substringAfter('&')}$exclusions" else "$name$exclusions"

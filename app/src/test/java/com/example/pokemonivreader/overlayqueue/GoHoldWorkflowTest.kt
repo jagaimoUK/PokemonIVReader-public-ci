@@ -388,4 +388,40 @@ class GoHoldWorkflowTest {
         assertEquals(GoHoldWorkflow.Stage.DONE, workflow.stage)
     }
 
+    @Test fun removesPendingTagWhenRemoveModeEnabledAndSkipsMenuIfAlreadyRemoved() {
+        val p = Port(detail(cp = 500, held = true))
+        val results = mutableListOf<GoHoldWorkflow.Result>()
+        val workflow = GoHoldWorkflow(
+            Handler(Looper.getMainLooper()),
+            p,
+            GoLearningTarget.PENDING,
+            expectedCp = 500,
+            remove = true,
+        ) { results += it }.also { it.start() }
+        tick(3)
+        p.o = GoHoldWorkflow.Observation(GoWorkflowPolicy.Scene(tag = tag)); tick()
+        val picker = GoWorkflowPolicy.Scene(tagList = true, tagDone = done, tagPickerCount = 1)
+        p.o = GoHoldWorkflow.Observation(picker, hold, true); tick(2)
+        assertEquals(listOf(menu, tag, hold), p.taps)
+        p.o = GoHoldWorkflow.Observation(picker, hold, false); tick(2)
+        assertEquals(listOf(menu, tag, hold, done), p.taps)
+        p.o = detail(cp = 500, held = false); tick(2)
+        assertEquals(GoHoldWorkflow.Stage.DONE, workflow.stage)
+        assertEquals(GoHoldWorkflow.Reason.VERIFIED, results.single().reason)
+        assertTrue(results.single().tagged)
+
+        val cleanPort = Port(detail(cp = 500, held = false))
+        val cleanResults = mutableListOf<GoHoldWorkflow.Result>()
+        GoHoldWorkflow(
+            Handler(Looper.getMainLooper()),
+            cleanPort,
+            GoLearningTarget.PENDING,
+            expectedCp = 500,
+            remove = true,
+        ) { cleanResults += it }.start()
+        tick(3)
+        assertTrue(cleanPort.taps.isEmpty())
+        assertEquals(GoHoldWorkflow.Reason.VERIFIED, cleanResults.single().reason)
+    }
+
 }

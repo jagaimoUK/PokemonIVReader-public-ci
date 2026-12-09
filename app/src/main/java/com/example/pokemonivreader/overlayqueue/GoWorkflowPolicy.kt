@@ -722,7 +722,7 @@ internal class GoIndividualWorkflow(
     }
     private fun accept(s: GoWorkflowPolicy.Scene) {
         lastScene = s
-        if (!s.list || s.keyboard || s.count != 0 || s.cards.isNotEmpty() || s.visualCount > 0)
+        if (!s.list || s.keyboard || (s.count != null && s.count != 0) || s.cards.isNotEmpty() || s.visualCount > 0)
             emptyResultsSince = null
         // PREPARE may start on a different Pokémon. Writes require this run's verified result.
         if (checks == null && target == GoTextInputAccessibilityService.Target.SEARCH && (!namePhase || verifyMutation) && stage != Stage.PREPARE && (s.detail || s.rename) && s.cp != null && s.cp != cp) {
@@ -1069,12 +1069,30 @@ internal class GoIndividualWorkflow(
         }
     }
     private fun acceptIndividualResults(scene: GoWorkflowPolicy.Scene, policy: GoIndividualChecks) {
-        if (!normalList(scene) || scene.keyboard) { blocked("Pokémon GOの検索結果一覧を確認中"); return }
-        if (scene.count == 0 && scene.cards.isEmpty() && scene.visualCount == 0) {
-            finish(false, "検索結果が0件です"); return
+        if (!normalList(scene) || scene.keyboard) {
+            previousResults = null
+            blocked("Pokémon GOの検索結果一覧を確認中"); return
+        }
+        if (scene.cards.isEmpty() && scene.visualCount == 0) {
+            if (scene.count == 0) {
+                finish(false, "検索結果が0件です（対象個体に #pending タグが残っている場合は除外されます）"); return
+            }
+            if (scene.count == null) {
+                val previous = previousResults
+                previousResults = scene
+                val since = emptyResultsSince ?: now().also { emptyResultsSince = it }
+                val sameEmptyList = previous != null && previous.list && !previous.keyboard &&
+                    previous.count == null && previous.cards.isEmpty() && previous.visualCount == 0 &&
+                    previous.width == scene.width && previous.height == scene.height
+                if (sameEmptyList && now() - since >= 800L) {
+                    finish(false, "検索結果が0件です（対象個体に #pending タグが残っている場合は除外されます）"); return
+                }
+                blocked("0件表示を確認中 / " + GoWorkflowPolicy.progress(scene)); return
+            }
         }
         val count = scene.count ?: maxOf(scene.cards.size, scene.visualCount)
         if (count <= 0 || count != scene.cards.size || scene.visualCount > count) {
+            previousResults = null
             blocked("検索結果の候補数と位置を確認中"); return
         }
         if (policy == GoIndividualChecks.STRICT && scene.cards.any { it.cp == null }) {
@@ -1345,16 +1363,23 @@ internal class GoIndividualWorkflow(
         } else blocked("名前変更ダイアログのOKを認識できません")
     }
 
+    private fun matchesDetailTagChip(text: String): Boolean {
+        val normalized = GoWorkflowPolicy.normalized(text)
+        if (normalized == tagName) return true
+        return normalized.split(Regex("[\\s・/,]+"))
+            .any { token -> token.removePrefix("#") == tagName }
+    }
+
     private fun hasDetailPrevTag(s: GoWorkflowPolicy.Scene): Boolean {
         if (!s.detail || s.list || s.rename || s.tagList || s.keyboard) return false
         if (checks != null) return s.lines.any {
-            GoWorkflowPolicy.normalized(it.text) == tagName && it.box.cy > s.height * .46f && it.box.cy < s.height * .65f
+            matchesDetailTagChip(it.text) && it.box.cy > s.height * .46f && it.box.cy < s.height * .65f
         }
         val name = s.lines.firstOrNull {
             it.text == item.nickname && it.box.cy in (s.height * .25f).toInt()..(s.height * .53f).toInt()
         } ?: return false
         return s.lines.any {
-            GoWorkflowPolicy.normalized(it.text) == tagName && it.box.top >= name.box.bottom &&
+            matchesDetailTagChip(it.text) && it.box.top >= name.box.bottom &&
                 it.box.cy > s.height * .46f && it.box.cy < s.height * .65f
         }
     }
@@ -1365,7 +1390,7 @@ internal class GoIndividualWorkflow(
             return
         }
         if (port.taggingEnabled() && !tagVerified) {
-            if ((checks == null || checks == GoIndividualChecks.STRICT) && hasDetailPrevTag(s)) {
+            if (hasDetailPrevTag(s)) {
                 if (!reserveKeepTag()) return
                 tagVerified = true
                 finishTagFlow(s)

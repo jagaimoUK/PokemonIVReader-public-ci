@@ -1414,6 +1414,43 @@ class GoIndividualWorkflowTest {
    progress.reset()
    assertNull(progress.next(appraiseScene))
   }
+
+  @Test fun relaxedStopsPromptlyWhenResultsCountIsUnknownAndListIsEmpty() {
+   val emptyListUnknownCount = GoWorkflowPolicy.Scene(list = true, width = 1220, height = 2712)
+   val p = Port(emptyListUnknownCount).apply { preset = GoIndividualChecks.RELAXED }
+   val result = mutableListOf<Boolean>()
+   val messages = mutableListOf<String>()
+   val wf = GoIndividualWorkflow(Handler(Looper.getMainLooper()), item, search, p) { ok, msg ->
+    result += ok
+    messages += msg
+   }.also { it.start() }
+   tick(3)
+   assertTrue(result.isEmpty())
+   tick(5)
+   assertEquals(listOf(false), result)
+   assertEquals(GoIndividualWorkflow.Stage.STOPPED, wf.stage)
+   assertTrue(messages.single().contains("0件"))
+  }
+
+  @Test fun relaxedAndNoneSkipTagMenuWhenDetailAlreadyShowsPrevChip() {
+   val prevChip = GoWorkflowPolicy.Line("#prev  tallest", GoWorkflowPolicy.Box(120, 1450, 420, 1520))
+   val savedDetail = detail().copy(lines = detail().lines + prevChip, menu = detailMenu)
+   for (policy in listOf(GoIndividualChecks.NONE, GoIndividualChecks.RELAXED, GoIndividualChecks.STRICT)) {
+    val p = Port(savedDetail).apply {
+     preset = policy
+     tagging = true
+     manualTags = true
+     resumeTags = true
+    }
+    val result = mutableListOf<Boolean>()
+    val wf = run(p, name, result)
+    tick()
+    assertEquals(GoIndividualWorkflow.Stage.DONE, wf.stage)
+    assertEquals(listOf(true), result)
+    assertFalse("Preset $policy must skip TAG_MENU when prev chip is already visible", p.taps.contains(detailMenu))
+    assertEquals(1, p.keepTagReservations)
+   }
+  }
 }
 
 

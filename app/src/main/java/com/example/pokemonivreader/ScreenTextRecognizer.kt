@@ -23,7 +23,8 @@ internal object ScreenTextRecognizer {
         val typesComplete: Boolean = false,
         val typeBadgeCount: Int? = null,
         val cpCandidates: List<Int> = emptyList(),
-        val cpFramesRead: Int = 1
+        val cpFramesRead: Int = 1,
+        val pendingTagVisible: Boolean = false,
     )
     private val recognizer by lazy {
         TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
@@ -85,9 +86,17 @@ internal object ScreenTextRecognizer {
             ?.toIntOrNull()?.takeIf{it in 10..99999}
     }
 
+    internal fun extractPendingTag(raw: String): Boolean {
+        if (raw.isBlank()) return false
+        val normalized = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC)
+        return Regex("""(?:^|[\s・/|,])[#＃]?pending(?=$|[\s・/|,])""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(normalized)
+    }
+
     fun recognize(nameCrop: Bitmap, cpCrop: Bitmap, typeCrop: Bitmap? = null,
                   shadowCrop: Bitmap? = null, cpFallback: Bitmap? = null,
                   heightCrop: Bitmap? = null,
+                  pendingTagCrop: Bitmap? = null,
                   cpFrames: List<Bitmap> = emptyList(),
                   needsTypes: (String) -> Boolean = { true },
                   cpOverride: Int? = null,
@@ -101,10 +110,11 @@ internal object ScreenTextRecognizer {
             typeImage=image
             return start(image)
         }
-        fun recycle(){(listOfNotNull(nameCrop,cpCrop,typeCrop,typeImage,shadowCrop,cpFallback,heightCrop) + cpFrames).distinct().forEach{it.recycle()}}
+        fun recycle(){(listOfNotNull(nameCrop,cpCrop,typeCrop,typeImage,shadowCrop,cpFallback,heightCrop,pendingTagCrop) + cpFrames).distinct().forEach{it.recycle()}}
         val cpTask:Task<Text>?
         val nameTask:Task<Text>
         val shadowTask:Task<Text>?
+        val pendingTagTask:Task<Text>?
         try {
             cpTask = if (cpOverride != null) null else {
                 val firstCp=start(cpCrop).also{jobs+=it}
@@ -115,6 +125,7 @@ internal object ScreenTextRecognizer {
             }
             nameTask=start(nameCrop).also{jobs+=it}
             shadowTask=shadowCrop?.let{start(it).also{job->jobs+=job}}
+            pendingTagTask=pendingTagCrop?.let{start(it).also{job->jobs+=job}}
         } catch (_:Exception) {
             Tasks.whenAllComplete(jobs).addOnCompleteListener(callbackExecutor) {
                 recycle();done(TextResult(null,"","OCR開始失敗"))
@@ -127,6 +138,7 @@ internal object ScreenTextRecognizer {
             val nameRaw=if(nameTask.isSuccessful)nameTask.result?.text.orEmpty() else ""
             val name=extractCaughtName(nameRaw).orEmpty()
             val shadowRaw=if(shadowTask?.isSuccessful==true)shadowTask.result?.text.orEmpty() else ""
+            val pendingTagVisible=extractPendingTag(if(pendingTagTask?.isSuccessful==true)pendingTagTask.result?.text.orEmpty() else "")
             val readTypes=typeCrop!=null && name.isNotBlank() && try { needsTypes(name) } catch (_:Exception) { false }
             // Count badges only when forms need type OCR; ordinary species stay fast.
             val badgeCount = if(readTypes && typeCrop != null) try {
@@ -144,7 +156,7 @@ internal object ScreenTextRecognizer {
                     cp==null -> "CPを読み取れません"
                     else -> ""
                 },nameRaw,typeRaw,types,shadowRaw,ShadowRecognizer.hasPurifyAction(shadowRaw),heightRaw,
-                    badgeCount != null && badgeCount == types.size, badgeCount, cpCandidates, framesRead))
+                    badgeCount != null && badgeCount == types.size, badgeCount, cpCandidates, framesRead, pendingTagVisible))
             }
             fun finish(typeRaw:String, heightRaw:String = "") {
                 if (cpOverride != null) {

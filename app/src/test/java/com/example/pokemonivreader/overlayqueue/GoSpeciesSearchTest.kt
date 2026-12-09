@@ -188,4 +188,48 @@ class GoSpeciesSearchTest {
             java.util.Locale.setDefault(original)
         }
     }
+
+    @Test fun nidoranGenderFilterResolvesDexScopeAndEvolutionFamilyResetSafely() {
+        val rows = org.json.JSONArray()
+        for (fields in listOf(
+            listOf("nidoran_female", "29", "ニドラン♀", "Nidoran♀", "nidorina", "FEMALE"),
+            listOf("nidorina", "30", "ニドリーナ", "Nidorina", "nidoqueen", "FEMALE"),
+            listOf("nidoqueen", "31", "ニドクイン", "Nidoqueen", "", "FEMALE"),
+            listOf("nidoran_male", "32", "ニドラン♂", "Nidoran♂", "nidorino", "MALE"),
+            listOf("nidorino", "33", "ニドリーノ", "Nidorino", "nidoking", "MALE"),
+            listOf("nidoking", "34", "ニドキング", "Nidoking", "", "MALE"),
+        )) {
+            val id = fields[0]
+            val dex = fields[1].toInt()
+            val ja = fields[2]
+            val en = fields[3]
+            val next = fields[4]
+            val gender = fields[5]
+            rows.put(org.json.JSONObject()
+                .put("id", id).put("dex", dex)
+                .put("ja", ja).put("form", "normal")
+                .put("gender", gender)
+                .put("next", org.json.JSONArray().apply { if (next.isNotEmpty()) put(next) })
+                .put("stats", org.json.JSONArray().put(1).put(1).put(1))
+                .put("englishNames", org.json.JSONArray().put(en)))
+        }
+        val catalog = com.example.pokemonivreader.PokemonCatalog(rows)
+        assertNull(catalog.goSearchDexNumber("Nidoran"))
+        assertEquals(29, catalog.goSearchDexNumber("Nidoran", listOf("female", "#prev", "!shadow")))
+        assertEquals(32, catalog.goSearchDexNumber("Nidoran", listOf("male", "#prev", "!shadow")))
+        assertFalse(catalog.hasSafeRegionalResetScope("Nidoran", listOf("#prev", "!shadow")))
+        assertTrue(catalog.hasSafeRegionalResetScope("Nidoran", listOf("female", "#prev", "!shadow")))
+        assertEquals(
+            catalog.goSearchEvolutionFamilyKey("Nidorina"),
+            catalog.goSearchEvolutionFamilyKey("Nidoran", listOf("female", "#prev", "!shadow")),
+        )
+        assertEquals(
+            "+ニドラン♀",
+            catalog.goSearchEvolutionFamilyToken("Nidoran", java.util.Locale.JAPANESE, listOf("female")),
+        )
+        assertEquals(
+            "+Nidoran♀",
+            catalog.goSearchEvolutionFamilyToken("Nidoran", java.util.Locale.ENGLISH, listOf("female")),
+        )
+    }
 }
