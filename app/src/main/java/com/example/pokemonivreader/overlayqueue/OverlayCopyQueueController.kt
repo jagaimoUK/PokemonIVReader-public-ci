@@ -474,21 +474,31 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         verified.map { query ->
             val parts = query.split('&')
             val token = parts.first()
-            if (!catalog.hasSafeRegionalResetScope(token, parts.drop(1))) return@runCatching null
-            // A numeric evolution root without a confirmed GO language cannot
-            // safely reset an entire family using only its numeric species query.
-            if (catalog.goSearchEvolutionFamilyKey(token) != null && goLocale == null &&
-                token.toIntOrNull() != null) return@runCatching null
-            val name = catalog.goSearchEvolutionFamilyToken(token, goLocale) ?:
-                catalog.goSearchSpeciesName(token, goLocale)
+            val filters = parts.drop(1)
+            if (!catalog.hasSafeRegionalResetScope(token, filters)) return@runCatching null
+            val familyKey = catalog.goSearchEvolutionFamilyKey(token, filters)
+            val resolvedDex = catalog.goSearchDexNumber(token, filters)
+            // A numeric/gender-disambiguated evolution root without a confirmed GO language
+            // defers language resolution to startPrevReset when using the live requester.
+            if (familyKey != null && goLocale == null && token.toIntOrNull() != null &&
+                prevResetRequester !== defaultPrevResetRequester) return@runCatching null
+            if (familyKey != null && goLocale == null && token.toIntOrNull() == null &&
+                resolvedDex != null && prevResetRequester === defaultPrevResetRequester &&
+                !catalog.isKnownGoSearchSpecies(token)) {
+                return@runCatching null
+            }
+            val name = if (goLocale == null && familyKey != null && prevResetRequester === defaultPrevResetRequester) null
+                else catalog.goSearchEvolutionFamilyToken(token, goLocale, filters) ?:
+                    catalog.goSearchSpeciesName(token, goLocale, filters)
             when {
                 name != null -> {
                     val exclude = if (name.startsWith('+')) "" else
-                        catalog.goSearchPrefixExclusions(name, goLocale).joinToString("") { "&!$it" }
+                        catalog.goSearchPrefixExclusions(name, goLocale, filters).joinToString("") { "&!$it" }
                     "$name&${query.substringAfter('&')}$exclude"
                 }
-                goLocale == null && token.toIntOrNull() != null &&
-                    prevResetRequester === defaultPrevResetRequester -> query
+                goLocale == null && resolvedDex != null &&
+                    prevResetRequester === defaultPrevResetRequester ->
+                    if (token.toIntOrNull() != null) query else "$resolvedDex&${query.substringAfter('&')}"
                 else -> return@runCatching null
             }
         }.distinctBy { it.lowercase(java.util.Locale.ROOT) }

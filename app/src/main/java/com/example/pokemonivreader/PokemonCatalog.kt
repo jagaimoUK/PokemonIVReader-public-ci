@@ -114,18 +114,31 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
             byName.containsKey(normalize(name)) || byDisplayName.containsKey(normalize(name))
     }
 
+    private fun genderFromFilters(filters: List<String>): GenderRecognizer.Gender? {
+        val terms = filters.map { it.trim().lowercase(java.util.Locale.ROOT) }.toSet()
+        val hasFemale = "female" in terms
+        val hasMale = "male" in terms
+        return when {
+            hasFemale && !hasMale -> GenderRecognizer.Gender.FEMALE
+            hasMale && !hasFemale -> GenderRecognizer.Gender.MALE
+            else -> null
+        }
+    }
+
     /** A bulk operation must use one exact GO species, even if a name also matches a nickname. */
-    fun goSearchDexNumber(token: String): Int? {
+    fun goSearchDexNumber(token: String, filters: List<String> = emptyList()): Int? {
         val name = token.trim()
         if (name.isEmpty()) return null
         name.toIntOrNull()?.let { return it.takeIf(knownDexNumbers::contains) }
         val english = normalizeEnglish(name)
         val japanese = normalize(name)
-        val matches = listOfNotNull(byId[name.lowercase(java.util.Locale.ROOT)]) +
+        val matches = (listOfNotNull(byId[name.lowercase(java.util.Locale.ROOT)]) +
             byEnglishName[english].orEmpty() + byGenderAlias[english].orEmpty() +
-            byName[japanese].orEmpty() + byDisplayName[japanese].orEmpty()
+            byName[japanese].orEmpty() + byDisplayName[japanese].orEmpty()).distinctBy { it.id }
         val numbers = matches.map { dexById[it.id] }.distinct()
-        return numbers.singleOrNull()
+        numbers.singleOrNull()?.let { return it }
+        val expectedGender = genderFromFilters(filters) ?: return null
+        return matches.filter { it.gender == expectedGender }.map { dexById[it.id] }.distinct().singleOrNull()
     }
 
     private fun cleanEnglishSpeciesName(species: Species): String? =
@@ -163,12 +176,16 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
     fun goSearchSpeciesName(
         token: String,
         locale: java.util.Locale? = null,
+        filters: List<String> = emptyList(),
     ): String? {
-        val number = goSearchDexNumber(token) ?: return null
+        val number = goSearchDexNumber(token, filters) ?: return null
         val name = token.trim()
+        val exactMatch = byId.containsKey(name.lowercase(java.util.Locale.ROOT)) ||
+            byEnglishName.containsKey(normalizeEnglish(name)) ||
+            byName.containsKey(normalize(name)) || byDisplayName.containsKey(normalize(name))
         if (name.toIntOrNull() == null && !name.contains('_') && !name.contains('(') &&
-            !name.contains(')') && isKnownGoSearchSpecies(name)) return name
-        if (name.toIntOrNull() == null) return null
+            !name.contains(')') && exactMatch) return name
+        if (name.toIntOrNull() == null && !exactMatch && genderFromFilters(filters) == null) return null
         val language = locale?.language?.lowercase(java.util.Locale.ROOT) ?: return null
         val rows = byId.values.filter { dexById[it.id] == number }
         return when (language) {
@@ -183,9 +200,10 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
     fun goSearchPrefixExclusions(
         token: String,
         locale: java.util.Locale? = null,
+        filters: List<String> = emptyList(),
     ): List<String> {
-        val dex = goSearchDexNumber(token) ?: return emptyList()
-        val resolved = goSearchSpeciesName(token, locale)?.trim() ?: return emptyList()
+        val dex = goSearchDexNumber(token, filters) ?: return emptyList()
+        val resolved = goSearchSpeciesName(token, locale, filters)?.trim() ?: return emptyList()
         val prefix = resolved.lowercase(java.util.Locale.ROOT)
         if (prefix.isEmpty()) return emptyList()
         val japaneseScript = resolved.any {
@@ -210,7 +228,7 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
 
     /** A mixed regional Pokédex entry needs an explicit GO form scope before removing tags. */
     fun hasSafeRegionalResetScope(token: String, filters: List<String>): Boolean {
-        val dex = goSearchDexNumber(token) ?: return false
+        val dex = goSearchDexNumber(token, filters) ?: return false
         val regionsByForm = mapOf("alolan" to "alola", "galarian" to "galar",
             "hisuian" to "hisui", "paldean" to "paldea")
         val regions = byId.values.asSequence().filter { dexById[it.id] == dex }
@@ -224,13 +242,15 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
     }
 
     /** A '+' reset is safe only for a fully normal-form family, including ALL descendants. */
-    private fun verifiedGoEvolutionRoot(token: String): Species? {
+    private fun verifiedGoEvolutionRoot(token: String, filters: List<String> = emptyList()): Species? {
         val raw = token.trim()
         if (raw.isBlank() || raw.contains('(') || raw.contains('_')) return null
         val matches = raw.toIntOrNull()?.let { dex ->
             byId.values.filter { dexById[it.id] == dex }
         } ?: byId.values.filter { species ->
             species.japanese == raw || species.englishNames.firstOrNull()?.equals(raw, ignoreCase = true) == true
+        }.ifEmpty {
+            goSearchDexNumber(raw, filters)?.let { dex -> byId.values.filter { dexById[it.id] == dex } }.orEmpty()
         }
         var current = matches.singleOrNull() ?: return null
         val visited = mutableSetOf<String>()
@@ -255,12 +275,16 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
     }
 
     /** Stable internal identity for reset deduplication, independent of input language and dex notation. */
-    fun goSearchEvolutionFamilyKey(token: String): String? =
-        verifiedGoEvolutionRoot(token)?.let { "family_" + dexById[it.id] }
+    fun goSearchEvolutionFamilyKey(token: String, filters: List<String> = emptyList()): String? =
+        verifiedGoEvolutionRoot(token, filters)?.let { "family_" + dexById[it.id] }
 
     /** GO-visible token; locale is mandatory when a numeric species is used. */
-    fun goSearchEvolutionFamilyToken(token: String, locale: java.util.Locale? = null): String? {
-        val root = verifiedGoEvolutionRoot(token) ?: return null
+    fun goSearchEvolutionFamilyToken(
+        token: String,
+        locale: java.util.Locale? = null,
+        filters: List<String> = emptyList(),
+    ): String? {
+        val root = verifiedGoEvolutionRoot(token, filters) ?: return null
         val name = when {
             locale?.language == "ja" -> root.japanese
             locale?.language == "en" -> cleanEnglishSpeciesName(root)

@@ -454,6 +454,30 @@ class OverlayAutoInputTest {
         assertEquals(listOf("Mew&#prev&!shadow&!Mewtwo"), searched)
     }
 
+    @Test fun nidorinaPrevResetWithFemaleNidoranSourceResolvesLocalizedFamilyQuery() {
+        store.importPairs(
+            listOf(
+                OverlayPair("Nidoran&female&0attack&4defense&4hp&cp300", "GLQ300", targetName = "ニドリーナ"),
+                OverlayPair("Nidorina&0attack&4defense&4hp&cp600", "GLQ600", targetName = "ニドリーナ"),
+            )
+        )
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        c.goLocaleProvider = { java.util.Locale.JAPANESE }
+        c.goForegroundForPrev = { true }
+        val searched = mutableListOf<String>()
+        c.prevResetRequester = { query, done ->
+            searched += query
+            done(true, "ok")
+            true
+        }
+        c.openPanel()
+        c.startPrevGroup(0, directlyStarted = true)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            .idleFor(java.time.Duration.ofMillis(100))
+        assertEquals(listOf("+ニドラン♀&female&#prev&!shadow", "+ニドラン♀&#prev&!shadow"), searched)
+    }
+
     @Test fun prevResetLauncherFailureDoesNotBlockAnAlreadyOpenGame() {
         store.importPairs(listOf(OverlayPair("Mew&cp500", "AMew")))
         ShadowSettings.setCanDrawOverlays(true)
