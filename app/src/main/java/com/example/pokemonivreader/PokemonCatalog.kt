@@ -403,6 +403,7 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
                 (observedGender == GenderRecognizer.Gender.UNKNOWN || it.gender == GenderRecognizer.Gender.UNKNOWN || it.gender == observedGender)
         }
         if (compatible.size == 1) return Resolution(compatible.single(), "")
+        canonicalCosmeticSpecies(compatible)?.let { return Resolution(it, "") }
         val genderSplit = candidates.map { it.gender }.distinct().size > 1
         val message = when {
             genderSplit && observedGender == GenderRecognizer.Gender.UNKNOWN -> "性別記号を読み取れずオス／メスを区別できません"
@@ -412,6 +413,30 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
             else -> "タイプだけでは地方・フォルムを区別できません（${observedTypes.joinToString("/")}）"
         }
         return Resolution(null, "$message：${candidates.joinToString { it.displayName }}")
+    }
+
+    private fun canonicalCosmeticSpecies(compatible: List<Species>): Species? {
+        if (compatible.size < 2) return null
+        val groups = listOf(
+            "pikachu" to setOf(
+                "pikachu", "pikachu_5th_anniversary", "pikachu_flying", "pikachu_horizons",
+                "pikachu_kariyushi", "pikachu_libre", "pikachu_pop_star", "pikachu_rock_star",
+                "pikachu_shaymin",
+            ),
+            "tatsugiri_curly" to setOf(
+                "tatsugiri_curly", "tatsugiri_droopy", "tatsugiri_stretchy",
+            ),
+        )
+        val ids = compatible.map { it.id }.toSet()
+        for ((canonicalId, allowedIds) in groups) {
+            if (ids.all { it in allowedIds }) {
+                val target = compatible.firstOrNull { it.id == canonicalId } ?: continue
+                if (compatible.all { it.stats == target.stats && it.types == target.types && it.gender == target.gender }) {
+                    return target
+                }
+            }
+        }
+        return null
     }
 
     /** The selection mode controls only score eligibility; CP and form stay unchanged. */

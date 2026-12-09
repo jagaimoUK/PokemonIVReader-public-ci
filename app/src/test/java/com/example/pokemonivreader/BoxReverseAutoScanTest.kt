@@ -2162,4 +2162,73 @@ class BoxReverseAutoScanTest {
         assertEquals(true, doneResult?.second)
         assertTrue(doneResult!!.first.contains("保存 1 体"))
     }
+
+    @Test fun reviewWithMultipleFormCandidatesAndKnownCpOpensPopupImmediatelyOnFirstAttempt() {
+        val main = Handler(Looper.getMainLooper())
+        var sig = signature(0x44444444)
+        var appraisal = false
+        var captures = 0
+        var reviewCalls = 0
+        var stoppedReason: BoxReverseAutoScan.StopReason? = null
+        var pendingDecision: ((BoxReverseAutoScan.DetailReviewDecision) -> Unit)? = null
+        var doneResult: Pair<String, Boolean>? = null
+
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), appraisal)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                result(BoxReverseAutoScan.BoxPageResult(listOf(BoxGridCpReader.BoxRow(listOf(316), 100)), 400f to 300f))
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                appraisal = true
+                sig = signature(0x55555555)
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = result(true)
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {
+                captures++
+                result(
+                    OverlayIvProcessor.Outcome(
+                        text = "13,10,9 / タイプだけでは地方・フォルムを区別できません：ライチュウ, ライチュウ（アローラ）：要確認として仮保存",
+                        added = false,
+                        displayIv = "13,10,9",
+                        displayCp = cpOverride,
+                        phase = OverlayIvProcessor.Phase.REVIEW,
+                        recordId = "rec-raichu",
+                        formCandidates = listOf("raichu" to "ライチュウ", "raichu_alolan" to "ライチュウ（アローラ）"),
+                    )
+                )
+            }
+            override fun reviewDetail(
+                request: BoxReverseAutoScan.DetailReviewRequest,
+                result: (BoxReverseAutoScan.DetailReviewDecision) -> Unit,
+            ) {
+                reviewCalls++
+                pendingDecision = result
+            }
+            override fun swipeRight(result: (Boolean) -> Unit) = result(true)
+            override fun hint(message: String) {}
+            override fun stopped(stage: BoxReverseAutoScan.Stage, reason: BoxReverseAutoScan.StopReason, saved: Int, collectedCps: Int) {
+                stoppedReason = reason
+            }
+        }
+
+        val scan = BoxReverseAutoScan(main, port) { msg, completed ->
+            doneResult = msg to completed
+        }
+        scan.start()
+        advance(6_000)
+
+        assertEquals(1, captures)
+        assertEquals(1, reviewCalls)
+        assertNull(stoppedReason)
+
+        pendingDecision!!.invoke(BoxReverseAutoScan.DetailReviewDecision.Resolved("ライチュウ（アローラ）", 316))
+        advance(1_000)
+
+        assertEquals(BoxReverseAutoScan.StopReason.COMPLETED, stoppedReason)
+        assertEquals(true, doneResult?.second)
+        assertTrue(doneResult!!.first.contains("保存 1 体"))
+    }
 }

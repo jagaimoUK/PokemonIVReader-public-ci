@@ -114,6 +114,14 @@ class ManualSpeciesTeachingTest {
    }
   }
   dialog.window?.decorView?.let(::collectButtons)
+  fun findListView(v: android.view.View): android.widget.ListView? = when {
+   v is android.widget.ListView -> v
+   v is android.view.ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { findListView(v.getChildAt(it)) }
+   else -> null
+  }
+  val searchList = checkNotNull(dialog.window?.decorView?.let(::findListView))
+  assertEquals(android.view.View.GONE, searchList.visibility)
+  assertEquals(0, searchList.adapter.count)
   org.robolectric.shadows.ShadowToast.reset()
   val femaleBtn = buttons.first { it.text.toString().contains("ニドラン♀") }
   assertTrue(femaleBtn.performClick())
@@ -188,6 +196,35 @@ class ManualSpeciesTeachingTest {
   dialog.window?.decorView?.let(::collect)
   assertTrue(buttonTexts.any { it.contains("ニドラン♂") })
   assertTrue(buttonTexts.any { it.contains("ニドラン♀") })
+  fun findSearchBox(v: android.view.View): android.widget.EditText? = when {
+   v is android.widget.EditText -> v
+   v is android.view.ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { findSearchBox(v.getChildAt(it)) }
+   else -> null
+  }
+  fun findListView(v: android.view.View): android.widget.ListView? = when {
+   v is android.widget.ListView -> v
+   v is android.view.ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { findListView(v.getChildAt(it)) }
+   else -> null
+  }
+  val listBefore = checkNotNull(dialog.window?.decorView?.let(::findListView))
+  assertEquals(android.view.View.GONE, listBefore.visibility)
+  checkNotNull(dialog.window?.decorView?.let(::findSearchBox)).setText("ライチュウ")
+  assertEquals(android.view.View.VISIBLE, listBefore.visibility)
+  assertTrue(listBefore.adapter.count >= 2)
   handle.dismiss()
+ }
+
+ @Test fun cosmeticCostumeFormsAutoResolveWithoutVisualPromptWhileBattleFormsRequireReview() {
+  val c = PokemonCatalog.get(context)
+  val pikachu = c.recognize("ピカチュウ", setOf("electric"), observedTypesComplete = true)
+  assertEquals("pikachu", pikachu.species?.id)
+  val tatsugiri = c.recognize("シャリタツ", setOf("dragon", "water"), observedTypesComplete = true)
+  assertEquals("tatsugiri_curly", tatsugiri.species?.id)
+
+  // Battle/regional forms with different stats or second types must remain unresolved when ambiguous.
+  val raichuAmbig = c.recognize("ライチュウ", setOf("electric"), observedTypesComplete = false)
+  assertNull(raichuAmbig.species)
+  val giratinaAmbig = c.recognize("ギラティナ", setOf("ghost", "dragon"), observedTypesComplete = true)
+  assertNull(giratinaAmbig.species)
  }
 }
