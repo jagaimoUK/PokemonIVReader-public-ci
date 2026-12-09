@@ -1122,8 +1122,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     // Unity's bottom text-entry bar may persist after Android's IME closes.
                     val scene = lastScene
                     val allowed = readback == (generation to expected) && !searchInvalidated &&
-                        gameInForeground() && scene != null && resultsScene(scene) &&
-                        sendObservation?.searchSignature != null
+                        gameInForeground() &&
+                        (scene == null || (!scene.tagList && !scene.rename && !scene.detail))
                     when (val outcome = bottomConfirmation.advance(bottomOk, allowed,
                         sendObservation?.capturedAt ?: 0L)) {
                         GoBottomSearchConfirm.State.ABSENT -> Unit
@@ -1265,7 +1265,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     /** Search for the send tag then dismiss the keyboard, leaving GO on the list.
      * No touch is sent to Pokémon cards, stars, tags or Transfer. */
     private fun showSendLanding(result: (Boolean, String) -> Unit) {
-        beginRequest(Target.SEARCH, "#send&" + SelectionTagPolicy.discardGuards.joinToString("&")) { ok, message ->
+        val sendLandingQuery = "#send&" + SelectionTagPolicy.discardGuards.joinToString("&")
+        beginRequest(Target.SEARCH, sendLandingQuery) { ok, message ->
             if (!ok) { result(false, message); return@beginRequest }
             fun dismiss(attempt: Int) {
                 if (!gameInForeground()) {
@@ -1273,17 +1274,23 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     return
                 }
                 if (!keyboardVisible()) {
-                    result(true, "GOのsendタグ一覧を表示しました。博士送りは手動で確認してください")
-                    return
+                    val bottomOk = nativeGoBottomSearchOk(sendLandingQuery)
+                    if (bottomOk != null && attempt < 2) {
+                        dispatchDetectedTap(Rect(bottomOk.left, bottomOk.top, bottomOk.right, bottomOk.bottom))
+                        main.postDelayed({ dismiss(attempt + 1) }, 500L)
+                        return
+                    }
+                    if (bottomOk == null) {
+                        result(true, "GOのsendタグ一覧を表示しました。博士送りは手動で確認してください")
+                        return
+                    }
                 }
                 if (attempt >= 2) {
-                    result(false, "send検索は入力済みですがキーボードを閉じられませんでした")
+                    result(false, "send検索は入力済みですが検索確定を完了できませんでした")
                     return
                 }
                 if (attempt == 0) submitVerifiedSearch()
-                val native = pressKeyboardControl(search = true, hideOnly = true)
-                if (!native && gameInForeground() && keyboardVisible())
-                    performGlobalAction(GLOBAL_ACTION_BACK)
+                else pressKeyboardControl(search = true, searchOnly = true)
                 main.postDelayed({ dismiss(attempt + 1) }, 650L)
             }
             main.postDelayed({ dismiss(0) }, 300L)
@@ -1632,8 +1639,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 if (visibleNow == false && (bottomOk != null || bottomConfirmation.active)) {
                     val scene = lastScene
                     val allowed = readback == (generation to expected) && !searchInvalidated &&
-                        gameInForeground() && scene != null && resultsScene(scene) &&
-                        (prevObservation?.searchSignature != null || GoWorkflowPolicy.showsPrevSearch(scene, query) || exactNode(expected))
+                        gameInForeground() &&
+                        (scene == null || (!scene.tagList && !scene.rename && !scene.detail))
                     val observation = prevObservation
                     if (!bottomOkConfirmed && !bottomConfirmation.active && nativeBottomOk != null &&
                         allowed && scene != null && observation?.windowCapture == false) {
@@ -1729,8 +1736,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 if (lastHideRequest?.let { now - it < 600L } == true) return
                 lastHideRequest = now
                 if (!gameInForeground() || !keyboardVisible()) return
-                val nativeHide = pressKeyboardControl(search = true, hideOnly = true)
-                traceEvent("PREV_IME_HIDE", "native=$nativeHide back=false")
+                val nativeSubmit = pressKeyboardControl(search = true, searchOnly = true)
+                traceEvent("PREV_IME_HIDE", "native=$nativeSubmit back=false ok_only=true")
             }
             override fun exitSelection(scene: GoWorkflowPolicy.Scene): Boolean =
                 gameInForeground() && !keyboardVisible() && !scene.tagList && !scene.detail &&
@@ -2086,36 +2093,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         }
         if (connection == null && (!(pilot || proof.individual) || proof.generation != generation ||
                 cleanupImeVisibility() != true || focusedSearch == null)) return
-        val submittedAt = proof.submittedAt
-        if (submittedAt != null || now - proof.at >= 480L) {
-            val readyToHide = submittedAt == null || now - submittedAt >= 480L
-            if (!proof.hideRequested && readyToHide) {
-                proof.hideRequested = pressKeyboardControl(search = true, hideOnly = true)
-                if (!proof.hideRequested && Build.VERSION.SDK_INT >= 30 &&
-                    proof.visualHideAttempts < 2 && now - proof.visualHideAt >= 900L) {
-                    val method = if (proof.visualHideAttempts == 0 &&
-                        buttonTemplates.load(GoLearningTarget.IME_DISMISS).isNotEmpty())
-                        GoCleanupKeyboard.Method.LEARNED else GoCleanupKeyboard.Method.VISUAL
-                    proof.visualHideAttempts++
-                    proof.visualHideAt = now
-                    val reqGen = generation
-                    requestCleanupKeyboardVisual(
-                        GoCleanupKeyboard.Control.DISMISS,
-                        method,
-                        inScope = { generation == reqGen && gameInForeground() },
-                        current = { gameInForeground() && keyboardVisible() },
-                    ) { outcome ->
-                        if (generation == reqGen && outcome == Outcome.REQUESTED) {
-                            proof.hideRequested = true
-                        }
-                    }
-                }
-            }
-            if (submittedAt != null) return
-        }
+        if (proof.submittedAt != null) return
         val nativeSearch = connection != null &&
             verifiedEditorInfo?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) == EditorInfo.IME_ACTION_SEARCH
-        val submitted = if (nativeSearch && connection != null) {
+        val submitted = if (nativeSearch) {
             runCatching { connection.performEditorAction(EditorInfo.IME_ACTION_SEARCH) }.isSuccess.also {
                 if (individualWindowPilot != null) traceEvent("SEARCH_SUBMIT", "source=INPUT_CONNECTION accepted=$it")
             }
@@ -2127,10 +2108,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             traceEvent("SEARCH_SUBMIT", "source=ACCESSIBILITY_EDITOR accepted=$accepted")
             accepted || pressKeyboardControl(search = true, searchOnly = true)
         } else {
-            proof.hideRequested = pressKeyboardControl(search = true, hideOnly = true)
-            proof.hideRequested || pressKeyboardControl(search = true)
+            pressKeyboardControl(search = true, searchOnly = true)
         }
-        // Do not repeat a delivered submit. A later observation verifies the result.
+        // Do not repeat a delivered submit or invoke OS hide ('▽'), which leaves GO's bottom OK bar orphaned.
         if (submitted) proof.submittedAt = now
         traceEvent("SUBMIT_SEARCH", "dispatched=$submitted")
     }
@@ -4210,9 +4190,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 GoCleanupScreen.explicitEmpty(scopedList) || GoCleanupScreen.emptyGrid(smallWidth, smallHeight,
                     smallPixels, ((clear?.bottom ?: 0) * smallRatio).roundToInt()) else false
             val bottomConfirmBox = when {
-                cleanup && !keyboard && signature != null ->
+                cleanup && !keyboard ->
                     GoBottomSearchConfirm.find(lines, bitmap.width, bitmap.height)
-                        ?: match(GoLearningTarget.SEARCH_OK, .15f, .40f, 1f, .99f)
+                        ?: if (signature != null) match(GoLearningTarget.SEARCH_OK, .15f, .40f, 1f, .99f) else null
                 needsPrevSearchProof && !keyboard ->
                     GoBottomSearchConfirm.find(lines, bitmap.width, bitmap.height)
                         ?: match(GoLearningTarget.SEARCH_OK, .15f, .40f, 1f, .99f)
