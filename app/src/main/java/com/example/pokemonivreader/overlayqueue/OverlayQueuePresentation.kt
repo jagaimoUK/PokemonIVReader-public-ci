@@ -30,7 +30,13 @@ internal object OverlayQueuePresentation {
 
     private data class Identity(val search: String, val ivs: String, val nickname: String)
     fun build(items: List<OverlayQueueStore.Item>,
-        prevIdentity: (OverlayQueueStore.Item) -> String? = { OverlayCleanupSearch.prevReset(it.search) }
+        prevIdentity: (OverlayQueueStore.Item) -> String? = { OverlayCleanupSearch.prevReset(it.search) },
+    ): List<Step> = build(items, prevIdentity) { OverlayCleanupSearch.base(it.search) }
+
+    internal fun build(
+        items: List<OverlayQueueStore.Item>,
+        prevIdentity: (OverlayQueueStore.Item) -> String?,
+        cleanupBase: (OverlayQueueStore.Item) -> String?,
     ): List<Step> {
         val first = mutableMapOf<Pair<Identity, Int>, Pair<String, OverlayQueueStore.Item>>()
         val cleanup = mutableListOf<Step>()
@@ -70,7 +76,7 @@ internal object OverlayQueuePresentation {
                 }
                 val note = annotation(Step(target, shared = reused))
                 val bases = group.filter { it.nickname.isNotBlank() }
-                    .mapNotNull { OverlayCleanupSearch.base(it.search) }.distinct()
+                    .mapNotNull(cleanupBase).distinct()
                 val commands = bases.flatMap(OverlayCleanupSearch::expressions).filter { expression ->
                     cleanupKeys.add(expression.lowercase(java.util.Locale.ROOT).split('&').sorted().joinToString("&"))
                 }

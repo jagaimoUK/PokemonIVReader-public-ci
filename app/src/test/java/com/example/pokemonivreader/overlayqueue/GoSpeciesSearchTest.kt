@@ -232,4 +232,39 @@ class GoSpeciesSearchTest {
             catalog.goSearchEvolutionFamilyToken("Nidoran", java.util.Locale.ENGLISH, listOf("female")),
         )
     }
+
+    @Test fun cleanupFamilyTokenConsolidatesRegionalAndBranchingLinesWhileFilteringColons() {
+        val rows = org.json.JSONArray()
+        for (fields in listOf(
+            listOf("cubone", "104", "カラカラ", "Cubone", "marowak,marowak_alolan", "normal"),
+            listOf("marowak", "105", "ガラガラ", "Marowak", "", "normal"),
+            listOf("marowak_alolan", "105", "ガラガラ", "Marowak", "", "alolan"),
+            listOf("wooper", "194", "ウパー", "Wooper", "quagsire", "normal"),
+            listOf("wooper_paldean", "194", "ウパー", "Wooper", "clodsire", "paldean"),
+            listOf("clodsire", "980", "ドオー", "Clodsire", "", "normal"),
+            listOf("pichu", "172", "ピチュー", "Pichu", "pikachu", "normal"),
+            listOf("pikachu", "25", "ピカチュウ", "Pikachu", "raichu", "normal"),
+            listOf("pikachu_shaymin", "25", "ピカチュウ", "Pikachu", "raichu", "pikachu_shaymin"),
+            listOf("raichu", "26", "ライチュウ", "Raichu", "", "normal"),
+            listOf("type_null", "772", "タイプ：ヌル", "Type: Null", "", "normal"),
+        )) {
+            val next = fields[4].split(',').filter { it.isNotBlank() }
+            rows.put(org.json.JSONObject()
+                .put("id", fields[0]).put("dex", fields[1].toInt())
+                .put("ja", fields[2]).put("form", fields[5])
+                .put("next", org.json.JSONArray().apply { next.forEach(::put) })
+                .put("stats", org.json.JSONArray().put(1).put(1).put(1))
+                .put("englishNames", org.json.JSONArray().put(fields[3])))
+        }
+        val catalog = com.example.pokemonivreader.PokemonCatalog(rows)
+        assertEquals("+Cubone", catalog.goSearchCleanupFamilyToken("Marowak"))
+        assertEquals("+カラカラ", catalog.goSearchCleanupFamilyToken("Marowak", java.util.Locale.JAPANESE, listOf("alola")))
+        assertEquals("+Pichu", catalog.goSearchCleanupFamilyToken("Raichu"))
+        assertEquals("+ピチュー", catalog.goSearchCleanupFamilyToken("ピカチュウ"))
+        assertEquals("+Wooper", catalog.goSearchCleanupFamilyToken("Clodsire"))
+        assertEquals(listOf("paldea"), catalog.cleanupFamilyRegionalFilters("Clodsire", emptyList()))
+        assertEquals(listOf("!paldea"), catalog.cleanupFamilyRegionalFilters("Wooper", emptyList()))
+        assertEquals("+タイプ：ヌル", catalog.goSearchCleanupFamilyToken("772", java.util.Locale.JAPANESE))
+        assertNull(catalog.goSearchCleanupFamilyToken("772", java.util.Locale.ENGLISH))
+    }
 }

@@ -521,7 +521,13 @@ internal class GoSendWorkflow(
             if (!batch.confirmedDiscard || batch.batchId.isBlank() || batch.query.length !in 1..2000 ||
                 batch.query.any { it.isISOControl() || it in ",;:|" }) return null
             val parts = batch.query.split('&').map(String::trim)
-            if (parts.first().firstOrNull() in listOf('!', '+', '#') || parts.any(String::isEmpty)) return null
+            val head = parts.first()
+            val validPlusCleanup = batch.mode == Mode.OVERLAY_CLEANUP &&
+                head.startsWith('+') && head.length > 1 &&
+                head[1] !in listOf('!', '+', '#') &&
+                head.substring(1).any { !it.isDigit() }
+            if ((!validPlusCleanup && head.firstOrNull() in listOf('!', '+', '#')) ||
+                parts.any(String::isEmpty)) return null
             val guardSet = SelectionTagPolicy.cleanupGuards.toSet()
             val tags = guardSet.map { it.removePrefix("!#") }.toSet()
             val terms = parts.drop(1).map { term ->
