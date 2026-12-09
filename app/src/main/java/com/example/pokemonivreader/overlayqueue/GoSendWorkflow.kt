@@ -67,6 +67,8 @@ internal class GoSendWorkflow(
     private var selectSent = false
     private var selectAllDelivered = false
     private var touchedStar: GoWorkflowPolicy.Box? = null
+    internal val expectedFavoriteBox: GoWorkflowPolicy.Box?
+        get() = touchedStar?.takeIf { stage in setOf(Stage.UNFAVORITE, Stage.CLOSE) }
     private var removed = 0
     private var currentQuery = ""
     private var selectionExitAttempted = false

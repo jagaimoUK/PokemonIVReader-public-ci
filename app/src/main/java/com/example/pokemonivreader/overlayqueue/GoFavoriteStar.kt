@@ -64,7 +64,8 @@ internal object GoFavoriteStar {
 
     /** A visible white outline proves off. A missing yellow match alone is inconclusive. */
     fun findOutline(pixels: IntArray, width: Int, height: Int): GoWorkflowPolicy.Box? =
-        findShape(pixels, width, height, true)
+        findOutlineShape(pixels, width, height, ::white)
+            ?: findOutlineShape(pixels, width, height, ::outlineWhite)
 
     private fun white(argb: Int): Boolean {
         val r = argb shr 16 and 255
@@ -73,25 +74,127 @@ internal object GoFavoriteStar {
         return minOf(r, g, b) >= 219 && maxOf(r, g, b) - minOf(r, g, b) <= 36
     }
 
-    private fun nearEdge(x: Double, y: Double, points: List<Pair<Double, Double>>): Boolean {
+    private fun outlineWhite(argb: Int): Boolean {
+        val r = argb shr 16 and 255
+        val g = argb shr 8 and 255
+        val b = argb and 255
+        return minOf(r, g, b) >= 180 && maxOf(r, g, b) - minOf(r, g, b) <= 55
+    }
+
+    private fun luminance(argb: Int): Double {
+        val r = argb shr 16 and 255
+        val g = argb shr 8 and 255
+        val b = argb and 255
+        return 0.299 * r + 0.587 * g + 0.114 * b
+    }
+
+    private fun nearEdge(x: Double, y: Double, points: List<Pair<Double, Double>>, band: Double = .075): Boolean {
         var last = points.last()
         for (point in points) {
             val dx = point.first - last.first
             val dy = point.second - last.second
             val u = (((x - last.first) * dx + (y - last.second) * dy) / (dx * dx + dy * dy)).coerceIn(0.0, 1.0)
-            if (hypot(x - last.first - u * dx, y - last.second - u * dy) < .075) return true
+            if (hypot(x - last.first - u * dx, y - last.second - u * dy) < band) return true
             last = point
         }
         return false
     }
 
-    private fun findShape(pixels: IntArray, width: Int, height: Int, outline: Boolean): GoWorkflowPolicy.Box? {
+    private fun matchesOutlineEdge(
+        w: Int,
+        h: Int,
+        actualAt: (x: Int, y: Int) -> Boolean,
+        minIoU: Float = .44f,
+    ): Boolean = masks.any { points ->
+        listOf(.055, .075).any { band ->
+            var intersection = 0
+            var union = 0
+            var actualCount = 0
+            var expectedCount = 0
+            for (y in 0 until h) for (x in 0 until w) {
+                val actual = actualAt(x, y)
+                val nx = (x + .5) / w
+                val ny = (y + .5) / h
+                val expected = nearEdge(nx, ny, points, band)
+                if (actual) actualCount++
+                if (expected) expectedCount++
+                if (actual && expected) intersection++
+                if (actual || expected) union++
+            }
+            (union > 0 && intersection >= union * minIoU) ||
+                (actualCount > 0 && expectedCount > 0 &&
+                    intersection >= actualCount * .82f && intersection >= expectedCount * .34f)
+        }
+    }
+
+    /** Confirms an unfavorited outline inside the exact box where the yellow star was just tapped. */
+    fun verifyOutlineAt(pixels: IntArray, width: Int, height: Int, expectedBox: GoWorkflowPolicy.Box): GoWorkflowPolicy.Box? {
+        if (width != GoButtonMatcher.WORK_WIDTH || height !in 400..900 || pixels.size != width * height) return null
+        val l = (expectedBox.left - 2).coerceIn(0, width - 1)
+        val r = (expectedBox.right + 2).coerceIn(l + 1, width)
+        val t = (expectedBox.top - 2).coerceIn(0, height - 1)
+        val b = (expectedBox.bottom + 2).coerceIn(t + 1, height)
+        val w = r - l
+        val h = b - t
+        if (w !in 12..44 || h !in 12..44) return null
+        var yellows = 0
+        var coreLum = 0.0
+        var coreCount = 0
+        for (y in t until b) for (x in l until r) {
+            val argb = pixels[y * width + x]
+            if (yellow(argb)) yellows++
+            val nx = (x - l + .5) / w
+            val ny = (y - t + .5) / h
+            if (kotlin.math.abs(nx - .5) <= .16 && kotlin.math.abs(ny - .5) <= .16) {
+                coreLum += luminance(argb)
+                coreCount++
+            }
+        }
+        val area = w * h
+        if (area == 0 || coreCount == 0 || yellows >= area * .05f) return null
+        val centerThreshold = coreLum / coreCount + 45.0
+        var coreBright = 0
+        var bl = w; var br = -1; var bt = h; var bb = -1
+        val grid = BooleanArray(area) { i ->
+            val lx = i % w
+            val ly = i / w
+            val argb = pixels[(t + ly) * width + l + lx]
+            val pr = argb shr 16 and 255
+            val pg = argb shr 8 and 255
+            val pb = argb and 255
+            val bright = outlineWhite(argb) ||
+                (luminance(argb) >= centerThreshold && luminance(argb) >= 130.0 && maxOf(pr, pg, pb) - minOf(pr, pg, pb) <= 65)
+            val nx = (lx + .5) / w
+            val ny = (ly + .5) / h
+            if (bright) {
+                bl = minOf(bl, lx); br = maxOf(br, lx)
+                bt = minOf(bt, ly); bb = maxOf(bb, ly)
+                if (kotlin.math.abs(nx - .5) <= .16 && kotlin.math.abs(ny - .5) <= .16) coreBright++
+            }
+            bright
+        }
+        val bw = br - bl + 1
+        val bh = bb - bt + 1
+        if (br < bl || bb < bt || bw !in 12..36 || bh !in 12..36 || coreBright > coreCount / 4) return null
+        return expectedBox.takeIf { matchesOutlineEdge(bw, bh, { x, y -> grid[(bt + y) * w + bl + x] }, minIoU = .36f) }
+    }
+
+    private fun findOutlineShape(pixels: IntArray, width: Int, height: Int, color: (Int) -> Boolean): GoWorkflowPolicy.Box? =
+        findShape(pixels, width, height, outline = true, colorOverride = color)
+
+    private fun findShape(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        outline: Boolean,
+        colorOverride: ((Int) -> Boolean)? = null,
+    ): GoWorkflowPolicy.Box? {
         if (width != GoButtonMatcher.WORK_WIDTH || height !in 400..900 || pixels.size != width * height) return null
         val x0 = (width * LEFT).roundToInt()
         val y0 = (height * TOP).roundToInt()
         val rw = width - x0
         val rh = (height * BOTTOM).roundToInt() - y0
-        val color = if (outline) ::white else ::yellow
+        val color = colorOverride ?: if (outline) ::white else ::yellow
         val mask = BooleanArray(rw * rh) { i -> color(pixels[(y0 + i / rw) * width + x0 + i % rw]) }
         val queue = IntArray(mask.size)
         var match: GoWorkflowPolicy.Box? = null
@@ -123,21 +226,26 @@ internal object GoFavoriteStar {
             val w = r - l + 1
             val h = b - t + 1
             val fill = count.toFloat() / (w * h)
-            if (w !in 8..36 || h !in 8..36 || w.toFloat() / h !in .75f..1.35f ||
-                fill !in (if (outline) .15f.. .55f else .30f.. .67f)) continue
+            val minSide = if (outline) 12 else 8
+            if (w !in minSide..36 || h !in minSide..36 || w.toFloat() / h !in .75f..1.35f ||
+                fill !in (if (outline) .10f.. .55f else .30f.. .67f)) continue
             if (outline && color(pixels[(y0 + (t + b) / 2) * width + x0 + (l + r) / 2])) continue
-            val starShape = masks.any { points ->
-                var intersection = 0
-                var union = 0
-                for (y in t..b) for (x in l..r) {
-                    val actual = color(pixels[(y0 + y) * width + x0 + x])
-                    val nx = (x - l + .5) / w
-                    val ny = (y - t + .5) / h
-                    val expected = if (outline) nearEdge(nx, ny, points) else inside(nx, ny, points)
-                    if (actual && expected) intersection++
-                    if (actual || expected) union++
+            val starShape = if (outline) {
+                matchesOutlineEdge(w, h, { x, y -> color(pixels[(y0 + t + y) * width + x0 + l + x]) })
+            } else {
+                masks.any { points ->
+                    var intersection = 0
+                    var union = 0
+                    for (y in t..b) for (x in l..r) {
+                        val actual = color(pixels[(y0 + y) * width + x0 + x])
+                        val nx = (x - l + .5) / w
+                        val ny = (y - t + .5) / h
+                        val expected = inside(nx, ny, points)
+                        if (actual && expected) intersection++
+                        if (actual || expected) union++
+                    }
+                    intersection >= union * .68f
                 }
-                intersection >= union * if (outline) .44f else .68f
             }
             if (starShape) {
                 if (match != null) return null

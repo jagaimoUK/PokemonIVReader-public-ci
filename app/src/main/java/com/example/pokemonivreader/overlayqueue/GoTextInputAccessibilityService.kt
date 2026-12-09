@@ -4124,6 +4124,12 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             fun fromSmall(box: GoWorkflowPolicy.Box) =
                 GoWorkflowPolicy.Box((box.left / smallRatio).roundToInt(), (box.top / smallRatio).roundToInt(),
                     (box.right / smallRatio).roundToInt(), (box.bottom / smallRatio).roundToInt())
+            fun toSmall(displayBox: GoWorkflowPolicy.Box) = GoWorkflowPolicy.Box(
+                (((displayBox.left - frame.displayBounds.left).toFloat() * bitmap.width / frame.displayBounds.width()) * smallRatio).roundToInt(),
+                (((displayBox.top - frame.displayBounds.top).toFloat() * bitmap.height / frame.displayBounds.height()) * smallRatio).roundToInt(),
+                (((displayBox.right - frame.displayBounds.left).toFloat() * bitmap.width / frame.displayBounds.width()) * smallRatio).roundToInt(),
+                (((displayBox.bottom - frame.displayBounds.top).toFloat() * bitmap.height / frame.displayBounds.height()) * smallRatio).roundToInt(),
+            )
             val favoriteOn = if (scanFavoriteStar) {
                 GoFavoriteStar.find(smallPixels, smallWidth, smallHeight)?.let(::fromSmall)
                     ?: match(GoLearningTarget.FAVORITE_STAR, GoFavoriteStar.LEFT, GoFavoriteStar.TOP,
@@ -4134,8 +4140,13 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         GoFavoriteStar.hasYellow(smallPixels, smallWidth, smallHeight, sample)
                     }
             } else null
-            val favoriteOff = if (scanFavoriteStar && favoriteOn == null)
-                GoFavoriteStar.findOutline(smallPixels, smallWidth, smallHeight)?.let(::fromSmall) else null
+            val favoriteOff = if (scanFavoriteStar && favoriteOn == null) {
+                GoFavoriteStar.findOutline(smallPixels, smallWidth, smallHeight)?.let(::fromSmall)
+                    ?: sendWorkflow?.expectedFavoriteBox?.let { expectedDisplay ->
+                        GoFavoriteStar.verifyOutlineAt(smallPixels, smallWidth, smallHeight, toSmall(expectedDisplay))
+                            ?.let { expectedDisplay }
+                    }
+            } else null
             val needsPrevSearchProof = !cleanup && bulkWorkflow?.needsGeometry() == true
             val clear = if ((cleanup || needsPrevSearchProof) && !tagged.detail && !tagged.tagList &&
                 !tagged.rename && !tagged.searchSuggestions && tagged.bulkTag == null)
