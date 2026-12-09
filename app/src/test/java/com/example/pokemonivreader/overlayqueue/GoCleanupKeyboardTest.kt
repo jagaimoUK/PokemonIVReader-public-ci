@@ -99,6 +99,13 @@ class GoCleanupKeyboardTest {
         assertEquals(CleanupKeyboardStatus.Ready, keyboard.advance(false, true, true, true))
     }
 
+    @Test fun externalConfirmationMarksSubmittedReadyEvenAfterEditorClosesWithoutDispatchingIme() {
+        val test = Fixture { _, _ -> Outcome.REQUESTED }
+        test.confirmExternal()
+        assertEquals(CleanupKeyboardStatus.Ready, test.tick(ime = false, exact = false, list = false))
+        assertTrue(test.calls.isEmpty())
+    }
+
     private class Fixture(outcome: (Control, Method) -> Outcome) {
         var now = 0L
         val calls = mutableListOf<Pair<Control, Method>>()
@@ -107,6 +114,7 @@ class GoCleanupKeyboardTest {
             calls += control to method
             done(outcome(control, method))
         }, { event, detail -> logs += "$event $detail" }, {}, { now })
+        fun confirmExternal() = keyboard.confirmExternal()
         fun tick(ime: Boolean = true, exact: Boolean = true, currentIme: Boolean = true, list: Boolean = true) =
             keyboard.advance(ime, exact, currentIme, list)
     }

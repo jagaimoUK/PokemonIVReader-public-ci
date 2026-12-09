@@ -1124,6 +1124,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         GoBottomSearchConfirm.State.ABSENT -> if (visibleNow != false) return CleanupKeyboardStatus.Pending
                         GoBottomSearchConfirm.State.CONFIRMED -> {
                             searchConfirmed = true
+                            keyboard?.confirmExternal()
                             cleanupPreferDisplayCapture = false
                             traceEvent("GO_BOTTOM_OK", "result=confirmed source=${if (nativeBottomOk != null) "native" else "ocr"}")
                             if (visibleNow != false) return CleanupKeyboardStatus.Pending
@@ -1155,7 +1156,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 if (visible && (scene.detail || scene.rename || scene.tagList)) {
                     return CleanupKeyboardStatus.Stopped("検索中に別のGO画面へ切り替わったため、整理を停止しました")
                 }
-                val exactEditor = exactNode(expected) || (visible && verifiedSearchConnection(expected) != null)
+                val exactEditor = exactNode(expected) || (visible && verifiedSearchConnection(expected) != null) ||
+                    (!visible && bottomConfirmation.isConfirmed)
                 val filteredList = resultsScene(scene) && (sendObservation?.searchSignature != null || exactEditor)
                 return (keyboard?.advance(visible, exactEditor, cleanupImeMatchesGameQuery(expected), filteredList)
                     ?: CleanupKeyboardStatus.Stopped("検索入力の確認が失われたため、整理を停止しました"))
@@ -1649,6 +1651,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                             bottomOkConfirmed = true
                             bottomConfirmedAt = observation?.capturedAt
                             searchConfirmed = true
+                            keyboard?.confirmExternal()
                             cleanupPreferDisplayCapture = false
                             traceEvent("GO_BOTTOM_OK", "result=confirmed source=${if (nativeBottomOk != null) "native" else "ocr"}")
                             if (visibleNow != false) return CleanupKeyboardStatus.Pending
@@ -1679,6 +1682,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     return CleanupKeyboardStatus.Stopped("検索中に別のGO画面へ切り替わったため、整理を停止しました")
                 }
                 val exactEditor = exactNode(expected) || (visible && verifiedSearchConnection(expected) != null) ||
+                    (!visible && bottomConfirmation.isConfirmed) ||
                     (!visible && (bottomOkConfirmed || GoWorkflowPolicy.showsPrevSearch(scene, query)))
                 val filteredList = resultsScene(scene) &&
                     (prevObservation?.searchSignature != null || GoWorkflowPolicy.showsPrevSearch(scene, query) || exactEditor)
