@@ -398,4 +398,44 @@ class GoSendWorkflowTest {
             assertTrue(port.queries.isEmpty())
         }
     }
+
+    @Test fun tagPickerWaitsForStableRowAndVerifyRetriesSendAtMostOnce() {
+        val p = Port(cleanupList())
+        val workflow = runOverlay(p)
+        tick(3)
+        show(p, selection(hasSelectAll = false, allSelected = true))
+        assertEquals(GoSendWorkflow.Stage.TAG_PICK, workflow.stage)
+
+        p.delayed = true
+        p.callback = null
+        val slidingSend = GoWorkflowPolicy.Box(60, 560, 140, 595)
+        fun deliver(obs: GoSendWorkflow.Observation) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(450))
+            if (p.callback == null) {
+                workflow.wake()
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            }
+            val cb = checkNotNull(p.callback)
+            p.callback = null
+            cb.invoke(obs)
+        }
+        deliver(GoSendWorkflow.Observation(GoWorkflowPolicy.Scene(tagList = true, tagDone = done), sendRow = slidingSend, sendSelected = false))
+        assertFalse("Mid-animation sliding send row must not be tapped on first observation", slidingSend in p.taps)
+        deliver(picker(false))
+        assertFalse("Shifted send row resets stability without tapping yet", slidingSend in p.taps || send in p.taps)
+        deliver(picker(false))
+        assertEquals("Second consecutive settled frame taps send", 1, p.taps.count { it == send })
+        assertEquals(GoSendWorkflow.Stage.TAG_VERIFY, workflow.stage)
+
+        deliver(picker(false))
+        assertEquals("TAG_VERIFY must retry send at most once when unchecked", 2, p.taps.count { it == send })
+        deliver(picker(false))
+        assertEquals("Repeated unchecked frames must never trigger a third send tap", 2, p.taps.count { it == send })
+        deliver(picker(true))
+        assertEquals(GoSendWorkflow.Stage.TAG_DONE, workflow.stage)
+        deliver(picker(true))
+        assertEquals(done, p.taps.last())
+        assertEquals(GoSendWorkflow.Stage.TAG_RETURN, workflow.stage)
+        workflow.cancel()
+    }
 }

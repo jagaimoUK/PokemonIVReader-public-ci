@@ -73,6 +73,8 @@ internal class GoSendWorkflow(
     private var currentQuery = ""
     private var selectionExitAttempted = false
     private var staleFavoriteRetried = false
+    private var stableSendRow: GoWorkflowPolicy.Box? = null
+    private var tagVerifyRetried = false
     private var waitReason = ""
     private var sceneEvidence = ""
     private var rejectedActions = 0
@@ -133,6 +135,8 @@ internal class GoSendWorkflow(
         sceneEvidence = ""
         rejectedActions = 0
         observationDelay = 400L
+        stableSendRow = null
+        if (next == Stage.TAG_PICK) tagVerifyRetried = false
         trace("STAGE", "from=$from")
     }
 
@@ -238,16 +242,37 @@ internal class GoSendWorkflow(
                 } else await("全選択済みの TAG ボタンを確認できませんでした")
             }
             Stage.TAG_PICK -> {
-                if (!s.tagList || o.sendRow == null) await("タグ画面の send を確認できませんでした")
-                else when (o.sendSelected) {
-                    true -> advance(Stage.TAG_DONE)
-                    false -> if (act("SELECT_SEND") { port.tap(o.sendRow) }) advance(Stage.TAG_VERIFY)
-                    null -> await("send のチェック状態を確認できませんでした")
+                val row = o.sendRow
+                if (!s.tagList || row == null) {
+                    stableSendRow = null
+                    await("タグ画面の send を確認できませんでした")
+                } else {
+                    val prev = stableSendRow
+                    val settled = prev != null &&
+                        kotlin.math.abs(prev.cx - row.cx) <= 4 &&
+                        kotlin.math.abs(prev.cy - row.cy) <= 4
+                    if (!settled) {
+                        stableSendRow = row
+                        observationDelay = 300L
+                        await("タグ一覧の表示安定を確認しています")
+                    } else when (o.sendSelected) {
+                        true -> advance(Stage.TAG_DONE)
+                        false -> if (act("SELECT_SEND") { port.tap(row) }) advance(Stage.TAG_VERIFY)
+                        null -> await("send のチェック状態を確認できませんでした")
+                    }
                 }
             }
             Stage.TAG_VERIFY -> {
-                if (s.tagList && o.sendRow != null && o.sendSelected == true) advance(Stage.TAG_DONE)
-                else await("send にチェックが入ったことを確認できませんでした")
+                when {
+                    s.tagList && o.sendRow != null && o.sendSelected == true -> advance(Stage.TAG_DONE)
+                    s.tagList && o.sendRow != null && o.sendSelected == false && !tagVerifyRetried -> {
+                        tagVerifyRetried = true
+                        if (port.tap(o.sendRow)) trace("ACTION", "operation=SELECT_SEND accepted=true retry=1")
+                        observationDelay = 400L
+                        await("send にチェックが入ったことを確認できませんでした")
+                    }
+                    else -> await("send にチェックが入ったことを確認できませんでした")
+                }
             }
             Stage.TAG_DONE -> {
                 if (s.tagList && o.sendRow != null && o.sendSelected == true && s.tagDone != null) {
