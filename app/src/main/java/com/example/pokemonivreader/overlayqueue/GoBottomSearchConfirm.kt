@@ -8,18 +8,28 @@ import com.example.pokemonivreader.overlayqueue.GoWorkflowPolicy.normalized
 internal object GoBottomSearchConfirm {
     enum class State { ABSENT, PENDING, CONFIRMED, STOPPED }
 
-    fun find(lines: List<Line>, width: Int, height: Int): Box? {
+    fun find(lines: List<Line>, width: Int, height: Int, imeTop: Int = height): Box? {
         if (width <= 0 || height <= 0) return null
-        val minY = (height * .925f).toInt()
+        val cappedBottom = imeTop.coerceIn(0, height)
+        val minY = if (cappedBottom < height) {
+            (cappedBottom - height * .14f).toInt().coerceAtLeast((height * .35f).toInt())
+        } else {
+            (height * .925f).toInt()
+        }
+        val maxY = if (cappedBottom < height) {
+            (cappedBottom + height * .02f).toInt().coerceAtMost(height)
+        } else {
+            height
+        }
         val ok = lines.filter { line ->
             val b = line.box
             normalized(line.text) in setOf("ok", "確定", "完了") &&
-                b.cx >= (width * .80f).toInt() && b.cy >= minY &&
-                b.left >= 0 && b.top >= 0 && b.right <= width && b.bottom <= height
+                b.cx >= (width * .80f).toInt() && b.cy in minY..maxY &&
+                b.left >= 0 && b.top >= 0 && b.right <= width && b.bottom <= maxY
         }.map { it.box }.distinct()
         // A bare bottom-right OK could belong to an unrelated dialog.
         val textField = lines.any { line ->
-            line.box.cy >= minY && line.box.cx < (width * .79f).toInt() &&
+            line.box.cy in minY..maxY && line.box.cx < (width * .79f).toInt() &&
                 line.text.length >= 5 && (line.text.contains('&') || line.text.contains('#'))
         }
         return ok.singleOrNull()?.takeIf { textField }
@@ -35,6 +45,7 @@ internal object GoBottomSearchConfirm {
         private var lastFrame: Long? = null
         private var confirmed = false
         val active get() = sentAt != null && !confirmed
+        val isConfirmed get() = confirmed
 
         fun advance(ok: Box?, verifiedSearch: Boolean, capturedAt: Long): State {
             if (!verifiedSearch) return State.STOPPED

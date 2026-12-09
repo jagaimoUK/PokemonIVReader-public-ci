@@ -5,8 +5,9 @@ internal object SelectionTagPolicy {
     const val PREV = "prev"
     const val SUBPREV = "subprev"
     const val TALLEST = "tallest"
+    const val REMOTE_TRADE = "remote trade"
     val protectedTags = listOf(PREV, SUBPREV)
-    val discardGuards = (protectedTags + listOf("curr", TALLEST)).map { "!#$it" }
+    val discardGuards = (protectedTags + listOf("curr", TALLEST, REMOTE_TRADE)).map { "!#$it" }
     val cleanupGuards = discardGuards + "!#${GoHoldSearch.TAG}"
 
     fun cleanupSearchWithGuards(search: String, extra: List<String> = emptyList()): String {

@@ -32,6 +32,36 @@ class GoBottomSearchConfirmTest {
         assertEquals(1, taps)
     }
 
+    @Test fun findsBottomBarDirectlyAboveOpenImeWhenKeyboardIsShown() {
+        val aboveImeOk = Box(980, 1430, 1180, 1545)
+        val aboveImeQuery = Line("&!#curr&!#tallest&!#pending&!#send", Box(20, 1430, 920, 1545))
+        assertEquals(
+            aboveImeOk,
+            GoBottomSearchConfirm.find(
+                listOf(
+                    Line("!#curr&!#tallest&!#pending&!#send", Box(280, 380, 900, 440)),
+                    aboveImeQuery,
+                    Line("OK", aboveImeOk),
+                ),
+                width = 1220,
+                height = 2712,
+                imeTop = 1567,
+            ),
+        )
+        // Rejects OK inside keyboard below imeTop or way up near the top bar.
+        assertNull(
+            GoBottomSearchConfirm.find(
+                listOf(
+                    aboveImeQuery,
+                    Line("OK", Box(980, 1900, 1180, 2000)),
+                ),
+                width = 1220,
+                height = 2712,
+                imeTop = 1567,
+            ),
+        )
+    }
+
     @Test fun unknownSearchOrUnchangedBarFailsClosed() {
         var ticks = 0L
         var taps = 0

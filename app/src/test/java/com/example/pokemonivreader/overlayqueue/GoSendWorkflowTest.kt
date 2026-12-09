@@ -23,7 +23,7 @@ class GoSendWorkflowTest {
     private val close=GoWorkflowPolicy.Box(140,650,180,690)
     private val unfavorite=GoWorkflowPolicy.Box(200,300,300,340)
     private val star=GoWorkflowPolicy.Box(280,20,310,50)
-    private val cleanup="Mew&!#prev&!shadow&!#curr&!#subprev&!#tallest&!#pending"
+    private val cleanup="Mew&!#prev&!shadow&!#curr&!#subprev&!#tallest&!#remote trade&!#pending"
     private fun list(n:Int=2,keyboard:Boolean=false)=GoSendWorkflow.Observation(GoWorkflowPolicy.Scene(list=true,count=n,
         cards=if(n==0)emptyList()else listOf(GoWorkflowPolicy.Card(500,card,"Mew")),width=320,height=711,keyboard=keyboard))
     private class Port(var o:GoSendWorkflow.Observation):GoSendWorkflow.Port {
@@ -60,8 +60,12 @@ class GoSendWorkflowTest {
             keyboardRequests += query
             return keyboardStatus
         }
+        var selectAllUpdatesScene = true
         override fun selectAll(box: GoWorkflowPolicy.Box, completed: (Boolean) -> Unit): Boolean {
             taps += box
+            if (selectAllCompleted && selectAllUpdatesScene) {
+                o = o.copy(scene = o.scene.copy(selectAll = null), allSelected = true)
+            }
             completed(selectAllCompleted)
             return true
         }
@@ -89,8 +93,8 @@ class GoSendWorkflowTest {
         if(!already){assertEquals(1,p.taps.count{it==send});tick(2);assertFalse(p.taps.contains(done))
             p.o=p.o.copy(sendSelected=true);tick(2)}
         assertEquals(done,p.taps.last());p.o=list();tick(3)
-        assertTrue(p.queries.contains("Mew&0attack&3defense&4hp&cp500&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#pending&#send"))
-        assertEquals("Mew&0attack&3defense&4hp&cp500&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#pending&#send&favorite",p.queries.last())
+        assertTrue(p.queries.contains("Mew&0attack&3defense&4hp&cp500&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#remote trade&!#pending&#send"))
+        assertEquals("Mew&0attack&3defense&4hp&cp500&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#remote trade&!#pending&#send&favorite",p.queries.last())
         return w
     }
     @Test fun exactSendUncheckedIsAddedOnceThenVerifiedBeforeDone(){val p=Port(list());val w=bulk(p);assertEquals(1,p.taps.count{it==send});w.cancel()}
@@ -117,7 +121,7 @@ class GoSendWorkflowTest {
     @Test fun invalidConfirmationQueriesAndObsoleteBatchesNeverAct(){
         for(q in listOf("Mew,Mewtwo&cp500","Mew;cp500","Mew:cp500","Mew|cp500","#send","Mew&#send","favorite","Mew","Mew&cp500","Mew&0attack&3defense&cp500",""))
             assertNull(q,GoSendWorkflow.Batch(q,"batch",true).protectedQuery)
-        assertEquals("Mew&0attack&3defense&4hp&cp500&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#pending",GoSendWorkflow.Batch("Mew&0attack&3defense&4hp&cp500&favorite","batch",true).protectedQuery)
+        assertEquals("Mew&0attack&3defense&4hp&cp500&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#remote trade&!#pending",GoSendWorkflow.Batch("Mew&0attack&3defense&4hp&cp500&favorite","batch",true).protectedQuery)
         val p=Port(list());val r=mutableListOf<Boolean>();run(p,r,false);tick();assertEquals(listOf(false),r);assertTrue(p.queries.isEmpty())
         val other=Port(list());val w=run(other);other.current=false;tick();assertEquals(GoSendWorkflow.Stage.STOPPED,w.stage);assertTrue(other.held.isEmpty())
     }
@@ -141,7 +145,7 @@ class GoSendWorkflowTest {
     @Test fun partiallyTaggedResumeSelectsOnlyUntaggedPartitionAndVerifiesWholeBatch() {
         val p=Port(list());p.onEnter={q->p.o=if(q.endsWith("&!#send"))list(1)else if(q.endsWith("&favorite"))list(0)else list(2)}
         val w=run(p);tick(6)
-        assertTrue(p.queries.contains("Mew&0attack&3defense&4hp&cp500&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#pending&!#send"))
+        assertTrue(p.queries.contains("Mew&0attack&3defense&4hp&cp500&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#remote trade&!#pending&!#send"))
         p.o=GoSendWorkflow.Observation(GoWorkflowPolicy.Scene(selectAll=all));tick()
         p.o=GoSendWorkflow.Observation(GoWorkflowPolicy.Scene(selectedCount=1,bulkTag=tag));tick(2)
         assertTrue(p.taps.contains(tag))
@@ -273,6 +277,38 @@ class GoSendWorkflowTest {
         assertTrue(p.stopReason.contains("SELECT ALL"))
     }
 
+    @Test fun selectAllRetriesOnceAfterSettleAndOpensTagsOnlyWhenAllSelected() {
+        val p = Port(cleanupList()).apply { selectAllUpdatesScene = false }
+        val workflow = runOverlay(p)
+        tick(3)
+        show(p, selection(hasSelectAll = true, allSelected = false), ticks = 1)
+        assertEquals(listOf(all), p.taps)
+        assertEquals(GoSendWorkflow.Stage.SELECT_ALL, workflow.stage)
+
+        // First frame after tap is a settle check to avoid toggling DESELECT ALL prematurely.
+        tick(1)
+        assertEquals(listOf(all), p.taps)
+        assertEquals(GoSendWorkflow.Stage.SELECT_ALL, workflow.stage)
+
+        // Second frame with SELECT ALL still visible triggers a single retry.
+        p.selectAllUpdatesScene = true
+        tick(3)
+        assertEquals(listOf(all, all, tag), p.taps)
+        assertEquals(GoSendWorkflow.Stage.TAG_PICK, workflow.stage)
+        workflow.cancel()
+    }
+
+    @Test fun selectAllNeverOpensTagsOnSingleCardWhenAllSelectedRemainsFalse() {
+        val p = Port(cleanupList()).apply { selectAllUpdatesScene = false }
+        val workflow = runOverlay(p)
+        tick(3)
+        show(p, selection(hasSelectAll = true, allSelected = false))
+        tick(62)
+        assertEquals(listOf(all, all), p.taps)
+        assertEquals(GoSendWorkflow.Stage.STOPPED, workflow.stage)
+        assertTrue(p.stopReason.contains("すべての個体が選択された"))
+    }
+
     @Test fun incompleteTagResultBlocksFavoritesAfterCompletedGestures() {
         val p = Port(cleanupList())
         val workflow = tagCleanup(p)
@@ -384,8 +420,8 @@ class GoSendWorkflowTest {
         for (query in forms) {
             val overlay = GoSendWorkflow.Batch(query, "batch", true, GoSendWorkflow.Mode.OVERLAY_CLEANUP)
             val discard = GoSendWorkflow.Batch("$query&0attack&3defense&4hp&cp500", "batch", true)
-            assertEquals("$query&!#prev&!#subprev&!#curr&!#tallest&!#pending", overlay.protectedQuery)
-            assertEquals("$query&0attack&3defense&4hp&cp500&!#prev&!#subprev&!#curr&!#tallest&!#pending",
+            assertEquals("$query&!#prev&!#subprev&!#curr&!#tallest&!#remote trade&!#pending", overlay.protectedQuery)
+            assertEquals("$query&0attack&3defense&4hp&cp500&!#prev&!#subprev&!#curr&!#tallest&!#remote trade&!#pending",
                 discard.protectedQuery)
         }
     }
@@ -393,9 +429,9 @@ class GoSendWorkflowTest {
     @Test fun safeProtectionIsSupplementedAndUnsupportedProtectionHoldsBeforeAnyInput() {
         fun overlay(query: String) = GoSendWorkflow.Batch(query, "batch", true, GoSendWorkflow.Mode.OVERLAY_CLEANUP)
         val query = "36&!prev&!#prev&!shadow&!curr"
-        assertEquals("36&!#prev&!shadow&!#curr&!#subprev&!#tallest&!#pending", overlay(query).protectedQuery)
+        assertEquals("36&!#prev&!shadow&!#curr&!#subprev&!#tallest&!#remote trade&!#pending", overlay(query).protectedQuery)
         val plusCleanup = overlay("+Bulbasaur&!shadow")
-        assertEquals("+Bulbasaur&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#pending", plusCleanup.protectedQuery)
+        assertEquals("+Bulbasaur&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#remote trade&!#pending", plusCleanup.protectedQuery)
         assertNull(GoSendWorkflow.Batch("+Bulbasaur&0attack&3defense&4hp&cp500", "batch", true).protectedQuery)
         for (unsafe in listOf("36&shadow&!shadow", "36&!shadow&#curr", "36&!shadow&!#send",
             "+36&!shadow", "+&!shadow", "++Bulbasaur&!shadow", "+#prev&!shadow",
