@@ -3773,18 +3773,27 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 bitmap.recycle(); result(null); return@captureGameScreen
             }
             visionWorker.execute {
+                var blocked = false
                 val match = try {
-                    val templates = buttonTemplates.load(GoLearningTarget.SEARCH)
-                    val image = GoButtonTemplateStore.gray(bitmap)
-                    val ratio = image.width.toFloat() / bitmap.width
-                    val region = GoButtonMatcher.Box(0, 0, image.width, (image.height * .32f).toInt())
-                    val detected = GoButtonMatcher.detect(image, templates, region = region, minScore = .88f)
-                        ?: GoButtonMatcher.detect(image, templates, dense = true, minScore = .82f)
-                        ?: GoButtonMatcher.detect(image, templates, contrastInvariant = true, dense = true, minScore = .82f)
-                    detected?.box?.let { b ->
-                        Rect((b.left / ratio).toInt(), (b.top / ratio).toInt(),
-                            (b.right / ratio).toInt(), (b.bottom / ratio).toInt())
-                    }
+                    val ocv = GoSearchShape.detect(bitmap)
+                    if (ocv.box != null) {
+                        Rect(ocv.box.left, ocv.box.top, ocv.box.right, ocv.box.bottom)
+                    } else if (ocv.reason == "competing_candidate") {
+                        blocked = true
+                        null
+                    } else if (ocv.reason in setOf("opencv_unavailable", "opencv_error")) {
+                        val templates = buttonTemplates.load(GoLearningTarget.SEARCH)
+                        val image = GoButtonTemplateStore.gray(bitmap)
+                        val ratio = image.width.toFloat() / bitmap.width
+                        val region = GoButtonMatcher.Box(0, 0, image.width, (image.height * .32f).toInt())
+                        val detected = GoButtonMatcher.detect(image, templates, region = region, minScore = .88f)
+                            ?: GoButtonMatcher.detect(image, templates, dense = true, minScore = .82f)
+                            ?: GoButtonMatcher.detect(image, templates, contrastInvariant = true, dense = true, minScore = .82f)
+                        detected?.box?.let { b ->
+                            Rect((b.left / ratio).toInt(), (b.top / ratio).toInt(),
+                                (b.right / ratio).toInt(), (b.bottom / ratio).toInt())
+                        }
+                    } else null
                 } catch (_: Exception) { null }
                 main.post {
                     if (requestId != generation || !gameInForeground() || keyboardVisible() ||
@@ -3794,6 +3803,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     } else if (match != null) {
                         val displayMatch = frame.toDisplay(match)
                         bitmap.recycle(); result(displayMatch)
+                    } else if (blocked) {
+                        bitmap.recycle(); result(null)
                     } else {
                         // OCR receives unobstructed GO pixels as well.
                         detectOcrSearchTrigger(frame, requestId, capturedAt, result)
