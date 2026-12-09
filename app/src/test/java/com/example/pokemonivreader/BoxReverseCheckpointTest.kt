@@ -112,4 +112,28 @@ class BoxReverseCheckpointTest {
         assertTrue(checkpoint.clear())
         assertEquals(state, checkpoint.loadArchived())
     }
+
+    @Test fun archiveHistoryRetainsTwoEntriesDeduplicatesAndRestoresCleanly() {
+        val first = BoxReverseCheckpoint.State(listOf(1000, 900), cpIndex = 1, saved = 0)
+        val second = BoxReverseCheckpoint.State(listOf(1500, 1200, 900), cpIndex = 1, saved = 1)
+        val third = BoxReverseCheckpoint.State(listOf(2000, 1800, 1600, 1400), cpIndex = 2, saved = 1)
+        assertTrue(checkpoint.archive(first))
+        // Archiving duplicate snapshot keeps existing slot without crowding history.
+        assertTrue(checkpoint.archive(first))
+        assertEquals(1, checkpoint.loadArchivedHistory().size)
+
+        assertTrue(checkpoint.archive(second))
+        assertTrue(checkpoint.archive(third))
+        val history = checkpoint.loadArchivedHistory()
+        assertEquals(2, history.size)
+        assertEquals(third, history[0].state)
+        assertEquals(second, history[1].state)
+
+        val restored = checkpoint.restoreArchived(1)
+        assertEquals(second, restored)
+        assertEquals(second, checkpoint.load())
+        val remainingHistory = checkpoint.loadArchivedHistory()
+        assertEquals(1, remainingHistory.size)
+        assertEquals(third, remainingHistory[0].state)
+    }
 }

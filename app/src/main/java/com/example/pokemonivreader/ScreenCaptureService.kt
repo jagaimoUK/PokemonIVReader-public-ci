@@ -587,7 +587,8 @@ class ScreenCaptureService : Service() {
             this,
             autoRead = { startUnifiedAutomation(automation = ReaderQuickMenuPopup.isAutoSelectionEnabled(this)) },
             resumeAutoRead = { startAutomaticReading(automation = ReaderQuickMenuPopup.isAutoSelectionEnabled(this), resume = true) },
-            boxRead = ::startBoxReverseReading,
+            boxRead = ::confirmOrStartBoxReverseReading,
+            restoreBoxHistory = ::showBoxHistoryRestoreDialog,
             manageDifficultSpecies = ::showManageDifficultSpeciesDialog,
             setCatchEnabled = ::setCatchTrialEnabled,
             teachCatchSample = ::teachCatchSample,
@@ -961,69 +962,185 @@ class ScreenCaptureService : Service() {
         val checkpoint = BoxReverseCheckpoint(this)
         val boxSaved = checkpoint.load()
         if (boxSaved != null && android.provider.Settings.canDrawOverlays(this)) {
-            val density = resources.displayMetrics.density
-            fun dp(v: Int) = (v * density + 0.5f).toInt()
-            lateinit var dialog: AlertDialog
-            fun choiceButton(label: String, color: Int, onClick: () -> Unit) = TextView(this).apply {
-                text = label
-                textSize = 13f
-                gravity = Gravity.CENTER
-                minHeight = dp(42)
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-                setTextColor(Color.WHITE)
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-                background = GradientDrawable().apply {
-                    setColor(color)
-                    cornerRadius = dp(12).toFloat()
-                }
-                setOnClickListener {
-                    dialog.dismiss()
-                    onClick()
-                }
+            showExistingBoxDialog(
+                checkpoint = checkpoint,
+                boxSaved = boxSaved,
+                startFreshLabel = "退避して最初から新しく読み取る",
+            ) {
+                launchUnifiedScreenDetection(automation)
             }
-            val body = android.widget.LinearLayout(this).apply {
-                orientation = android.widget.LinearLayout.VERTICAL
-                setPadding(dp(18), dp(10), dp(18), dp(4))
-                addView(
-                    TextView(this@ScreenCaptureService).apply {
-                        text = "${boxSaved.progressSummary()}\n次: ${boxSaved.nextTargetLabel()}\n\n操作を選んでください。"
-                        textSize = 13f
-                        setTextColor(Color.rgb(45, 58, 52))
-                    },
-                    android.widget.LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) },
-                )
-                addView(
-                    choiceButton("続きから再開", Color.rgb(46, 139, 87)) {
-                        startBoxReverseReading(boxSaved.toResumeState())
-                    },
-                    android.widget.LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) },
-                )
-                addView(
-                    choiceButton("最初から新しく読み取る", Color.rgb(66, 98, 128)) {
-                        checkpoint.archive(boxSaved)
-                        checkpoint.clear()
-                        clearBoxReferenceCache()
-                        launchUnifiedScreenDetection(automation)
-                    },
-                    android.widget.LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) },
-                )
-                addView(
-                    choiceButton("CPリストをリセット", Color.rgb(122, 60, 60)) {
-                        resetSavedBoxList(checkpoint)
-                    },
-                    android.widget.LinearLayout.LayoutParams(-1, -2),
-                )
-            }
-            dialog = AlertDialog.Builder(this)
-                .setTitle("ボックスCPの結果が保持されています")
-                .setView(body)
-                .setNegativeButton("キャンセル", null)
-                .create()
-            dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
-            dialog.show()
             return
         }
         launchUnifiedScreenDetection(automation)
+    }
+
+    private fun confirmOrStartBoxReverseReading() {
+        val checkpoint = BoxReverseCheckpoint(this)
+        val boxSaved = checkpoint.load()
+        if (boxSaved != null && android.provider.Settings.canDrawOverlays(this)) {
+            showExistingBoxDialog(
+                checkpoint = checkpoint,
+                boxSaved = boxSaved,
+                startFreshLabel = "退避して最初からCPを読み取る",
+            ) {
+                startBoxReverseReading(null)
+            }
+            return
+        }
+        startBoxReverseReading()
+    }
+
+    private fun showExistingBoxDialog(
+        checkpoint: BoxReverseCheckpoint,
+        boxSaved: BoxReverseCheckpoint.State,
+        startFreshLabel: String,
+        onStartFresh: () -> Unit,
+    ) {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density + 0.5f).toInt()
+        lateinit var dialog: AlertDialog
+        fun choiceButton(label: String, color: Int, onClick: () -> Unit) = TextView(this).apply {
+            text = label
+            textSize = 13f
+            gravity = Gravity.CENTER
+            minHeight = dp(42)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            background = GradientDrawable().apply {
+                setColor(color)
+                cornerRadius = dp(12).toFloat()
+            }
+            setOnClickListener {
+                dialog.dismiss()
+                onClick()
+            }
+        }
+        val resumeLabel = if (boxSaved.collectingCps) {
+            "CP収集を続きから再開（取得 ${boxSaved.collectedCps.size}件）"
+        } else {
+            val cpSuffix = boxSaved.nextCp?.let { "・CP$it" }.orEmpty()
+            "個体値（${boxSaved.currentOrdinal}/${boxSaved.total}体目$cpSuffix）から再開"
+        }
+        val history = checkpoint.loadArchivedHistory()
+        val body = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(18), dp(10), dp(18), dp(4))
+            addView(
+                TextView(this@ScreenCaptureService).apply {
+                    text = "${boxSaved.progressSummary()}\n次: ${boxSaved.nextTargetLabel()}\n\n操作を選んでください。"
+                    textSize = 13f
+                    setTextColor(Color.rgb(45, 58, 52))
+                },
+                android.widget.LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) },
+            )
+            addView(
+                choiceButton(resumeLabel, Color.rgb(46, 139, 87)) {
+                    startBoxReverseReading(boxSaved.toResumeState())
+                },
+                android.widget.LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) },
+            )
+            addView(
+                choiceButton(startFreshLabel, Color.rgb(66, 98, 128)) {
+                    checkpoint.archive(boxSaved)
+                    checkpoint.clear()
+                    clearBoxReferenceCache()
+                    onStartFresh()
+                },
+                android.widget.LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) },
+            )
+            if (history.isNotEmpty()) {
+                addView(
+                    choiceButton("過去のCP履歴から復元（${history.size}件）", Color.rgb(58, 86, 112)) {
+                        showBoxHistoryRestoreDialog()
+                    },
+                    android.widget.LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) },
+                )
+            }
+            addView(
+                choiceButton("CPリストをリセット（履歴に退避）", Color.rgb(122, 60, 60)) {
+                    resetSavedBoxList(checkpoint)
+                },
+                android.widget.LinearLayout.LayoutParams(-1, -2),
+            )
+        }
+        dialog = AlertDialog.Builder(this)
+            .setTitle("ボックスCPの結果が保持されています")
+            .setView(body)
+            .setNegativeButton("キャンセル", null)
+            .create()
+        dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        dialog.show()
+    }
+
+    private fun showBoxHistoryRestoreDialog() {
+        val checkpoint = BoxReverseCheckpoint(this)
+        val history = checkpoint.loadArchivedHistory()
+        if (history.isEmpty()) {
+            updateNotification("復元できるCP履歴がありません")
+            return
+        }
+        if (!android.provider.Settings.canDrawOverlays(this)) return
+        val density = resources.displayMetrics.density
+        fun dp(v: Int) = (v * density + 0.5f).toInt()
+        lateinit var dialog: AlertDialog
+        val body = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(18), dp(10), dp(18), dp(4))
+            addView(
+                TextView(this@ScreenCaptureService).apply {
+                    text = "元に戻したい過去のCPリストを選択してください（直近2件）。"
+                    textSize = 12.5f
+                    setTextColor(Color.rgb(45, 58, 52))
+                },
+                android.widget.LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) },
+            )
+            history.forEachIndexed { idx, entry ->
+                val btn = TextView(this@ScreenCaptureService).apply {
+                    text = "履歴${idx + 1}: ${entry.historyLabel()}"
+                    textSize = 12.5f
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    setTextColor(Color.WHITE)
+                    background = GradientDrawable().apply {
+                        setColor(Color.rgb(58, 86, 112))
+                        cornerRadius = dp(12).toFloat()
+                    }
+                    setOnClickListener {
+                        dialog.dismiss()
+                        val restored = checkpoint.restoreArchived(idx)
+                        if (restored == null) {
+                            updateNotification("CP履歴の復元に失敗しました")
+                            return@setOnClickListener
+                        }
+                        clearBoxReferenceCache()
+                        updateNotification("過去のCPリストを復元しました（${restored.nextTargetLabel()}）")
+                        val popup = resumePopup ?: ReaderResumePopup(this@ScreenCaptureService).also { resumePopup = it }
+                        popup.showBoxResume(
+                            state = restored,
+                            stopReasonText = "履歴から復元しました。状態を確認して再開できます。",
+                            onResume = { target -> startBoxReverseReading(target.toResumeState()) },
+                            onReset = { resetSavedBoxList(checkpoint) },
+                            onRestart = {
+                                checkpoint.archive(restored)
+                                checkpoint.clear()
+                                clearBoxReferenceCache()
+                                startBoxReverseReading(null)
+                            },
+                        )
+                    }
+                }
+                addView(btn, android.widget.LinearLayout.LayoutParams(-1, -2).apply {
+                    if (idx < history.lastIndex) bottomMargin = dp(8)
+                })
+            }
+        }
+        dialog = AlertDialog.Builder(this)
+            .setTitle("過去のCPリスト履歴")
+            .setView(body)
+            .setNegativeButton("閉じる", null)
+            .create()
+        dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        dialog.show()
     }
 
     private fun resetSavedBoxList(checkpoint: BoxReverseCheckpoint) {
@@ -1035,7 +1152,8 @@ class ScreenCaptureService : Service() {
         }
         resumePopup?.dismiss()
         clearBoxReferenceCache()
-        val message = if (checkpoint.clear()) "CPリストをリセットしました" else "CPリストをリセットできませんでした"
+        checkpoint.load()?.let { checkpoint.archive(it) }
+        val message = if (checkpoint.clear()) "CPリストを履歴へ退避してリセットしました" else "CPリストをリセットできませんでした"
         updateNotification(message)
     }
 
@@ -1361,6 +1479,7 @@ class ScreenCaptureService : Service() {
 
             override fun resetCpList(): Boolean {
                 clearBoxReferenceCache()
+                boxCheckpoint.load()?.let { boxCheckpoint.archive(it) }
                 return boxCheckpoint.clear()
             }
 

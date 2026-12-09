@@ -78,13 +78,45 @@ internal class BoxReverseCheckpoint(context: Context) {
         }
     }
 
+    data class ArchivedEntry(
+        val state: State,
+        val archivedAtMs: Long,
+    ) {
+        fun historyLabel(): String {
+            val time = java.text.SimpleDateFormat("MM/dd HH:mm", java.util.Locale.JAPAN)
+                .format(java.util.Date(archivedAtMs))
+            return "$time・${state.progressSummary()}\n次: ${state.nextTargetLabel()}"
+        }
+    }
+
     fun load(): State? = loadFromKey(KEY)
 
-    fun loadArchived(): State? = loadFromKey(ARCHIVED_KEY)
+    fun loadArchived(): State? =
+        loadArchivedHistory().firstOrNull()?.state ?: loadFromKey(ARCHIVED_KEY)
+
+    fun loadArchivedHistory(): List<ArchivedEntry> {
+        val raw = prefs.getString(ARCHIVED_HISTORY_KEY, null)
+        if (!raw.isNullOrBlank()) {
+            val parsed = runCatching {
+                val arr = JSONArray(raw)
+                (0 until arr.length()).mapNotNull { idx ->
+                    val wrapper = arr.optJSONObject(idx) ?: return@mapNotNull null
+                    val stateObj = wrapper.optJSONObject("state") ?: return@mapNotNull null
+                    val state = parseState(stateObj) ?: return@mapNotNull null
+                    ArchivedEntry(state, wrapper.optLong("archivedAtMs", 0L))
+                }.take(MAX_ARCHIVE_HISTORY)
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return loadFromKey(ARCHIVED_KEY)?.let { listOf(ArchivedEntry(it, 0L)) } ?: emptyList()
+    }
 
     private fun loadFromKey(key: String): State? = runCatching {
         val raw = prefs.getString(key, null) ?: return null
-        val obj = JSONObject(raw)
+        parseState(JSONObject(raw))
+    }.getOrNull()
+
+    private fun parseState(obj: JSONObject): State? = runCatching {
         val arr = obj.getJSONArray("cps")
         val cps = List(arr.length()) { idx ->
             if (arr.isNull(idx)) null else arr.getInt(idx)
@@ -110,10 +142,61 @@ internal class BoxReverseCheckpoint(context: Context) {
 
     fun save(state: State): Boolean = saveToKey(KEY, state)
 
-    fun archive(state: State): Boolean = saveToKey(ARCHIVED_KEY, state)
+    fun archive(state: State): Boolean {
+        if (state.collectedCps.isEmpty()) return false
+        val stateJson = serializeState(state) ?: return false
+        val now = System.currentTimeMillis()
+        val existing = loadArchivedHistory().filterNot {
+            it.state.collectedCps == state.collectedCps &&
+                it.state.cpIndex == state.cpIndex &&
+                it.state.saved == state.saved &&
+                it.state.collectingCps == state.collectingCps
+        }
+        val updated = (listOf(ArchivedEntry(state, now)) + existing).take(MAX_ARCHIVE_HISTORY)
+        val historyJson = JSONArray()
+        for (entry in updated) {
+            val encoded = serializeState(entry.state) ?: continue
+            historyJson.put(
+                JSONObject()
+                    .put("archivedAtMs", entry.archivedAtMs)
+                    .put("state", encoded)
+            )
+        }
+        return prefs.edit()
+            .putString(ARCHIVED_KEY, stateJson.toString())
+            .putString(ARCHIVED_HISTORY_KEY, historyJson.toString())
+            .commit()
+    }
 
-    private fun saveToKey(key: String, state: State): Boolean {
-        if (state.cpIndex !in state.collectedCps.indices && !(state.collectingCps && state.cpIndex == -1)) return false
+    fun restoreArchived(index: Int): State? {
+        val history = loadArchivedHistory()
+        val target = history.getOrNull(index) ?: return null
+        if (!save(target.state)) return null
+        val remaining = history.filterIndexed { i, _ -> i != index }
+        val editor = prefs.edit()
+        if (remaining.isEmpty()) {
+            editor.remove(ARCHIVED_KEY).remove(ARCHIVED_HISTORY_KEY)
+        } else {
+            val historyJson = JSONArray()
+            for (entry in remaining) {
+                val encoded = serializeState(entry.state) ?: continue
+                historyJson.put(
+                    JSONObject()
+                        .put("archivedAtMs", entry.archivedAtMs)
+                        .put("state", encoded)
+                )
+            }
+            serializeState(remaining.first().state)?.let { firstJson ->
+                editor.putString(ARCHIVED_KEY, firstJson.toString())
+            }
+            editor.putString(ARCHIVED_HISTORY_KEY, historyJson.toString())
+        }
+        editor.commit()
+        return target.state
+    }
+
+    private fun serializeState(state: State): JSONObject? {
+        if (state.cpIndex !in state.collectedCps.indices && !(state.collectingCps && state.cpIndex == -1)) return null
         val cpsJson = JSONArray()
         for (cp in state.collectedCps) {
             if (cp == null) cpsJson.put(JSONObject.NULL) else cpsJson.put(cp)
@@ -136,6 +219,11 @@ internal class BoxReverseCheckpoint(context: Context) {
         state.lastSavedLabel?.takeIf { it.isNotBlank() }?.let {
             obj.put("lastSavedLabel", it)
         }
+        return obj
+    }
+
+    private fun saveToKey(key: String, state: State): Boolean {
+        val obj = serializeState(state) ?: return false
         return prefs.edit().putString(key, obj.toString()).commit()
     }
 
@@ -176,6 +264,8 @@ internal class BoxReverseCheckpoint(context: Context) {
 
         private const val KEY = "box_reverse_checkpoint_v1"
         private const val ARCHIVED_KEY = "box_reverse_checkpoint_archived_v1"
+        private const val ARCHIVED_HISTORY_KEY = "box_reverse_checkpoint_history_v1"
         private const val LAST_REPORT_KEY = "box_reverse_last_report_v1"
+        private const val MAX_ARCHIVE_HISTORY = 2
     }
 }
