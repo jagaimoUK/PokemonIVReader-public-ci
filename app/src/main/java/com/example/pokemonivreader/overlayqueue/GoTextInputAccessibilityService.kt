@@ -4260,16 +4260,26 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     ?.let { "${it.attack}/${it.defense}/${it.hp}" }
             } else null
             val needReaderMenu = holdStage == GoHoldWorkflow.Stage.DETAIL || (readerActive && appraisal == null)
-            val menuCandidates = if (needsMenu && detailGray != null && (!readerActive || needReaderMenu))
-                buttonTemplates.load(GoLearningTarget.DETAIL_MENU) + menuTemplates else emptyList()
-            val menu = if (menuCandidates.isNotEmpty() && detailGray != null) {
+            val allowMenuSearch = needsMenu && base.detail && !keyboard && !base.rename && !base.list &&
+                !tagged.tagList && (!readerActive || needReaderMenu)
+            val menuShape = if (allowMenuSearch) GoDetailMenuShape.find(bitmap) else null
+            val menuCandidates = if (allowMenuSearch && menuShape?.box == null &&
+                menuShape?.reason !in setOf("ambiguous", "no_menu_bars") && detailGray != null
+            ) {
+                buttonTemplates.load(GoLearningTarget.DETAIL_MENU) + menuTemplates
+            } else emptyList()
+            val menuLearned = if (menuCandidates.isNotEmpty() && detailGray != null) {
                 val region = GoButtonMatcher.Box((detailGray.width * .7f).toInt(),
                     (detailGray.height * .85f).toInt(), detailGray.width, detailGray.height)
                 (GoButtonMatcher.detect(detailGray, menuCandidates, region = region)
                     ?: GoButtonMatcher.detect(detailGray, menuCandidates, contrastInvariant = true, region = region))?.box
             } else null
-            val menuBox = menu?.let { b -> val r = bitmap.width.toFloat() / detailGray!!.width
-                GoWorkflowPolicy.Box((b.left*r).roundToInt(),(b.top*r).roundToInt(),(b.right*r).roundToInt(),(b.bottom*r).roundToInt())
+            val menuBox = menuShape?.box?.let { b ->
+                GoWorkflowPolicy.Box(b.left, b.top, b.right, b.bottom)
+            } ?: menuLearned?.let { b ->
+                val r = bitmap.width.toFloat() / detailGray!!.width
+                GoWorkflowPolicy.Box((b.left * r).roundToInt(), (b.top * r).roundToInt(),
+                    (b.right * r).roundToInt(), (b.bottom * r).roundToInt())
             }
             var closeEvidence: String? = null
             var closeFromShape = false
