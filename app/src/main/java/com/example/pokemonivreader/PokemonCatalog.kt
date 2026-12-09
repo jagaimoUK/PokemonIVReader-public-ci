@@ -403,7 +403,6 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
                 (observedGender == GenderRecognizer.Gender.UNKNOWN || it.gender == GenderRecognizer.Gender.UNKNOWN || it.gender == observedGender)
         }
         if (compatible.size == 1) return Resolution(compatible.single(), "")
-        canonicalCosmeticSpecies(compatible)?.let { return Resolution(it, "") }
         val genderSplit = candidates.map { it.gender }.distinct().size > 1
         val message = when {
             genderSplit && observedGender == GenderRecognizer.Gender.UNKNOWN -> "性別記号を読み取れずオス／メスを区別できません"
@@ -415,7 +414,7 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
         return Resolution(null, "$message：${candidates.joinToString { it.displayName }}")
     }
 
-    private fun canonicalCosmeticSpecies(compatible: List<Species>): Species? {
+    internal fun canonicalCosmeticSpecies(compatible: List<Species>): Species? {
         if (compatible.size < 2) return null
         val groups = listOf(
             "pikachu" to setOf(

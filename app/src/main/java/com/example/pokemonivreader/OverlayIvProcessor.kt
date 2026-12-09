@@ -236,6 +236,14 @@ internal object OverlayIvProcessor {
                             } else visualNote = "画像とタイプ・性別の判定が一致しません。姿を確認してください"
                         }
                     }
+                    if (resolution.species == null) {
+                        val compatibleCosmetic = candidates.filter {
+                            VisualFormMemory.accepts(it, ocr.types, ocr.typesComplete, ocr.typeBadgeCount, genderReading.gender)
+                        }
+                        catalog.canonicalCosmeticSpecies(compatibleCosmetic)?.let { cosmeticDefault ->
+                            resolution = PokemonCatalog.Resolution(cosmeticDefault, "")
+                        }
+                    }
                     record.put("visualNote",visualNote)
                     val teacherId = typeResolution.species?.id?.takeIf { ocr.typesComplete }
                     fun persist(): Boolean {

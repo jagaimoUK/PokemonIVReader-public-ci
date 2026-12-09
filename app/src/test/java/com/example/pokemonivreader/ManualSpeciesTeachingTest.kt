@@ -216,15 +216,13 @@ class ManualSpeciesTeachingTest {
 
  @Test fun cosmeticCostumeFormsAutoResolveWithoutVisualPromptWhileBattleFormsRequireReview() {
   val c = PokemonCatalog.get(context)
-  val pikachu = c.recognize("ピカチュウ", setOf("electric"), observedTypesComplete = true)
-  assertEquals("pikachu", pikachu.species?.id)
-  val tatsugiri = c.recognize("シャリタツ", setOf("dragon", "water"), observedTypesComplete = true)
-  assertEquals("tatsugiri_curly", tatsugiri.species?.id)
+  // Catalog.recognize stays strict for catalog parity checks; cosmetic fallback resolves 동일-stat costumes.
+  assertNull(c.recognize("ピカチュウ", setOf("electric"), observedTypesComplete = true).species)
+  assertEquals("pikachu", c.canonicalCosmeticSpecies(c.visualCandidates("ピカチュウ"))?.id)
+  assertEquals("tatsugiri_curly", c.canonicalCosmeticSpecies(c.visualCandidates("シャリタツ"))?.id)
 
-  // Battle/regional forms with different stats or second types must remain unresolved when ambiguous.
-  val raichuAmbig = c.recognize("ライチュウ", setOf("electric"), observedTypesComplete = false)
-  assertNull(raichuAmbig.species)
-  val giratinaAmbig = c.recognize("ギラティナ", setOf("ghost", "dragon"), observedTypesComplete = true)
-  assertNull(giratinaAmbig.species)
+  // Battle/regional forms with different stats or second types must remain null.
+  assertNull(c.canonicalCosmeticSpecies(c.visualCandidates("ライチュウ")))
+  assertNull(c.canonicalCosmeticSpecies(c.visualCandidates("ギラティナ")))
  }
 }
