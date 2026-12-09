@@ -19,26 +19,32 @@ class GoCleanupKeyboardTest {
         assertTrue(test.logs.any { it.contains("CLEANUP_IME_STATE visible=false") })
     }
 
-    @Test fun openKeyboardOverFilteredResultsUsesLearnedDismissAfterOtherMethods() {
+    @Test fun openKeyboardTriesSearchMethodsWithoutEverUsingHideControl() {
         val test = Fixture { control, method ->
-            if (control == Control.SEARCH || method == Method.LEARNED) Outcome.REQUESTED else Outcome.NOT_FOUND
+            if (control == Control.SEARCH && method == Method.LEARNED) Outcome.REQUESTED else Outcome.NOT_FOUND
         }
         assertEquals(CleanupKeyboardStatus.Pending, test.tick())
-        test.now = 650
-        repeat(3) { assertEquals(CleanupKeyboardStatus.Pending, test.tick()) }
+        assertEquals(CleanupKeyboardStatus.Pending, test.tick())
+        assertEquals(CleanupKeyboardStatus.Pending, test.tick())
         assertEquals(CleanupKeyboardStatus.Ready, test.tick(ime = false, exact = false))
-        assertEquals(listOf(Control.SEARCH to Method.ANDROID, Control.DISMISS to Method.ANDROID,
-            Control.DISMISS to Method.VISUAL, Control.DISMISS to Method.LEARNED), test.calls)
-        assertTrue(test.logs.any { it.contains("control=DISMISS method=LEARNED learned=true screen=go_search") })
+        assertEquals(
+            listOf(
+                Control.SEARCH to Method.ANDROID,
+                Control.SEARCH to Method.VISUAL,
+                Control.SEARCH to Method.LEARNED,
+            ),
+            test.calls,
+        )
+        assertTrue(test.calls.none { it.first == Control.DISMISS })
     }
 
-    @Test fun noSubmitKeyCanUseConfirmedLiveSearchThenDismiss() {
-        val test = Fixture { control, _ ->
-            if (control == Control.SEARCH) Outcome.NOT_FOUND else Outcome.REQUESTED
-        }
-        repeat(4) { assertEquals(CleanupKeyboardStatus.Pending, test.tick()) }
+    @Test fun openKeyboardDoesNotPressDismissEvenWhenLiveSearchIsVisible() {
+        val test = Fixture { _, _ -> Outcome.REQUESTED }
+        assertEquals(CleanupKeyboardStatus.Pending, test.tick())
+        test.now = 650
+        assertEquals(CleanupKeyboardStatus.Pending, test.tick())
         assertEquals(CleanupKeyboardStatus.Ready, test.tick(ime = false, exact = false))
-        assertEquals(Control.DISMISS to Method.ANDROID, test.calls.last())
+        assertTrue(test.calls.none { it.first == Control.DISMISS })
     }
 
     @Test fun missingKeyOffersLearningButRejectedGestureDoesNot() {
@@ -63,13 +69,18 @@ class GoCleanupKeyboardTest {
         assertTrue(reopened.calls.isEmpty())
     }
 
-    @Test fun dismissalStopsIfFilteredListDisappears() {
+    @Test fun liveSearchStillStopsForKeyboardFailureWhenNoSearchMethodClosesIme() {
         val test = Fixture { _, _ -> Outcome.REQUESTED }
         test.tick()
         test.now = 650
         test.tick()
-        assertTrue(test.tick(list = false) is CleanupKeyboardStatus.Stopped)
-        assertEquals(listOf(Control.SEARCH to Method.ANDROID, Control.DISMISS to Method.ANDROID), test.calls)
+        test.now = 1300
+        test.tick()
+        test.now = 1950
+        val stopped = test.tick() as CleanupKeyboardStatus.Stopped
+        assertNull(stopped.learningTarget)
+        assertTrue(stopped.reason.contains("検索・確定"))
+        assertTrue(test.calls.none { it.first == Control.DISMISS })
     }
 
     @Test fun lateVisualCallbackCannotOverrideObservedClosure() {
@@ -77,18 +88,15 @@ class GoCleanupKeyboardTest {
         var visual: ((Outcome) -> Unit)? = null
         val keyboard = GoCleanupKeyboard({ control, method, done ->
             when {
-                control == Control.SEARCH -> done(Outcome.REQUESTED)
-                method == Method.ANDROID -> done(Outcome.NOT_FOUND)
+                control == Control.SEARCH && method == Method.ANDROID -> done(Outcome.NOT_FOUND)
                 else -> visual = done
             }
         }, { _, _ -> }, {}, { now })
         keyboard.advance(true, true, true, true)
-        now = 650
         keyboard.advance(true, true, true, true)
-        keyboard.advance(true, true, true, true)
-        assertEquals(CleanupKeyboardStatus.Ready, keyboard.advance(false, false, true, true))
+        assertEquals(CleanupKeyboardStatus.Ready, keyboard.advance(false, true, true, true))
         checkNotNull(visual)(Outcome.CHANGED)
-        assertEquals(CleanupKeyboardStatus.Ready, keyboard.advance(false, false, true, true))
+        assertEquals(CleanupKeyboardStatus.Ready, keyboard.advance(false, true, true, true))
     }
 
     private class Fixture(outcome: (Control, Method) -> Outcome) {

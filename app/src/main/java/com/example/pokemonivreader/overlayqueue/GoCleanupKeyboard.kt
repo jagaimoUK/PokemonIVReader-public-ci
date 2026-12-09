@@ -62,7 +62,6 @@ internal class GoCleanupKeyboard(
         if (waiting) return CleanupKeyboardStatus.Pending
         requestedAt?.let { at ->
             if (now - at < RESPONSE_MS) return CleanupKeyboardStatus.Pending
-            if (control == Control.SEARCH && liveFilteredList) return startDismiss()
             trace("CLEANUP_IME_NO_CHANGE", "control=$control visible=true retry=$attempts")
             deliveryProblem = true
             requestedAt = null
@@ -94,27 +93,11 @@ internal class GoCleanupKeyboard(
             }
             return CleanupKeyboardStatus.Pending
         }
-        if (control == Control.SEARCH && exactEditor && liveFilteredList) {
-            // Some IMEs have no submit key while GO already applies the query as it is entered.
-            submitted = true
-            trace("CLEANUP_IME_LIVE_SEARCH", "editor_exact=true filtered_list=true")
-            return startDismiss()
-        }
-        val operation = if (control == Control.SEARCH) "検索・確定" else "非表示"
         return when {
-            deliveryProblem -> stop("キーボードの${operation}操作後に画面の変化を確認できませんでした")
-            unavailable -> stop("キーボード画面を取得できず、${operation}操作を確認できませんでした")
-            else -> stop("キーボードの${operation}キーを検出できませんでした", control.target)
+            deliveryProblem -> stop("キーボードの検索・確定操作後に画面の変化を確認できませんでした")
+            unavailable -> stop("キーボード画面を取得できず、検索・確定操作を確認できませんでした")
+            else -> stop("キーボードの検索・確定キーを検出できませんでした", control.target)
         }
-    }
-
-    private fun startDismiss(): CleanupKeyboardStatus {
-        control = Control.DISMISS
-        attempts = 0
-        requestedAt = null
-        deliveryProblem = false
-        unavailable = false
-        return advance(imeVisible = true, exactEditor = false, currentIme = true, liveFilteredList = true)
     }
 
     private fun stop(reason: String, learning: GoLearningTarget? = null): CleanupKeyboardStatus.Stopped =
