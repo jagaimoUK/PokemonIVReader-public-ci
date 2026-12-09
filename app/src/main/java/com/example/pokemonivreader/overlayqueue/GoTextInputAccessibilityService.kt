@@ -3781,19 +3781,22 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     } else if (ocv.reason == "competing_candidate") {
                         blocked = true
                         null
-                    } else if (ocv.reason in setOf("opencv_unavailable", "opencv_error")) {
+                    } else {
                         val templates = buttonTemplates.load(GoLearningTarget.SEARCH)
                         val image = GoButtonTemplateStore.gray(bitmap)
                         val ratio = image.width.toFloat() / bitmap.width
                         val region = GoButtonMatcher.Box(0, 0, image.width, (image.height * .32f).toInt())
+                        val ocvMissing = ocv.reason in setOf("opencv_unavailable", "opencv_error")
                         val detected = GoButtonMatcher.detect(image, templates, region = region, minScore = .88f)
-                            ?: GoButtonMatcher.detect(image, templates, dense = true, minScore = .82f)
-                            ?: GoButtonMatcher.detect(image, templates, contrastInvariant = true, dense = true, minScore = .82f)
+                            ?: GoButtonMatcher.detect(image, templates, dense = true, minScore = if (ocvMissing) .82f else .86f)
+                            ?: if (ocvMissing) {
+                                GoButtonMatcher.detect(image, templates, contrastInvariant = true, dense = true, minScore = .82f)
+                            } else null
                         detected?.box?.let { b ->
                             Rect((b.left / ratio).toInt(), (b.top / ratio).toInt(),
                                 (b.right / ratio).toInt(), (b.bottom / ratio).toInt())
                         }
-                    } else null
+                    }
                 } catch (_: Exception) { null }
                 main.post {
                     if (requestId != generation || !gameInForeground() || keyboardVisible() ||
