@@ -1793,6 +1793,21 @@ internal class BoxReverseAutoScan(
                 collectedCps = collectedCps.toMutableList().apply { this[cpIndex] = resolvedCp }
             }
             if (outcome.phase != OverlayIvProcessor.Phase.SAVED) {
+                val canReviewImmediately = !autoPendingAfterReview &&
+                    outcome.phase == OverlayIvProcessor.Phase.REVIEW &&
+                    outcome.recordId.isNotBlank() &&
+                    resolvedCp != null &&
+                    outcome.formCandidates.size > 1
+                if (canReviewImmediately) {
+                    reviewUnresolvedDetail(
+                        current = current,
+                        outcome = outcome,
+                        expectedCp = expectedCp,
+                        resolvedCp = resolvedCp,
+                        ordinal = ordinal,
+                    )
+                    return@captureDetail
+                }
                 detailRetries++
                 if (detailRetries < MAX_RETRIES) {
                     port.hint("評価を再読取中（${outcome.text}）")

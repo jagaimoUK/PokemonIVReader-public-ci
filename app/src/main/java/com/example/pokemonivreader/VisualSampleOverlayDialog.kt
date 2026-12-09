@@ -11,6 +11,7 @@ import android.text.TextWatcher
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.ArrayAdapter
@@ -429,24 +430,28 @@ internal object VisualSampleOverlayDialog {
         }
         container.addView(searchBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
-        var displayedSpecies = initialCandidates
-        val adapter = ArrayAdapter(
+        var displayedSpecies = emptyList<PokemonCatalog.Species>()
+        val adapter = ArrayAdapter<String>(
             themed,
             android.R.layout.simple_list_item_1,
-            displayedSpecies.map { it.displayName }.toMutableList(),
+            mutableListOf(),
         )
-        val listView = ListView(themed).apply { this.adapter = adapter }
+        val listView = ListView(themed).apply {
+            this.adapter = adapter
+            visibility = View.GONE
+        }
         container.addView(listView, LinearLayout.LayoutParams(-1, dp(160)).apply { topMargin = dp(4) })
 
         searchBox.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                val q = s?.toString()?.take(80).orEmpty()
-                displayedSpecies = if (q.isBlank()) initialCandidates else catalog.searchSpecies(q)
+                val q = s?.toString()?.take(80).orEmpty().trim()
+                displayedSpecies = if (q.isBlank()) emptyList() else catalog.searchSpecies(q)
                 adapter.clear()
                 adapter.addAll(displayedSpecies.map { it.displayName })
                 adapter.notifyDataSetChanged()
+                listView.visibility = if (displayedSpecies.isNotEmpty()) View.VISIBLE else View.GONE
             }
         })
         listView.setOnItemClickListener { _, _, position, _ ->

@@ -414,6 +414,30 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
         return Resolution(null, "$message：${candidates.joinToString { it.displayName }}")
     }
 
+    internal fun canonicalCosmeticSpecies(compatible: List<Species>): Species? {
+        if (compatible.size < 2) return null
+        val groups = listOf(
+            "pikachu" to setOf(
+                "pikachu", "pikachu_5th_anniversary", "pikachu_flying", "pikachu_horizons",
+                "pikachu_kariyushi", "pikachu_libre", "pikachu_pop_star", "pikachu_rock_star",
+                "pikachu_shaymin",
+            ),
+            "tatsugiri_curly" to setOf(
+                "tatsugiri_curly", "tatsugiri_droopy", "tatsugiri_stretchy",
+            ),
+        )
+        val ids = compatible.map { it.id }.toSet()
+        for ((canonicalId, allowedIds) in groups) {
+            if (ids.all { it in allowedIds }) {
+                val target = compatible.firstOrNull { it.id == canonicalId } ?: continue
+                if (compatible.all { it.stats == target.stats && it.types == target.types && it.gender == target.gender }) {
+                    return target
+                }
+            }
+        }
+        return null
+    }
+
     /** The selection mode controls only score eligibility; CP and form stay unchanged. */
     fun evaluate(current: Species, cp: Int, iv: IntArray,
                  shadow: ShadowRecognizer.State = ShadowRecognizer.State.NORMAL,

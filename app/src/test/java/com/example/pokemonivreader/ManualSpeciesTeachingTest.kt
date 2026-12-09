@@ -114,6 +114,14 @@ class ManualSpeciesTeachingTest {
    }
   }
   dialog.window?.decorView?.let(::collectButtons)
+  fun findListView(v: android.view.View): android.widget.ListView? = when {
+   v is android.widget.ListView -> v
+   v is android.view.ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { findListView(v.getChildAt(it)) }
+   else -> null
+  }
+  val searchList = checkNotNull(dialog.window?.decorView?.let(::findListView))
+  assertEquals(android.view.View.GONE, searchList.visibility)
+  assertEquals(0, searchList.adapter.count)
   org.robolectric.shadows.ShadowToast.reset()
   val femaleBtn = buttons.first { it.text.toString().contains("ニドラン♀") }
   assertTrue(femaleBtn.performClick())
@@ -188,6 +196,33 @@ class ManualSpeciesTeachingTest {
   dialog.window?.decorView?.let(::collect)
   assertTrue(buttonTexts.any { it.contains("ニドラン♂") })
   assertTrue(buttonTexts.any { it.contains("ニドラン♀") })
+  fun findSearchBox(v: android.view.View): android.widget.EditText? = when {
+   v is android.widget.EditText -> v
+   v is android.view.ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { findSearchBox(v.getChildAt(it)) }
+   else -> null
+  }
+  fun findListView(v: android.view.View): android.widget.ListView? = when {
+   v is android.widget.ListView -> v
+   v is android.view.ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { findListView(v.getChildAt(it)) }
+   else -> null
+  }
+  val listBefore = checkNotNull(dialog.window?.decorView?.let(::findListView))
+  assertEquals(android.view.View.GONE, listBefore.visibility)
+  checkNotNull(dialog.window?.decorView?.let(::findSearchBox)).setText("ライチュウ")
+  assertEquals(android.view.View.VISIBLE, listBefore.visibility)
+  assertTrue(listBefore.adapter.count >= 2)
   handle.dismiss()
+ }
+
+ @Test fun cosmeticCostumeFormsAutoResolveWithoutVisualPromptWhileBattleFormsRequireReview() {
+  val c = PokemonCatalog.get(context)
+  // Catalog.recognize stays strict for catalog parity checks; cosmetic fallback resolves 동일-stat costumes.
+  assertNull(c.recognize("ピカチュウ", setOf("electric"), observedTypesComplete = true).species)
+  assertEquals("pikachu", c.canonicalCosmeticSpecies(c.visualCandidates("ピカチュウ"))?.id)
+  assertEquals("tatsugiri_curly", c.canonicalCosmeticSpecies(c.visualCandidates("シャリタツ"))?.id)
+
+  // Battle/regional forms with different stats or second types must remain null.
+  assertNull(c.canonicalCosmeticSpecies(c.visualCandidates("ライチュウ")))
+  assertNull(c.canonicalCosmeticSpecies(c.visualCandidates("ギラティナ")))
  }
 }
