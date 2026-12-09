@@ -485,6 +485,7 @@ class ScreenCaptureService : Service() {
                                     scanModeOverride=capturedShadowMode,
                                     recordIdOverride=automatic?.recordId,
                                     cpOverride=automatic?.cpOverride,
+                                    detectPendingTag=automatic!=null,
                                     onCaptured={ releaseCapture(id) },
                                     onProgress={ progress -> main.post {
                                         if(!hasStopped && pipeline.isNewest(id)) showScanResult(progress,now-started)
@@ -1262,7 +1263,7 @@ class ScreenCaptureService : Service() {
                         it.at > after && SystemClock.elapsedRealtime() - it.at in 0..800 &&
                             (!it.appraisal || expected.signature.same(it.signature))
                     }?.appraisal
-                }, result)
+                }, result = result)
             override fun holdStatus(recordId: String, state: ReaderAutoScan.HoldState,
                                     result: com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result?): Boolean {
                 if (result == null) runCatching {
@@ -1635,7 +1636,17 @@ class ScreenCaptureService : Service() {
                     it.at > after && SystemClock.elapsedRealtime() - it.at in 0..800 &&
                         (!it.appraisal || expected.signature.same(it.signature))
                 }?.appraisal
-            }, result)
+            }, remove = false, result = result)
+            override fun unholdCurrent(
+                expected: ReaderAutoScan.Frame,
+                expectedCp: Int?,
+                result: (com.example.pokemonivreader.overlayqueue.GoHoldWorkflow.Result) -> Unit,
+            ) = control.holdCurrent(expectedCp, { after ->
+                automaticFrame?.takeIf {
+                    it.at > after && SystemClock.elapsedRealtime() - it.at in 0..800 &&
+                        (!it.appraisal || expected.signature.same(it.signature))
+                }?.appraisal
+            }, remove = true, result = result)
             override fun holdStatus(
                 recordId: String,
                 state: ReaderAutoScan.HoldState,

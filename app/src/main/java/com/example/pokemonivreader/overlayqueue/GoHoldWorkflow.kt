@@ -11,6 +11,7 @@ internal class GoHoldWorkflow(
     private val expectedCp: Int? = null,
     private val searchHint: GoButtonTemplateStore.PendingSearchHint = GoButtonTemplateStore.PendingSearchHint(),
     private val onSearchLearned: (towardTop: Boolean?, scrolls: Int) -> Unit = { _, _ -> },
+    private val remove: Boolean = false,
     private val done: (Result) -> Unit,
 ) {
     data class Observation(val scene: GoWorkflowPolicy.Scene, val row: GoWorkflowPolicy.Box? = null,
@@ -44,6 +45,10 @@ internal class GoHoldWorkflow(
     private var observation: Observation? = null
     private var observationAt = 0L
     private var lastWait: Pair<Stage, Event>? = null
+    private val goalSelected: Boolean = !remove
+
+    private fun isGoalReached(hasRibbon: Boolean): Boolean = if (remove) !hasRibbon else hasRibbon
+
     private var pickerMisses = 0
     private var unknownCheckMisses = 0
     private var firstScrolls = 0
@@ -172,7 +177,7 @@ internal class GoHoldWorkflow(
                         GoWorkflowPolicy.normalized(knownName) == GoWorkflowPolicy.normalized(currentName))
                 detail = if (compatible) (knownCp ?: s.cp) to (knownName ?: currentName) else identity
                 if (compatible) {
-                    if (hasRibbon) finish(Reason.VERIFIED)
+                    if (isGoalReached(hasRibbon)) finish(Reason.VERIFIED)
                     else if (s.menu != null) tap(s.menu, Stage.MENU) else waitFor(Event.MENU_NOT_FOUND)
                 } else waitFor(Event.IDENTITY_WAIT)
             } else waitFor(Event.DETAIL_NOT_READY)
@@ -187,11 +192,11 @@ internal class GoHoldWorkflow(
                         unknownCheckMisses = 0
                         searchPicker(s)
                     }
-                    o.selected == true -> {
+                    o.selected == goalSelected -> {
                         unknownCheckMisses = 0
                         next(Stage.SAVE)
                     }
-                    o.selected == false -> {
+                    o.selected == !goalSelected -> {
                         unknownCheckMisses = 0
                         tap(o.row, Stage.VERIFY)
                     }
@@ -203,10 +208,10 @@ internal class GoHoldWorkflow(
                     else -> waitFor(Event.CHECK_UNKNOWN)
                 }
             }
-            Stage.VERIFY -> if (s.tagPickerCount == 1 && o.selected == true) next(Stage.SAVE)
-            Stage.SAVE -> if (s.tagPickerCount == 1 && o.selected == true && s.tagDone != null)
+            Stage.VERIFY -> if (s.tagPickerCount == 1 && o.selected == goalSelected) next(Stage.SAVE)
+            Stage.SAVE -> if (s.tagPickerCount == 1 && o.selected == goalSelected && s.tagDone != null)
                 tap(s.tagDone, Stage.RETURN) else waitFor(Event.SAVE_WAIT)
-            Stage.RETURN -> if (hasRibbon) {
+            Stage.RETURN -> if (s.detail && !s.tagList && isGoalReached(hasRibbon)) {
                 val before = detail
                 val name = GoWorkflowPolicy.nameOnDetail(s)
                 if ((before?.first != null && s.cp == null) || (before?.second != null && name == null))
