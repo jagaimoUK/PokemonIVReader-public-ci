@@ -32,6 +32,7 @@ internal class ReaderQuickMenuPopup(
     private val autoRead: (() -> Unit)? = null,
     private val resumeAutoRead: (() -> Unit)? = null,
     private val boxRead: (() -> Unit)? = null,
+    private val restoreBoxHistory: (() -> Unit)? = null,
     private val manageDifficultSpecies: (() -> Unit)? = null,
     private val setCatchEnabled: ((Boolean) -> Unit)? = null,
     private val teachCatchSample: (() -> Unit)? = null,
@@ -216,7 +217,9 @@ internal class ReaderQuickMenuPopup(
             root.addView(autoSelRow, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(7) })
         }
 
-        val boxState = com.example.pokemonivreader.BoxReverseCheckpoint(context).load()
+        val boxCheckpoint = com.example.pokemonivreader.BoxReverseCheckpoint(context)
+        val boxState = boxCheckpoint.load()
+        val archivedHistory = boxCheckpoint.loadArchivedHistory()
         if (boxState != null && (autoRead != null || resumeAutoRead != null)) {
             val banner = TextView(context).apply {
                 text = "ボックス読取の続き\n${boxState.progressSummary()}\n次は下から ${boxState.nextTargetLabel()}"
@@ -236,7 +239,12 @@ internal class ReaderQuickMenuPopup(
 
         if (resumeAutoRead != null) {
             val resumeLabel = if (boxState != null) {
-                "ボックス読取を再開 ←"
+                if (boxState.collectingCps) {
+                    "CP収集を再開（取得 ${boxState.collectedCps.size}件）←"
+                } else {
+                    val cpSuffix = boxState.nextCp?.let { "・CP$it" }.orEmpty()
+                    "個体値から再開（${boxState.currentOrdinal}/${boxState.total}体目$cpSuffix）←"
+                }
             } else {
                 "自動読み取りを再開 ←"
             }
@@ -262,6 +270,14 @@ internal class ReaderQuickMenuPopup(
         if (boxRead != null) root.addView(textButton("ボックスCP読み取り ←") {
             dismiss(); boxRead.invoke()
         }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(7) })
+
+        if (restoreBoxHistory != null && archivedHistory.isNotEmpty()) {
+            val historyBtn = textButton("CP履歴から復元（${archivedHistory.size}件）") {
+                dismiss(); restoreBoxHistory.invoke()
+            }
+            historyBtn.background = capsule(Color.rgb(58, 86, 112))
+            root.addView(historyBtn, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(7) })
+        }
 
 
         if (manageDifficultSpecies != null) root.addView(textButton("CP困難ポケモン登録") {
