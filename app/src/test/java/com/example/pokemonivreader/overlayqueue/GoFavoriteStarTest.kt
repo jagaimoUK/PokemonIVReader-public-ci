@@ -73,4 +73,44 @@ class GoFavoriteStarTest {
         assertNotNull(outline)
         assertEquals(292f, outline!!.cx.toFloat(), 2f)
     }
+
+    @Test fun recognizesAntiAliasedThinOutlineOverFairyTintAndRejectsCameraLens() {
+        val fairyPurple = 0xff704890.toInt()
+        val tintedOutline = 0xffd2bad8.toInt() // min=186, chromaDiff=32 (simulates downscaled outline)
+        val dimOutline = 0xff9a96a6.toInt()
+        val pixels = IntArray(width * height) { fairyPurple }
+        val shape = pixels.copyOf()
+        star(shape, 278, 43, tintedOutline)
+        for (y in 43..66) for (x in 278..301) {
+            val i = y * width + x
+            if (shape[i] == tintedOutline && (-1..1).any { d ->
+                    shape[i + d] != tintedOutline || shape[i + d * width] != tintedOutline
+                }) pixels[i] = tintedOutline
+        }
+        // Small circular white distractor (e.g., 10x10 camera lens below the star).
+        for (y in 91..100) for (x in 284..293) {
+            val dx = x - 288.5
+            val dy = y - 95.5
+            val dist = kotlin.math.hypot(dx, dy)
+            if (dist in 3.0..4.5) pixels[y * width + x] = 0xfff0f0f0.toInt()
+        }
+        assertNull(GoFavoriteStar.find(pixels, width, height))
+        val outline = GoFavoriteStar.findOutline(pixels, width, height)
+        assertNotNull(outline)
+        assertEquals(290f, outline!!.cx.toFloat(), 2f)
+        assertEquals(55f, outline.cy.toFloat(), 2f)
+
+        // Contrast fallback inside the previously tapped box detects dimmed unfavorited outline, never yellow.
+        val dimPixels = IntArray(width * height) { 0xff453260.toInt() }
+        for (y in 43..66) for (x in 278..301) {
+            val i = y * width + x
+            if (shape[i] == tintedOutline && (-1..1).any { d ->
+                    shape[i + d] != tintedOutline || shape[i + d * width] != tintedOutline
+                }) dimPixels[i] = dimOutline
+        }
+        val expectedBox = GoWorkflowPolicy.Box(278, 43, 302, 67)
+        assertNotNull(GoFavoriteStar.verifyOutlineAt(dimPixels, width, height, expectedBox))
+        star(dimPixels, 278, 43, yellow)
+        assertNull(GoFavoriteStar.verifyOutlineAt(dimPixels, width, height, expectedBox))
+    }
 }
