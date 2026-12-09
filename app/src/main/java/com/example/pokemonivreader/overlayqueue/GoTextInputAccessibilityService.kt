@@ -4124,14 +4124,24 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             fun fromSmall(box: GoWorkflowPolicy.Box) =
                 GoWorkflowPolicy.Box((box.left / smallRatio).roundToInt(), (box.top / smallRatio).roundToInt(),
                     (box.right / smallRatio).roundToInt(), (box.bottom / smallRatio).roundToInt())
+            fun toBitmap(displayBox: GoWorkflowPolicy.Box) = GoWorkflowPolicy.Box(
+                ((displayBox.left - frame.displayBounds.left).toFloat() * bitmap.width / frame.displayBounds.width()).roundToInt(),
+                ((displayBox.top - frame.displayBounds.top).toFloat() * bitmap.height / frame.displayBounds.height()).roundToInt(),
+                ((displayBox.right - frame.displayBounds.left).toFloat() * bitmap.width / frame.displayBounds.width()).roundToInt(),
+                ((displayBox.bottom - frame.displayBounds.top).toFloat() * bitmap.height / frame.displayBounds.height()).roundToInt(),
+            )
             fun toSmall(displayBox: GoWorkflowPolicy.Box) = GoWorkflowPolicy.Box(
                 (((displayBox.left - frame.displayBounds.left).toFloat() * bitmap.width / frame.displayBounds.width()) * smallRatio).roundToInt(),
                 (((displayBox.top - frame.displayBounds.top).toFloat() * bitmap.height / frame.displayBounds.height()) * smallRatio).roundToInt(),
                 (((displayBox.right - frame.displayBounds.left).toFloat() * bitmap.width / frame.displayBounds.width()) * smallRatio).roundToInt(),
                 (((displayBox.bottom - frame.displayBounds.top).toFloat() * bitmap.height / frame.displayBounds.height()) * smallRatio).roundToInt(),
             )
-            val favoriteOn = if (scanFavoriteStar) {
-                GoFavoriteStar.find(smallPixels, smallWidth, smallHeight)?.let(::fromSmall)
+            val expectedBitmapStar = sendWorkflow?.expectedFavoriteBox?.let(::toBitmap)
+            val starShape = if (scanFavoriteStar) GoFavoriteStarShape.detect(bitmap, expectedBitmapStar) else null
+            val starAmbiguous = starShape?.reason == "ambiguous_on" || starShape?.reason == "ambiguous_off"
+            val favoriteOn = if (scanFavoriteStar && !starAmbiguous) {
+                starShape?.takeIf { it.state == GoFavoriteStarShape.State.ON }?.box
+                    ?: GoFavoriteStar.find(smallPixels, smallWidth, smallHeight)?.let(::fromSmall)
                     ?: match(GoLearningTarget.FAVORITE_STAR, GoFavoriteStar.LEFT, GoFavoriteStar.TOP,
                         GoFavoriteStar.RIGHT, GoFavoriteStar.BOTTOM)?.takeIf { box ->
                         val sample = GoWorkflowPolicy.Box((box.left * smallRatio).roundToInt(),
@@ -4140,11 +4150,12 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         GoFavoriteStar.hasYellow(smallPixels, smallWidth, smallHeight, sample)
                     }
             } else null
-            val favoriteOff = if (scanFavoriteStar && favoriteOn == null) {
-                GoFavoriteStar.findOutline(smallPixels, smallWidth, smallHeight)?.let(::fromSmall)
+            val favoriteOff = if (scanFavoriteStar && !starAmbiguous && favoriteOn == null) {
+                starShape?.takeIf { it.state == GoFavoriteStarShape.State.OFF }?.box
+                    ?: GoFavoriteStar.findOutline(smallPixels, smallWidth, smallHeight)?.let(::fromSmall)
                     ?: sendWorkflow?.expectedFavoriteBox?.let { expectedDisplay ->
                         GoFavoriteStar.verifyOutlineAt(smallPixels, smallWidth, smallHeight, toSmall(expectedDisplay))
-                            ?.let { expectedDisplay }
+                            ?.let { toBitmap(expectedDisplay) }
                     }
             } else null
             val needsPrevSearchProof = !cleanup && bulkWorkflow?.needsGeometry() == true
