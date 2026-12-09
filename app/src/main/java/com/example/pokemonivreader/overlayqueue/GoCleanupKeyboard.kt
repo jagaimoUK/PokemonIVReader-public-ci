@@ -31,6 +31,10 @@ internal class GoCleanupKeyboard(
     private var terminal: CleanupKeyboardStatus? = null
     val learningTarget: GoLearningTarget get() = control.target
 
+    fun confirmExternal() {
+        submitted = true
+    }
+
     fun advance(
         imeVisible: Boolean,
         exactEditor: Boolean,
