@@ -383,8 +383,12 @@ class GoSendWorkflowTest {
         fun overlay(query: String) = GoSendWorkflow.Batch(query, "batch", true, GoSendWorkflow.Mode.OVERLAY_CLEANUP)
         val query = "36&!prev&!#prev&!shadow&!curr"
         assertEquals("36&!#prev&!shadow&!#curr&!#subprev&!#tallest&!#pending", overlay(query).protectedQuery)
+        val plusCleanup = overlay("+Bulbasaur&!shadow")
+        assertEquals("+Bulbasaur&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#pending", plusCleanup.protectedQuery)
+        assertNull(GoSendWorkflow.Batch("+Bulbasaur&0attack&3defense&4hp&cp500", "batch", true).protectedQuery)
         for (unsafe in listOf("36&shadow&!shadow", "36&!shadow&#curr", "36&!shadow&!#send",
-            "+36&!shadow", "36,35&!shadow", "36&!shadow&favorite", "36")) {
+            "+36&!shadow", "+&!shadow", "++Bulbasaur&!shadow", "+#prev&!shadow",
+            "36,35&!shadow", "36&!shadow&favorite", "36")) {
             val batch = overlay(unsafe)
             assertNull(unsafe, batch.protectedQuery)
             val port = Port(list())

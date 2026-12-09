@@ -144,7 +144,7 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
     private fun cleanEnglishSpeciesName(species: Species): String? =
         species.englishNames.firstOrNull { name ->
             name.isNotBlank() && !name.contains('_') && !name.contains('(') && !name.contains(')') &&
-                name.none { it in "&!,;|\r\n" }
+                name.none { it in "&!,;:|\r\n" }
         }
 
     internal fun goEnglishSpeciesName(species: Species): String? =
@@ -293,6 +293,76 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
             else -> root.japanese
         }
         return name?.takeIf { it.isNotBlank() }?.let { "+$it" }
+    }
+
+    /** Resolve the evolution root used to consolidate family cleanup queries via '+PokemonName'. */
+    private fun cleanupFamilyRoot(token: String, filters: List<String> = emptyList()): Species? {
+        val raw = token.trim()
+        if (raw.isBlank() || raw.startsWith('+') || raw.contains('(') || raw.contains('_')) return null
+        val matches = raw.toIntOrNull()?.let { dex ->
+            byId.values.filter { dexById[it.id] == dex }
+        } ?: byId.values.filter { species ->
+            species.japanese == raw || species.englishNames.firstOrNull()?.equals(raw, ignoreCase = true) == true
+        }.ifEmpty {
+            goSearchDexNumber(raw, filters)?.let { dex -> byId.values.filter { dexById[it.id] == dex } }.orEmpty()
+        }
+        if (matches.isEmpty()) return null
+        val formByRegion = mapOf(
+            "alola" to "alolan", "galar" to "galarian", "hisui" to "hisuian", "paldea" to "paldean"
+        )
+        val normalizedFilters = filters.map { it.trim().lowercase(java.util.Locale.ROOT) }.toSet()
+        val includedRegions = normalizedFilters.mapNotNull(formByRegion::get).toSet()
+        val excludedRegions = normalizedFilters.mapNotNull {
+            if (it.startsWith('!')) formByRegion[it.removePrefix("!")] else null
+        }.toSet()
+        var candidates = when {
+            includedRegions.isNotEmpty() -> matches.filter { it.form in includedRegions }
+            excludedRegions.isNotEmpty() -> matches.filter { it.form !in excludedRegions }
+            else -> matches.filter { it.form == "normal" }.ifEmpty { matches }
+        }
+        genderFromFilters(filters)?.let { g ->
+            candidates.filter { it.gender == g }.takeIf { it.isNotEmpty() }?.let { candidates = it }
+        }
+        if (candidates.mapNotNull { dexById[it.id] }.distinct().size != 1) return null
+        var current = candidates.firstOrNull { it.form == "normal" && it.evolvesTo.isNotEmpty() }
+            ?: candidates.firstOrNull { it.form == "normal" }
+            ?: candidates.first()
+        val visited = mutableSetOf<String>()
+        while (visited.add(current.id)) {
+            val parents = byId.values.filter { current.id in it.evolvesTo }
+            if (parents.isEmpty()) break
+            if (parents.mapNotNull { dexById[it.id] }.distinct().size != 1) return null
+            current = parents.firstOrNull { it.form == "normal" } ?: parents.first()
+        }
+        return current
+    }
+
+    /** GO-visible '+PokemonName' cleanup family token; numeric tokens require a known GO display language. */
+    fun goSearchCleanupFamilyToken(
+        token: String,
+        locale: java.util.Locale? = null,
+        filters: List<String> = emptyList(),
+    ): String? {
+        val root = cleanupFamilyRoot(token, filters) ?: return null
+        val trimmed = token.trim()
+        val name = when {
+            locale?.language == "ja" -> root.japanese
+            locale?.language == "en" -> goEnglishSpeciesName(root)
+            trimmed.toIntOrNull() != null -> return null
+            trimmed.any { it in 'a'..'z' || it in 'A'..'Z' } -> goEnglishSpeciesName(root)
+            else -> root.japanese
+        }
+        return name?.takeIf { it.isNotBlank() && it.none { c -> c in "&!,;:|\r\n" } }?.let { "+$it" }
+    }
+
+    /** Preserve regional scope separation on consolidated cleanup roots when the query lacks an explicit region. */
+    internal fun cleanupFamilyRegionalFilters(token: String, filters: List<String>): List<String> {
+        val regions = setOf("alola", "galar", "hisui", "paldea")
+        if (filters.any { it.trim().removePrefix("!").lowercase(java.util.Locale.ROOT) in regions })
+            return emptyList()
+        val root = cleanupFamilyRoot(token, filters)
+            ?: return cleanupSourceRegionalFilters(goSearchDexNumber(token, filters), filters)
+        return goRegionalFiltersForSpecies(root)
     }
 
     /** Exact OCR species/alias only. Visual comparison never searches unrelated species. */

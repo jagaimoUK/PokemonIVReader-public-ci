@@ -452,9 +452,23 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         return "$familyKey&${base.substringAfter('&')}"
     }
 
+    private fun cleanupPlanBase(item: OverlayQueueStore.Item): String? {
+        val base = OverlayCleanupSearch.base(item.search) ?: return null
+        val catalog = PokemonCatalog.get(app)
+        val terms = base.split('&')
+        val token = terms.first()
+        val filters = terms.drop(1)
+        val locale = if (token.toIntOrNull() != null) goLocaleProvider() else null
+        val familyToken = catalog.goSearchCleanupFamilyToken(token, locale, filters) ?: return base
+        val regionFilters = catalog.cleanupFamilyRegionalFilters(token, filters)
+        return (listOf(familyToken) + filters + regionFilters)
+            .distinctBy { it.lowercase(java.util.Locale.ROOT) }
+            .joinToString("&")
+    }
+
     private fun prevPlanKey(item: OverlayQueueStore.Item) = prevPlanKey(item.search, item.targetName)
     private fun taggedSteps(items: List<OverlayQueueStore.Item>) =
-        OverlayQueuePresentation.build(items, ::prevPlanKey).map { step ->
+        OverlayQueuePresentation.build(items, ::prevPlanKey, ::cleanupPlanBase).map { step ->
             step.expression?.let {
                 val scope = cleanupSourceScope(it)
                 // Prev-group rows can be regrouped after a catalog update. Their
@@ -699,25 +713,39 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     // The evaluation target never feeds the GO query.
     private data class CleanupScope(val manual: String, val automatic: String?)
 
-    private fun cleanupSourceScope(expression: String): CleanupScope {
+    private fun cleanupSourceScope(expression: String, consolidateFamily: Boolean = true): CleanupScope {
         val catalog = PokemonCatalog.get(app)
+        val goLocale = goLocaleProvider()
         val terms = expression.split('&')
         val token = terms.first()
+        val rawToken = token.trim().removePrefix("+")
+        val filters = terms.drop(1)
+        val familyToken = if (consolidateFamily) {
+            catalog.goSearchCleanupFamilyToken(rawToken, goLocale, filters)
+                ?: token.takeIf { it.trim().startsWith("+") }
+        } else null
+        if (familyToken != null && familyToken.startsWith("+")) {
+            val regionFilters = catalog.cleanupFamilyRegionalFilters(rawToken, filters)
+            val resolved = (listOf(familyToken) + filters + regionFilters)
+                .distinctBy { it.lowercase(java.util.Locale.ROOT) }
+                .joinToString("&")
+            return CleanupScope(resolved, resolved)
+        }
         // Names can also match GO nicknames. Use the exact number for automatic
         // tag/favorite edits. An existing positive number needs no catalog lookup.
-        val dex = token.trim().takeIf { it.all { c -> c in '0'..'9' } }
-            ?.toIntOrNull()?.takeIf { it > 0 } ?: catalog.goSearchDexNumber(token)
-        val filters = terms.drop(1) + catalog.cleanupSourceRegionalFilters(dex, terms.drop(1))
+        val dex = rawToken.toIntOrNull()?.takeIf { it > 0 } ?: catalog.goSearchDexNumber(rawToken, filters)
+        val extraFilters = filters + catalog.cleanupSourceRegionalFilters(dex, filters)
         return CleanupScope(
-            (listOf(token) + filters).joinToString("&"),
-            dex?.let { (listOf(it.toString()) + filters).joinToString("&") },
+            (listOf(token) + extraFilters).distinctBy { it.lowercase(java.util.Locale.ROOT) }.joinToString("&"),
+            dex?.let { (listOf(it.toString()) + extraFilters).distinctBy { it.lowercase(java.util.Locale.ROOT) }.joinToString("&") },
         )
     }
 
     private fun manualCleanupExpression(query: String, transfer: Boolean = false): String {
         val catalog = PokemonCatalog.get(app)
         val token = query.substringBefore('&')
-        val exclusions = catalog.goSearchPrefixExclusions(token, goLocaleProvider()).map { "!$it" }
+        val exclusions = if (token.trim().startsWith('+')) emptyList()
+        else catalog.goSearchPrefixExclusions(token, goLocaleProvider()).map { "!$it" }
         val transferGuards = if (transfer) listOf("!favorite", "!#send") else emptyList()
         return SelectionTagPolicy.cleanupSearchWithGuards(query, transferGuards + exclusions)
     }
@@ -736,7 +764,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         val catalog = PokemonCatalog.get(app)
         val batchId = source.batchId
         val candidates = source.discards().map { query ->
-            manualCleanupExpression(cleanupSourceScope(query).manual, transfer = true)
+            manualCleanupExpression(cleanupSourceScope(query, consolidateFamily = false).manual, transfer = true)
         }.distinct()
         if (candidates.isEmpty()) {
             GoAutomationMetrics(app).recordCleanupPreSearch("CLEANUP_MANUAL", "invalid_input")
@@ -954,7 +982,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 val index = nextDiscard++
                 val key = index.toString() // The confirmed batch and its discard order are immutable.
                 if (discardProgress.isComplete(key)) continue
-                val scope = cleanupSourceScope(discardQueries[index])
+                val scope = cleanupSourceScope(discardQueries[index], consolidateFamily = false)
                 val batch = cleanupBatch(scope.automatic, batchId, GoSendWorkflow.Mode.READER_DISCARD)
                 if (batch == null) {
                     GoAutomationMetrics(app).recordCleanupPreSearch("READER_DISCARD", "cleanup_protection_unavailable")
@@ -1977,7 +2005,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 val row = steps[at]
                 val key = row.cleanupProgressKey ?: continue
                 if (progress.isComplete(key)) continue
-                val batch = cleanupBatch(row.automaticCleanup, batchId, GoSendWorkflow.Mode.OVERLAY_CLEANUP)
+                val liveQuery = row.automaticCleanup?.let { cleanupSourceScope(it).automatic }
+                val batch = cleanupBatch(liveQuery, batchId, GoSendWorkflow.Mode.OVERLAY_CLEANUP)
                 if (batch == null) {
                     metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "cleanup_protection_unavailable")
                     if (!progress.hold(key)) {
