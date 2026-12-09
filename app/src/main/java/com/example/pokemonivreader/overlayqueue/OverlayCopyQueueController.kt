@@ -661,6 +661,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             if (!current()) return
             inputPending = false
             stopContinuous()
+            saveFlow()
+            saveListScroll()
             setInputStatus(message)
             refreshInputControls()
         }
@@ -1223,7 +1225,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             manager.addView(root, p); panel = root; panelParams = p
             SearchOverlayVisibility.setActive(true)
             refresh()
-            if (!restoreIndividualRowsAfterCleanup()) restoreListScroll()
+            restoreListScroll()
         } catch (e: Exception) { bubble?.visibility = View.VISIBLE; toast("一覧を表示できません: ${e.localizedMessage}") }
     }
     private fun Menu.action(label: String, enabled: Boolean = true, run: () -> Unit) {
@@ -1474,18 +1476,10 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         val wasRunning = inputPending || sequenceRunning
         stopContinuous()
         inputPending = false
-        if (!wasRunning || !restoreIndividualRowsAfterCleanup()) refreshInputControls()
-        GoTextInputAccessibilityService.stopByUser()
-    }
-
-    private fun restoreIndividualRowsAfterCleanup(): Boolean {
-        if (readerCleanupMode || steps.getOrNull(cursor.position)?.item != null ||
-            steps.none { it.item != null } || cursor.position !in 1..steps.size) return false
-        cursor.moveTo(0, steps.size)
         saveFlow()
-        refresh(reload = false)
-        list?.setSelectionFromTop(0, 0)
-        return true
+        saveListScroll()
+        refreshInputControls()
+        GoTextInputAccessibilityService.stopByUser()
     }
 
     private fun clampPanel(p: WindowManager.LayoutParams) {
@@ -1681,7 +1675,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         // Newly received session always opens without restoring the previous session scroll.
         if (panel != null) {
             refresh()
-            if (!restoreIndividualRowsAfterCleanup()) list?.setSelectionFromTop(0, 0)
+            list?.setSelectionFromTop(0, 0)
         } else {
             openPanel()
         }
@@ -1901,6 +1895,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             if (session != store.currentSessionId) refresh()
             else if (ok && recorded && continuous && runGeneration == continuousGeneration) continueWithNextStep(session)
             else if (ok) refresh(reload = false) else {
+                saveFlow()
+                saveListScroll()
                 refreshInputControls()
                 showStopGuidanceIfError(message)
             }
@@ -1982,7 +1978,9 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         if (!directlyStarted && rows.any { it.nickname.isNotBlank() && !store.keepTagVerified(it.id) }) {
             metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "cleanup_keeps_unverified")
             stopContinuous()
-            if (!restoreIndividualRowsAfterCleanup()) refreshInputControls()
+            saveFlow()
+            saveListScroll()
+            refreshInputControls()
             setInputStatus("未処理の重要個体があるため、検索からの連続処理はここで終了しました")
             return
         }
@@ -1995,8 +1993,10 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         fun current() = generation == continuousGeneration && session == store.currentSessionId && panel != null
         fun stop(message: String) {
             stopContinuous()
+            saveFlow()
+            saveListScroll()
             setInputStatus(message)
-            if (!restoreIndividualRowsAfterCleanup()) refreshInputControls()
+            refreshInputControls()
         }
         fun next() {
             if (!current()) return

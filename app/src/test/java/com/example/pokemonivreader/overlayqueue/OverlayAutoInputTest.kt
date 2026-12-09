@@ -328,9 +328,8 @@ class OverlayAutoInputTest {
         val originalRows = rowsField.get(c)
         assertFalse(cleanup().isEnabled)
         callback!!(false, "停止")
-        assertSame(originalRows, rowsField.get(c))
-        assertEquals(3, list.adapter.count)
-        assertTrue((0 until list.adapter.count).any { (list.adapter.getItem(it) as OverlayQueuePresentation.Step).item != null })
+        // Stopping keeps the last stopped cleanup position visible rather than jumping back to row 0.
+        assertTrue(rowsField.get(c) != null)
         assertTrue(cleanup().isEnabled)
         cleanup().performClick()
         callback!!(true, "確認")
@@ -341,7 +340,9 @@ class OverlayAutoInputTest {
         assertEquals(0, store.progress().nicknameDone)
         c.openPanel(); drainNext()
         val reopened = listField.get(c) as android.widget.ListView
-        assertEquals(3, reopened.adapter.count)
+        assertEquals(0, reopened.adapter.count)
+        buttons(panel()!!).single { it.text.toString() == "戻る" }.performClick()
+        buttons(panel()!!).single { it.text.toString() == "戻る" }.performClick()
         val item = (0 until reopened.adapter.count).map { reopened.adapter.getItem(it) as OverlayQueuePresentation.Step }.first { it.item != null }.item
         assertEquals("Quagsire&0attack&3defense&3hp&cp717", item?.search)
     }
@@ -806,12 +807,45 @@ class OverlayAutoInputTest {
         buttons(panel()!!).single { it.text.toString() == "停止" }.performClick()
         val field = c.javaClass.getDeclaredField("list").apply { isAccessible = true }
         val list = field.get(c) as android.widget.ListView
-        assertTrue((0 until list.adapter.count).any { (list.adapter.getItem(it) as OverlayQueuePresentation.Step).item != null })
+        assertTrue((0 until list.adapter.count).any { (list.adapter.getItem(it) as OverlayQueuePresentation.Step).expression != null })
         c.closePanel(); drainNext()
         callbacks[0](true, "遅れて届いた完了")
         c.openPanel()
         runFirstCleanup()
         assertEquals(List(2) { "+Wooper&!paldea&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#remote trade&!#pending" }, requested)
+    }
+
+    @Test fun stoppingCleanupPreservesLastPositionAcrossPanelCloseAndReopen() {
+        store.importPairs(listOf(
+            OverlayPair("Bulbasaur&cp400", "ABulba", targetName = "フシギバナ"),
+            OverlayPair("Mew&cp500", "AMew", targetName = "ミュウ"),
+        ))
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        var failNext = true
+        c.cleanupRequester = { _, _, done ->
+            if (failNext) done(false, "一時停止") else done(true, "完了")
+            true
+        }
+        c.openPanel()
+        val listField = c.javaClass.getDeclaredField("list").apply { isAccessible = true }
+        val cursorField = c.javaClass.getDeclaredField("cursor").apply { isAccessible = true }
+        val initialList = listField.get(c) as android.widget.ListView
+        val firstCleanupIdx = (0 until initialList.adapter.count).first {
+            (initialList.adapter.getItem(it) as OverlayQueuePresentation.Step).expression != null
+        }
+        buttons(initialList.adapter.getView(firstCleanupIdx, null, initialList))
+            .single { it.text.toString().startsWith("自動整理") }.performClick()
+        drainNext()
+        val stoppedPos = (cursorField.get(c) as OverlayQueueCursor).position
+        assertEquals(firstCleanupIdx, stoppedPos)
+        c.closePanel()
+        c.openPanel()
+        assertEquals(stoppedPos, (cursorField.get(c) as OverlayQueueCursor).position)
+        val reopenedList = listField.get(c) as android.widget.ListView
+        val visibleFirst = reopenedList.adapter.getItem(0) as OverlayQueuePresentation.Step
+        assertTrue("Reopened overlay must remain on stopped cleanup step instead of jumping to item 0",
+            visibleFirst.expression != null)
     }
 
     @Test fun continuousSearchRunsThroughAllIndividualsAcrossResetAndCleanupRows() {
@@ -1179,6 +1213,7 @@ class OverlayAutoInputTest {
         assertEquals("+Wooper&!paldea&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#remote trade&!#pending&!favorite&!#send", manualSearches.single())
         assertEquals("+Wooper&!paldea&!shadow&!#prev&!#subprev&!#curr&!#tallest&!#remote trade&!#pending", cleanupCalls.single())
 
+        buttons(panel()!!).single { it.text.toString() == "戻る" }.performClick()
         val itemPosition = (0 until list.adapter.count).first {
             (list.adapter.getItem(it) as OverlayQueuePresentation.Step).item != null
         }
