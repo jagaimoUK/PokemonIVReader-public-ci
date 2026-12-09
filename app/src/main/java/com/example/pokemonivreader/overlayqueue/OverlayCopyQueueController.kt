@@ -2224,7 +2224,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 val manualQuery = expression?.let { manualCleanupExpression(it) }
                 val transferQuery = manualQuery?.let { SelectionTagPolicy.cleanupSearchWithGuards(it, listOf("!favorite", "!#send")) }
                 val display = (if (manualHandoffs) manualQuery else step.automaticCleanup) ?: expression.orEmpty()
-                val cleanupNote = "整理用 · prev / subprev / curr / tallest / pending を保護"
+                val cleanupNote = "整理用 · prev / subprev / curr / tallest / remote trade / pending を保護"
                 h.title.text = heading + OverlayQueuePresentation.annotation(step, itemsById)
                     .takeIf { it.isNotBlank() }?.let { "$it\n" }.orEmpty() +
                     cleanupNote

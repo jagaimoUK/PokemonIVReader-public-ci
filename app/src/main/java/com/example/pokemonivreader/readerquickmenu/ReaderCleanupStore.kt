@@ -60,7 +60,7 @@ class ReaderCleanupStore(context: Context) {
                 // The non-selection queue is search-only. A protected individual
                 // must never be offered as a discard candidate, even for old Web payloads.
                 val terms = query.split('&').map { it.trim().lowercase(java.util.Locale.ROOT) }
-                require(terms.none { it in setOf("#prev", "#subprev", "#curr", "#tallest") }) {
+                require(terms.none { it in setOf("#prev", "#subprev", "#curr", "#tallest", "#remote trade") }) {
                     "保護タグを直接指定した非厳選検索式は使用できません"
                 }
                 val protected = SelectionTagPolicy.cleanupSearchWithGuards(query)
