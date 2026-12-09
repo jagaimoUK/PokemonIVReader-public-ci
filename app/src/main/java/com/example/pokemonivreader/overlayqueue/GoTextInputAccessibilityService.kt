@@ -501,18 +501,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 holdWorkflow=run;run.start()
             }
             override fun swipeLeft(result: (Boolean) -> Unit) {
-                if (!foreground()) { result(false); return }
-                val bounds = Rect()
-                val window = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
-                    (it.isFocused || it.isActive) && it.root?.packageName?.toString() == GO_PACKAGE }
-                window?.getBoundsInScreen(bounds)
-                if (bounds.isEmpty || bounds.width() >= bounds.height()) { result(false); return }
-                val y = bounds.top + bounds.height() * .42f
-                val path = Path().apply {
-                    moveTo(bounds.left + bounds.width() * .82f, y)
-                    lineTo(bounds.left + bounds.width() * .23f, y)
-                }
-                gesture(path, 400L, result)
+                if (!foreground() || !swipeGameDetailLeft(result)) result(false)
             }
             override fun swipeRight(result: (Boolean) -> Unit) {
                 if (!foreground()) { result(false); return }
@@ -1098,6 +1087,11 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             override fun tap(box: GoWorkflowPolicy.Box) = cleanupActionsAllowed() &&
                 tapDetectedLabel(Rect(box.left, box.top, box.right, box.bottom), allowKeyboard = !cleanup)
+            override fun swipeLeft(completed: (Boolean) -> Unit): Boolean {
+                if (!cleanup || !gameInForeground() || keyboardVisible()) return false
+                val firstHide = holdVisualOverlay()
+                return swipeGameDetailLeft(completed, startDelayMs = if (firstHide) 32L else 0L)
+            }
             override fun hold(box: GoWorkflowPolicy.Box): Boolean {
                 if (!cleanupActionsAllowed() || !gameInForeground() ||
                     !GoWorkflowPolicy.exposed(box, keyboardBounds().map { GoWorkflowPolicy.Box(it.left,it.top,it.right,it.bottom) })) return false
@@ -4205,7 +4199,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 firstActionableCard = card, emptyResults = empty, allSelected = GoCleanupScreen.allSelected(scopedList),
                 searchSignature = signature,
                 bottomConfirm = bottomConfirmBox,
-                capturedAt = frame.capturedAt
+                capturedAt = frame.capturedAt,
+                singlePageCount = if (cleanup && signature != null)
+                    GoCleanupScreen.singlePageFavoriteCount(scopedList, bars, clear?.bottom ?: 0) else null,
             ) else GoSendRecognition.evidence(tagged, checked(sendRow), sendRow)
             val holdRow = if (needsPending && holdTarget != null) GoTagRecognition.row(tagged, holdTarget, learned) else null
             val holdSelected = checked(holdRow)
@@ -4583,6 +4579,28 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             current = n.parent
         }
         return false
+    }
+
+    private fun swipeGameDetailLeft(result: (Boolean) -> Unit, startDelayMs: Long = 0L): Boolean {
+        if (!gameInForeground()) return false
+        val bounds = Rect()
+        val window = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+            (it.isFocused || it.isActive) && it.root?.packageName?.toString() == GO_PACKAGE }
+        window?.getBoundsInScreen(bounds)
+        if (bounds.isEmpty || bounds.width() >= bounds.height()) return false
+        val y = bounds.top + bounds.height() * .42f
+        val path = Path().apply {
+            moveTo(bounds.left + bounds.width() * .82f, y)
+            lineTo(bounds.left + bounds.width() * .23f, y)
+        }
+        return try {
+            dispatchGesture(GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, startDelayMs, 400L)).build(),
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) = result(true)
+                    override fun onCancelled(gestureDescription: GestureDescription?) = result(false)
+                }, main)
+        } catch (_: Exception) { false }
     }
 
     private fun walk(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {

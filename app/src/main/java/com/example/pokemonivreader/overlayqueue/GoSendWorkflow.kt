@@ -25,6 +25,7 @@ internal class GoSendWorkflow(
         val searchSignature: List<Int>? = null,
         val bottomConfirm: GoWorkflowPolicy.Box? = null,
         val capturedAt: Long = 0L,
+        val singlePageCount: Int? = null,
     )
     interface Port {
         fun foreground(): Boolean
@@ -33,6 +34,7 @@ internal class GoSendWorkflow(
         fun observe(result: (Observation?) -> Unit)
         fun tap(box: GoWorkflowPolicy.Box): Boolean
         fun hold(box: GoWorkflowPolicy.Box): Boolean
+        fun swipeLeft(completed: (Boolean) -> Unit): Boolean = false
         fun fallbackFirstCard(scene: GoWorkflowPolicy.Scene): GoWorkflowPolicy.Box? = null
         fun selectAll(box: GoWorkflowPolicy.Box, completed: (Boolean) -> Unit): Boolean = false
         fun submitSearch() {}
@@ -73,6 +75,8 @@ internal class GoSendWorkflow(
     private var currentQuery = ""
     private var selectionExitAttempted = false
     private var staleFavoriteRetried = false
+    private var remainingPageFavorites: Int? = null
+    private var swipedToDetail = false
     private var stableSendRow: GoWorkflowPolicy.Box? = null
     private var tagVerifyRetried = false
     private var waitReason = ""
@@ -137,6 +141,10 @@ internal class GoSendWorkflow(
         observationDelay = 400L
         stableSendRow = null
         if (next == Stage.TAG_PICK) tagVerifyRetried = false
+        if (next == Stage.FAVORITES) {
+            remainingPageFavorites = null
+            swipedToDetail = false
+        }
         trace("STAGE", "from=$from")
     }
 
@@ -300,7 +308,11 @@ internal class GoSendWorkflow(
             Stage.FAVORITES -> {
                 val card = o.firstActionableCard
                 if (card == null) finish(true, "send タグの付与を確認し、お気に入りを${removed}体解除しました")
-                else if (act("OPEN_FIRST_FAVORITE") { port.tap(card) }) advance(Stage.DETAIL)
+                else if (act("OPEN_FIRST_FAVORITE") { port.tap(card) }) {
+                    remainingPageFavorites = o.singlePageCount
+                    swipedToDetail = false
+                    advance(Stage.DETAIL)
+                }
             }
             Stage.DETAIL -> {
                 if (s.tagList || o.allSelected || s.selectAll != null || s.bulkTag != null) {
@@ -311,10 +323,17 @@ internal class GoSendWorkflow(
                     !isDetail(s) || o.favoriteSelected == null || o.favoriteAction == null ->
                         await("個体の詳細画面で星の状態と位置を確認できませんでした")
                     o.favoriteSelected -> {
+                        swipedToDetail = false
                         if (act("UNFAVORITE") { port.tap(o.favoriteAction) }) {
                             touchedStar = o.favoriteAction
                             advance(Stage.UNFAVORITE)
                         }
+                    }
+                    swipedToDetail -> {
+                        swipedToDetail = false
+                        touchedStar = o.favoriteAction
+                        trace("FAVORITE_SWIPE_END", "reason=star_off_after_swipe")
+                        advance(Stage.CLOSE)
                     }
                     staleFavoriteRetried -> finish(false, "お気に入り検索に解除済みの個体が残っています。星を操作せず停止しました")
                     else -> {
@@ -329,7 +348,10 @@ internal class GoSendWorkflow(
                 if (isDetail(s) && o.favoriteSelected == false && sameStar(o.favoriteAction)) {
                     removed++
                     staleFavoriteRetried = false
-                    advance(Stage.CLOSE)
+                    remainingPageFavorites = remainingPageFavorites?.let { (it - 1).coerceAtLeast(0) }
+                    if (remainingPageFavorites == 0 || !swipeToNextFavorite()) {
+                        advance(Stage.CLOSE)
+                    }
                 } else await("星が解除済みになったことを確認できませんでした。星は再タップしていません")
             }
             Stage.CLOSE -> {
@@ -359,6 +381,34 @@ internal class GoSendWorkflow(
         if (!staleFavoriteRetried && port.searchStillActive(scene, currentQuery)) {
             advance(Stage.FAVORITES)
         } else enter(favoriteQuery(), Stage.FAVORITES)
+    }
+
+    private fun swipeToNextFavorite(): Boolean {
+        if (!valid()) return false
+        busy = true
+        val accepted = port.swipeLeft { completed ->
+            busy = false
+            if (closed) return@swipeLeft
+            trace("ACTION", "operation=NEXT_FAVORITE completed=$completed retry=0")
+            when {
+                !valid() -> finish(false, "次のお気に入りへ移動中にGO画面または対象バッチが変わりました")
+                !completed -> advance(Stage.CLOSE)
+                else -> {
+                    touchedStar = null
+                    swipedToDetail = true
+                    advance(Stage.DETAIL)
+                    // Wait briefly for GO's horizontal pager settle before reading the next star.
+                    observationDelay = 250L
+                    observedAt = SystemClock.elapsedRealtime() - 150L
+                    pump.schedule(250L)
+                }
+            }
+        }
+        if (!accepted) {
+            busy = false
+            return false
+        }
+        return true
     }
 
     private fun sendSelectAll(box: GoWorkflowPolicy.Box) {

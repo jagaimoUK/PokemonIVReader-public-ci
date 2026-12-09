@@ -61,22 +61,60 @@ internal object GoCleanupScreen {
             selectAll = all, bulkTag = safeTag)
     }
 
-    fun firstCard(scene: Scene, bars: List<Box>, searchBottom: Int): Box? {
+    private fun candidateBars(scene: Scene, bars: List<Box>, searchBottom: Int): List<Pair<Box, Int>> {
         if (!scene.list || scene.keyboard || scene.detail || scene.tagList || scene.rename ||
-            scene.searchSuggestions || scene.bulkTag != null) return null
+            scene.searchSuggestions || scene.bulkTag != null || scene.width <= 0 || scene.height <= 0)
+            return emptyList()
         val width = scene.width
         val gridTop = maxOf((scene.height * .20f).toInt(), searchBottom)
-        val candidates = bars.filter { bar ->
+        return bars.mapNotNull { bar ->
             val center = bar.cx.toFloat() / width
             val barWidth = bar.right - bar.left
-            bar.top > gridTop + barWidth / 2 && bar.bottom < scene.height * .86f &&
-                barWidth in (width * .085f).toInt()..(width * .24f).toInt() &&
-                listOf(.17f, .50f, .83f).any { abs(center - it) <= .095f }
+            val col = listOf(.17f, .50f, .83f).indexOfFirst { abs(center - it) <= .095f }
+            if (col >= 0 && bar.top > gridTop + barWidth / 2 && bar.bottom < scene.height * .86f &&
+                barWidth in (width * .085f).toInt()..(width * .24f).toInt()) bar to col else null
         }
-        val row = candidates.minOfOrNull { it.top } ?: return null
-        val bar = candidates.filter { it.top <= row + width * .035f }.minBy { it.left }
+    }
+
+    fun firstCard(scene: Scene, bars: List<Box>, searchBottom: Int): Box? {
+        val candidates = candidateBars(scene, bars, searchBottom)
+        val rowTop = candidates.minOfOrNull { it.first.top } ?: return null
+        val bar = candidates.filter { it.first.top <= rowTop + scene.width * .035f }
+            .minBy { it.first.left }.first
         val offset = (bar.right - bar.left) / 2
         return Box(bar.left, bar.top - offset, bar.right, bar.bottom)
+    }
+
+    /** Exact card count when all results visibly fit on one screen with no missing intermediate bar. */
+    fun singlePageFavoriteCount(scene: Scene, bars: List<Box>, searchBottom: Int): Int? {
+        val candidates = candidateBars(scene, bars, searchBottom).sortedBy { it.first.top }
+        if (candidates.isEmpty()) return null
+        val width = scene.width
+        val rowTol = width * .035f
+        val rows = mutableListOf<MutableList<Pair<Box, Int>>>()
+        for (entry in candidates) {
+            val current = rows.lastOrNull()
+            if (current == null || entry.first.top - current.first().first.top > rowTol) {
+                rows.add(mutableListOf(entry))
+            } else {
+                current.add(entry)
+            }
+        }
+        val completeSingleScreen = rows.size <= 3 ||
+            (rows.size == 4 && rows.last().size < 3 && rows.last().maxOf { it.first.bottom } < scene.height * .80f)
+        if (!completeSingleScreen) return null
+        for ((index, row) in rows.withIndex()) {
+            val cols = row.map { it.second }.toSet()
+            if (cols.size != row.size) return null
+            if (index < rows.lastIndex && cols != setOf(0, 1, 2)) return null
+            if (index > 0) {
+                val prevTop = rows[index - 1].minOf { it.first.top }
+                val curTop = row.minOf { it.first.top }
+                val barW = row.first().first.let { it.right - it.left }.coerceAtLeast(1)
+                if (curTop - prevTop > barW * 3.8f) return null
+            }
+        }
+        return candidates.size
     }
 
     fun explicitEmpty(scene: Scene): Boolean = scene.lines.any {

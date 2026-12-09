@@ -34,6 +34,10 @@ class GoSendWorkflowTest {
         var searchVerified = true
         var selectionExits = 0
         var selectAllCompleted = true
+        var enableSwipeLeft = false
+        var swipesLeft = 0
+        var onSwipeLeft: (() -> Unit)? = null
+        var swipeLeftCompleted = true
         var keyboardStatus: CleanupKeyboardStatus = CleanupKeyboardStatus.Ready
         val keyboardRequests = mutableListOf<String>()
         var stopReason = ""
@@ -44,6 +48,13 @@ class GoSendWorkflowTest {
         override fun observe(result:(GoSendWorkflow.Observation?)->Unit){if(delayed)callback=result else result(o)}
         override fun tap(box:GoWorkflowPolicy.Box):Boolean{taps+=box;return true}
         override fun hold(box:GoWorkflowPolicy.Box):Boolean{held+=box;return true}
+        override fun swipeLeft(completed: (Boolean) -> Unit): Boolean {
+            if (!enableSwipeLeft) return false
+            swipesLeft++
+            onSwipeLeft?.invoke()
+            completed(swipeLeftCompleted)
+            return true
+        }
         override fun searchStillActive(scene:GoWorkflowPolicy.Scene,query:String)=searchVerified
         override fun resolveCleanupKeyboard(query: String): CleanupKeyboardStatus {
             keyboardRequests += query
@@ -437,5 +448,85 @@ class GoSendWorkflowTest {
         assertEquals(done, p.taps.last())
         assertEquals(GoSendWorkflow.Stage.TAG_RETURN, workflow.stage)
         workflow.cancel()
+    }
+
+    private fun startFavorites(p: Port, favoriteObservation: () -> GoSendWorkflow.Observation): GoSendWorkflow {
+        val workflow = runOverlay(p)
+        tick(3)
+        show(p, selection(hasSelectAll = false, allSelected = true))
+        show(p, picker(false))
+        show(p, picker(true))
+        p.onEnter = { query ->
+            p.o = if (query == untagged) cleanupList(null, empty = true) else favoriteObservation()
+        }
+        show(p, cleanupList(null, empty = true))
+        return workflow
+    }
+
+    @Test fun knownSinglePageFavoritesSwipeExactCountMinusOneWithZeroWastedEndSwipes() {
+        val p = Port(cleanupList()).apply {
+            enableSwipeLeft = true
+            onSwipeLeft = { o = detail(true) }
+        }
+        val workflow = startFavorites(p) { cleanupList().copy(singlePageCount = 3) }
+        assertEquals(listOf(untagged, untagged, favorites), p.queries)
+        assertEquals(GoSendWorkflow.Stage.DETAIL, workflow.stage)
+
+        // Tap star #1 -> confirm OFF -> swipe -> sees #2 ON (taps star #2) -> confirm OFF -> swipe -> sees #3 ON (taps star #3) -> confirm OFF -> NO 3rd swipe -> CLOSE
+        p.o = detail(true); tick(1)
+        assertEquals(1, p.taps.count { it == star })
+        p.o = detail(false); tick(1) // UNFAVORITE #1 -> swipe #1 -> detail(true) sets next frame ready
+        assertEquals(1, p.swipesLeft)
+        tick(1) // DETAIL #2 taps star #2
+        assertEquals(2, p.taps.count { it == star })
+        p.o = detail(false); tick(1) // UNFAVORITE #2 -> swipe #2 -> detail(true) sets next frame ready
+        assertEquals(2, p.swipesLeft)
+        tick(1) // DETAIL #3 taps star #3
+        assertEquals(3, p.taps.count { it == star })
+        p.o = detail(false); tick(2) // UNFAVORITE #3 -> remainingPageFavorites == 0 -> CLOSE (NO swipe #3!)
+        assertEquals("Exactly 2 swipes for 3 single-page favorites", 2, p.swipesLeft)
+        assertEquals(close, p.taps.last())
+        p.o = cleanupList(null, empty = true)
+        tick(3)
+        assertEquals(GoSendWorkflow.Stage.DONE, workflow.stage)
+    }
+
+    @Test fun singleFavoriteOnPageClosesImmediatelyWithoutAnyLeftSwipe() {
+        val p = Port(cleanupList()).apply { enableSwipeLeft = true }
+        val workflow = startFavorites(p) { cleanupList().copy(singlePageCount = 1) }
+
+        p.o = detail(true)
+        tick(2)
+        p.o = detail(false)
+        tick(2)
+        assertEquals(0, p.swipesLeft)
+        assertEquals(close, p.taps.last())
+        p.o = cleanupList(null, empty = true)
+        tick(3)
+        assertEquals(GoSendWorkflow.Stage.DONE, workflow.stage)
+    }
+
+    @Test fun multiPageUnknownCountSwipesUntilSingleOffStarClosesOnceAndRecoversIfIncomplete() {
+        val p = Port(cleanupList()).apply { enableSwipeLeft = true }
+        var favQueue = 2
+        p.onSwipeLeft = { p.o = detail(favQueue > 0) }
+        val workflow = startFavorites(p) { cleanupList() }
+
+        // Unfavorite #1
+        p.o = detail(true); tick(1)
+        assertEquals(1, p.taps.count { it == star })
+        favQueue = 1
+        p.o = detail(false); tick(1) // UNFAVORITE #1 -> swipe #1 -> detail(true) for #2
+        assertEquals(1, p.swipesLeft)
+        // Unfavorite #2
+        tick(1) // DETAIL #2 taps star #2
+        assertEquals(2, p.taps.count { it == star })
+        favQueue = 0
+        p.o = detail(false); tick(2) // UNFAVORITE #2 -> swipe #2 -> detail(false) -> CLOSE without 3rd swipe!
+        assertEquals(2, p.swipesLeft)
+        assertEquals(close, p.taps.last())
+        p.o = cleanupList(null, empty = true)
+        tick(3)
+        assertEquals(GoSendWorkflow.Stage.DONE, workflow.stage)
     }
 }

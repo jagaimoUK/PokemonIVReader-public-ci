@@ -152,4 +152,22 @@ class GoCleanupScreenTest {
         )
         assertFalse(editedBlocked.active)
     }
+
+    @Test fun singlePageFavoriteCountIdentifiesCompleteGridAndRejectsAmbiguousOrFullPage() {
+        val screen = GoCleanupScreen.scene(listOf(Line("Pokémon", Box(100, 30, 220, 60))), width, height, false)
+        fun bar(row: Int, col: Int): Box {
+            val left = listOf(28, 134, 240)[col]
+            val top = 210 + row * 110
+            return Box(left, top, left + 48, top + 8)
+        }
+        assertEquals(1, GoCleanupScreen.singlePageFavoriteCount(screen, listOf(bar(0, 0)), 132))
+        val four = listOf(bar(0, 0), bar(0, 1), bar(0, 2), bar(1, 0))
+        assertEquals(4, GoCleanupScreen.singlePageFavoriteCount(screen, four, 132))
+        val missingMiddle = listOf(bar(0, 0), bar(0, 2), bar(1, 0))
+        assertNull("Missing bar in first row must fail closed to null count",
+            GoCleanupScreen.singlePageFavoriteCount(screen, missingMiddle, 132))
+        val twelveFull = (0 until 4).flatMap { r -> (0..2).map { c -> bar(r, c) } }
+        assertNull("Full 4-row grid may have more cards off screen",
+            GoCleanupScreen.singlePageFavoriteCount(screen, twelveFull, 132))
+    }
 }
