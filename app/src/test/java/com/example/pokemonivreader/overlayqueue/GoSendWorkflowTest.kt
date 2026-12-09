@@ -60,8 +60,12 @@ class GoSendWorkflowTest {
             keyboardRequests += query
             return keyboardStatus
         }
+        var selectAllUpdatesScene = true
         override fun selectAll(box: GoWorkflowPolicy.Box, completed: (Boolean) -> Unit): Boolean {
             taps += box
+            if (selectAllCompleted && selectAllUpdatesScene) {
+                o = o.copy(scene = o.scene.copy(selectAll = null), allSelected = true)
+            }
             completed(selectAllCompleted)
             return true
         }
@@ -271,6 +275,38 @@ class GoSendWorkflowTest {
         assertEquals(listOf(all), p.taps)
         assertEquals(GoSendWorkflow.Stage.STOPPED, workflow.stage)
         assertTrue(p.stopReason.contains("SELECT ALL"))
+    }
+
+    @Test fun selectAllRetriesOnceAfterSettleAndOpensTagsOnlyWhenAllSelected() {
+        val p = Port(cleanupList()).apply { selectAllUpdatesScene = false }
+        val workflow = runOverlay(p)
+        tick(3)
+        show(p, selection(hasSelectAll = true, allSelected = false), ticks = 1)
+        assertEquals(listOf(all), p.taps)
+        assertEquals(GoSendWorkflow.Stage.SELECT_ALL, workflow.stage)
+
+        // First frame after tap is a settle check to avoid toggling DESELECT ALL prematurely.
+        tick(1)
+        assertEquals(listOf(all), p.taps)
+        assertEquals(GoSendWorkflow.Stage.SELECT_ALL, workflow.stage)
+
+        // Second frame with SELECT ALL still visible triggers a single retry.
+        p.selectAllUpdatesScene = true
+        tick(3)
+        assertEquals(listOf(all, all, tag), p.taps)
+        assertEquals(GoSendWorkflow.Stage.TAG_PICK, workflow.stage)
+        workflow.cancel()
+    }
+
+    @Test fun selectAllNeverOpensTagsOnSingleCardWhenAllSelectedRemainsFalse() {
+        val p = Port(cleanupList()).apply { selectAllUpdatesScene = false }
+        val workflow = runOverlay(p)
+        tick(3)
+        show(p, selection(hasSelectAll = true, allSelected = false))
+        tick(62)
+        assertEquals(listOf(all, all), p.taps)
+        assertEquals(GoSendWorkflow.Stage.STOPPED, workflow.stage)
+        assertTrue(p.stopReason.contains("すべての個体が選択された"))
     }
 
     @Test fun incompleteTagResultBlocksFavoritesAfterCompletedGestures() {

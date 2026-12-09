@@ -67,7 +67,9 @@ internal class GoSendWorkflow(
     private var detailLabel = ""
     private var detailFrames = 0
     private var selectSent = false
-    private var selectAllDelivered = false
+    private var selectAllSettled = false
+    private var selectAllRetried = false
+    private var selectAllVerified = false
     private var touchedStar: GoWorkflowPolicy.Box? = null
     internal val expectedFavoriteBox: GoWorkflowPolicy.Box?
         get() = touchedStar?.takeIf { stage in setOf(Stage.UNFAVORITE, Stage.CLOSE) }
@@ -223,7 +225,9 @@ internal class GoSendWorkflow(
                 if (card == null) enter(favoriteQuery(), Stage.FAVORITES)
                 else if (act("HOLD_FIRST") { port.hold(card) }) {
                     selectSent = false
-                    selectAllDelivered = false
+                    selectAllSettled = false
+                    selectAllRetried = false
+                    selectAllVerified = false
                     advance(Stage.SELECT_ALL)
                 }
             }
@@ -233,9 +237,20 @@ internal class GoSendWorkflow(
                     return
                 }
                 when {
-                    (o.allSelected || selectAllDelivered) && s.bulkTag != null ->
+                    o.allSelected && s.bulkTag != null -> {
+                        selectAllVerified = true
                         advance(Stage.OPEN_TAGS)
-                    !selectSent && s.selectAll != null -> sendSelectAll(s.selectAll)
+                    }
+                    !selectSent && s.selectAll != null ->
+                        sendSelectAll(s.selectAll, retry = 0)
+                    selectSent && !o.allSelected && !selectAllSettled -> {
+                        selectAllSettled = true
+                        await("すべての個体が選択されたことを確認できませんでした")
+                    }
+                    selectSent && !o.allSelected && !selectAllRetried && s.selectAll != null -> {
+                        selectAllRetried = true
+                        sendSelectAll(s.selectAll, retry = 1)
+                    }
                     else -> await(if (selectSent) "すべての個体が選択されたことを確認できませんでした"
                         else "長押し後に SELECT ALL を確認できませんでした")
                 }
@@ -245,7 +260,8 @@ internal class GoSendWorkflow(
                     finish(false, "全選択後に画面が切り替わったため停止しました")
                     return
                 }
-                if ((o.allSelected || selectAllDelivered) && s.bulkTag != null) {
+                if (s.selectAll != null) selectAllVerified = false
+                if ((o.allSelected || (selectAllVerified && s.selectAll == null)) && s.bulkTag != null) {
                     if (act("OPEN_TAGS") { port.tap(s.bulkTag) }) advance(Stage.TAG_PICK)
                 } else await("全選択済みの TAG ボタンを確認できませんでした")
             }
@@ -411,7 +427,7 @@ internal class GoSendWorkflow(
         return true
     }
 
-    private fun sendSelectAll(box: GoWorkflowPolicy.Box) {
+    private fun sendSelectAll(box: GoWorkflowPolicy.Box, retry: Int) {
         if (!valid()) {
             finish(false, "全選択の直前にGO画面または対象バッチが変わりました")
             return
@@ -422,21 +438,16 @@ internal class GoSendWorkflow(
         val accepted = port.selectAll(box) { completed ->
             busy = false
             if (closed) return@selectAll
-            trace("ACTION", "operation=SELECT_ALL completed=$completed retry=0")
+            trace("ACTION", "operation=SELECT_ALL completed=$completed retry=$retry")
             when {
                 !valid() -> finish(false, "全選択中にGO画面または対象バッチが変わりました")
                 !completed -> finish(false, "SELECT ALL の操作が完了しなかったため停止しました")
-                else -> {
-                    // The gesture proves delivery only. A scoped empty !#send search
-                    // is required after DONE before we may touch favorites.
-                    selectAllDelivered = true
-                    pump.wake()
-                }
+                else -> pump.wake()
             }
         }
         if (!accepted && !closed) {
             busy = false
-            trace("ACTION", "operation=SELECT_ALL accepted=false retry=0")
+            trace("ACTION", "operation=SELECT_ALL accepted=false retry=$retry")
             finish(false, "SELECT ALL の操作を送信できませんでした")
         }
     }
