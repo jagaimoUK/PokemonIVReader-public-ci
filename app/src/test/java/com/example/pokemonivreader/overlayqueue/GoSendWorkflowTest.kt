@@ -131,7 +131,8 @@ class GoSendWorkflowTest {
     }
     @Test fun keyboardMayRemainOverListButForegroundLossStopsWithoutReturningToGo(){
         val p=Port(list(keyboard=true));val w=run(p);tick(6);assertEquals(listOf(card),p.held)
-        p.active=false;tick();assertEquals(GoSendWorkflow.Stage.STOPPED,w.stage)
+        p.active=false;tick(4);assertEquals(GoSendWorkflow.Stage.SELECT_ALL,w.stage)
+        tick(20);assertEquals(GoSendWorkflow.Stage.STOPPED,w.stage)
     }
     @Test fun nativeMenuEvidenceRejectsAmbiguityAndNonExactTag(){
         fun line(s:String)=GoWorkflowPolicy.Line(s,card)
@@ -461,9 +462,18 @@ class GoSendWorkflowTest {
         val p = Port(cleanupList())
         val workflow = runOverlay(p)
         tick(3)
-        show(p, detail(true))
+        p.o = detail(true)
+        tick(6)
         assertEquals(GoSendWorkflow.Stage.STOPPED, workflow.stage)
-        assertTrue(p.taps.isEmpty())
+        assertFalse(listOf(all, tag, send, star).any { it in p.taps })
+
+        // Unexpected non-detail screen (e.g. tag picker) still stops immediately with zero taps.
+        val tagPort = Port(cleanupList())
+        val tagWorkflow = runOverlay(tagPort)
+        tick(3)
+        show(tagPort, picker(false))
+        assertEquals(GoSendWorkflow.Stage.STOPPED, tagWorkflow.stage)
+        assertTrue(tagPort.taps.isEmpty())
     }
 
     @Test fun unverifiedOutlineOrUnchangedStarCannotRepeatToggleOrComplete() {
@@ -563,6 +573,54 @@ class GoSendWorkflowTest {
         assertEquals(done, p.taps.last())
         assertEquals(GoSendWorkflow.Stage.TAG_RETURN, workflow.stage)
         workflow.cancel()
+    }
+
+    @Test fun blockedCloseFallsBackToBackAndTransientForegroundOrAccidentalDetailRecovers() {
+        val backPort = Port(cleanupList(null, empty = true)).apply {
+            enableSwipeLeft = false
+        }
+        backPort.onEnter = { if (it == favorites) backPort.o = cleanupList() }
+        // Make close button tap fail (e.g. bottom Toast / YouTube PiP occluding ×) -> uses backFromDetail!
+        val wrappedBackPort = object : GoSendWorkflow.Port by backPort {
+            var backs = 0
+            override fun tap(box: GoWorkflowPolicy.Box): Boolean {
+                if (box == close) return false
+                return backPort.tap(box)
+            }
+            override fun backFromDetail(scene: GoWorkflowPolicy.Scene): Boolean {
+                backs++
+                return true
+            }
+        }
+        val favResults = mutableListOf<Boolean>()
+        val favWf = GoSendWorkflow(
+            Handler(Looper.getMainLooper()),
+            GoSendWorkflow.Batch("Mew&!prev&!shadow&!curr", "cleanup", true, GoSendWorkflow.Mode.OVERLAY_CLEANUP),
+            wrappedBackPort,
+        ) { ok, _ -> favResults += ok }.also { it.start() }
+        tick(5)
+        // Brief 2s foreground interruption (volume / bottom popup) recovers cleanly!
+        backPort.active = false; tick(4)
+        backPort.active = true
+        backPort.o = detail(true); tick(1)
+        backPort.o = detail(false); tick(2)
+        assertEquals(1, wrappedBackPort.backs)
+        assertEquals(GoSendWorkflow.Stage.FAVORITE_RETURN, favWf.stage)
+        backPort.o = cleanupList(null, empty = true); tick(3)
+        assertEquals(listOf(true), favResults)
+
+        // Accidental detail screen opened right after HOLD_FIRST recovers via close, re-holds card, and opens tags
+        val accPort = Port(cleanupList())
+        val accWf = runOverlay(accPort)
+        tick(3)
+        accPort.o = detail(true)
+        tick(2)
+        assertTrue(close in accPort.taps)
+        accPort.o = cleanupList(); tick(2)
+        assertEquals(2, accPort.held.size)
+        accPort.o = selection(hasSelectAll = false, allSelected = true); tick(2)
+        assertEquals(GoSendWorkflow.Stage.TAG_PICK, accWf.stage)
+        accWf.cancel()
     }
 
     private fun startFavorites(p: Port, favoriteObservation: () -> GoSendWorkflow.Observation): GoSendWorkflow {
