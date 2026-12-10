@@ -1041,7 +1041,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 searchConfirmed = false
                 lastImeTrace = null
                 bottomConfirmation = GoBottomSearchConfirm.Action(SystemClock::elapsedRealtime) { box ->
-                    dispatchDetectedTap(Rect(box.left, box.top, box.right, box.bottom))
+                    activateGoBottomSearchOk(query, box, preferNodeClick = bottomConfirmation.attemptCount <= 1)
                 }
                 keyboard = null
                 lastScene = null
@@ -1567,7 +1567,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 bottomConfirmedAt = null
                 lastImeTrace = null
                 bottomConfirmation = GoBottomSearchConfirm.Action(SystemClock::elapsedRealtime) { box ->
-                    dispatchDetectedTap(Rect(box.left, box.top, box.right, box.bottom))
+                    activateGoBottomSearchOk(GoHoldSearch.exclude(query), box, preferNodeClick = bottomConfirmation.attemptCount <= 1)
                 }
                 keyboard = null
                 lastScene = null
@@ -1813,7 +1813,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     /** GO may show its sticky [query | OK] text-entry bar right above the open IME or at
      * the bottom of the screen after the IME closes. Require a GO-owned EditText matching the
      * verified query and one OK control in the same band before offering a gesture target. */
-    private fun nativeGoBottomSearchOk(query: String?): GoWorkflowPolicy.Box? = runCatching {
+    private fun nativeGoBottomSearchOkNode(query: String?): Pair<AccessibilityNodeInfo, GoWorkflowPolicy.Box>? = runCatching {
         if (!gameInForeground() || Build.VERSION.SDK_INT < 30)
             return@runCatching null
         val display = getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds
@@ -1846,17 +1846,36 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     !r.isEmpty && r.centerY() in minY..maxY && r.centerX() < rightEdge
             }
             if (exactEditor != 1) return@mapNotNull null
-            nodes.filter { node ->
+            val matches = nodes.mapNotNull { node ->
                 if (!node.isVisibleToUser || !node.isEnabled || node.isEditable ||
                     node.packageName?.toString() != GO_PACKAGE ||
                     nodeLabels(node).none { GoWorkflowPolicy.normalized(it) in setOf("ok", "確定", "完了") })
-                    return@filter false
+                    return@mapNotNull null
                 val r = box(node)
-                !r.isEmpty && r.centerY() in minY..maxY && r.centerX() >= rightEdge &&
-                    display.contains(r)
-            }.map(::box).distinct().singleOrNull()
-        }.distinct().singleOrNull()?.let { GoWorkflowPolicy.Box(it.left, it.top, it.right, it.bottom) }
+                if (!r.isEmpty && r.centerY() in minY..maxY && r.centerX() >= rightEdge &&
+                    display.contains(r)) node to r else null
+            }
+            val uniqueBox = matches.map { it.second }.distinct().singleOrNull() ?: return@mapNotNull null
+            val node = matches.first { it.second == uniqueBox }.first
+            node to GoWorkflowPolicy.Box(uniqueBox.left, uniqueBox.top, uniqueBox.right, uniqueBox.bottom)
+        }.distinctBy { it.second }.singleOrNull()
     }.getOrNull()
+
+    private fun nativeGoBottomSearchOk(query: String?): GoWorkflowPolicy.Box? =
+        nativeGoBottomSearchOkNode(query)?.second
+
+    private fun activateGoBottomSearchOk(query: String?, box: GoWorkflowPolicy.Box, preferNodeClick: Boolean): Boolean {
+        if (preferNodeClick) {
+            val clicked = nativeGoBottomSearchOkNode(query)?.first?.let(::clickAncestor) == true
+            if (clicked) {
+                traceEvent("GO_BOTTOM_OK_ACTION", "method=accessibility_click accepted=true")
+                return true
+            }
+        }
+        val tapped = dispatchDetectedTap(Rect(box.left, box.top, box.right, box.bottom), knownControl = true)
+        traceEvent("GO_BOTTOM_OK_ACTION", "method=gesture preferNodeClick=$preferNodeClick accepted=$tapped")
+        return tapped
+    }
 
     private fun cleanupImeVisibility(): Boolean? {
         if (individualWindowPilot != null) return pilotWindows()?.takeIf { it.game != null }?.ime?.isNotEmpty()
@@ -2107,7 +2126,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 cleanupImeVisibility() != true || focusedSearch == null)) return
         if (proof.submittedAt != null) return
         val bottomOk = nativeGoBottomSearchOk(editorQuery)
-        if (bottomOk != null && dispatchDetectedTap(Rect(bottomOk.left, bottomOk.top, bottomOk.right, bottomOk.bottom), knownControl = true)) {
+        if (bottomOk != null && activateGoBottomSearchOk(editorQuery, bottomOk, preferNodeClick = true)) {
             proof.submittedAt = now
             traceEvent("SEARCH_BOTTOM_OK", "source=ACCESSIBILITY_NODE_BOUNDS accepted=true")
             traceEvent("SUBMIT_SEARCH", "dispatched=true")
@@ -2376,10 +2395,15 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         }
         val pilot = individualWindowPilot
         var verifiedSearchGeneration: Int? = null
-        fun newBottomConfirmation() = GoBottomSearchConfirm.Action(SystemClock::elapsedRealtime) { box ->
-            val sent = tapDetectedLabel(Rect(box.left, box.top, box.right, box.bottom), knownControl = true)
-            traceEvent("SEARCH_BOTTOM_OK", "source=ACCESSIBILITY_NODE_BOUNDS accepted=$sent")
-            sent
+        fun newBottomConfirmation(): GoBottomSearchConfirm.Action {
+            lateinit var action: GoBottomSearchConfirm.Action
+            action = GoBottomSearchConfirm.Action(SystemClock::elapsedRealtime) { box ->
+                val expectedQuery = GoHoldSearch.exclude(item.search).takeIf { checks == null }
+                val sent = activateGoBottomSearchOk(expectedQuery, box, preferNodeClick = action.attemptCount <= 1)
+                traceEvent("SEARCH_BOTTOM_OK", "source=ACCESSIBILITY_NODE_BOUNDS accepted=$sent")
+                sent
+            }
+            return action
         }
         var bottomConfirm = newBottomConfirmation()
         val port = object : GoIndividualWorkflow.Port {

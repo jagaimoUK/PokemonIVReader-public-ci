@@ -35,17 +35,21 @@ internal object GoBottomSearchConfirm {
         return ok.singleOrNull()?.takeIf { textField }
     }
 
-    /** One tap only. Confirm disappearance in two separate captured frames. */
+    /** Up to two attempts (first immediate, optional second after 1s if OK persists).
+     * Confirm disappearance in two separate captured frames. */
     internal class Action(
         private val now: () -> Long,
         private val tap: (Box) -> Boolean,
     ) {
-        private var sentAt: Long? = null
+        private var firstSentAt: Long? = null
+        private var lastSentAt: Long? = null
+        private var attempts = 0
         private var clearFrames = 0
         private var lastFrame: Long? = null
         private var confirmed = false
-        val active get() = sentAt != null && !confirmed
+        val active get() = firstSentAt != null && !confirmed
         val isConfirmed get() = confirmed
+        val attemptCount get() = attempts
 
         fun advance(ok: Box?, verifiedSearch: Boolean, capturedAt: Long): State {
             if (!verifiedSearch) return State.STOPPED
@@ -62,10 +66,28 @@ internal object GoBottomSearchConfirm {
             }
             clearFrames = 0
             lastFrame = capturedAt
-            val at = sentAt
-            if (at != null) return if (now() - at > 2_500L) State.STOPPED else State.PENDING
-            sentAt = now()
+            val currentTime = now()
+            val first = firstSentAt
+            if (first != null) {
+                if (currentTime - first > TIMEOUT_MS) return State.STOPPED
+                val last = lastSentAt ?: first
+                if (attempts < MAX_ATTEMPTS && currentTime - last >= RETRY_AFTER_MS) {
+                    attempts++
+                    lastSentAt = currentTime
+                    return if (tap(ok)) State.PENDING else State.STOPPED
+                }
+                return State.PENDING
+            }
+            firstSentAt = currentTime
+            lastSentAt = currentTime
+            attempts = 1
             return if (tap(ok)) State.PENDING else State.STOPPED
+        }
+
+        companion object {
+            private const val MAX_ATTEMPTS = 2
+            private const val RETRY_AFTER_MS = 1_000L
+            private const val TIMEOUT_MS = 2_500L
         }
     }
 }

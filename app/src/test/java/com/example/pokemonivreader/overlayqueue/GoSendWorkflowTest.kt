@@ -349,12 +349,54 @@ class GoSendWorkflowTest {
     @Test fun incompleteTagResultBlocksFavoritesAfterCompletedGestures() {
         val p = Port(cleanupList())
         val workflow = tagCleanup(p)
-        show(p, cleanupList())
+        show(p, cleanupList(), ticks = 1)
         assertEquals(GoSendWorkflow.Stage.VERIFY_TAG, workflow.stage)
         assertEquals(listOf(untagged, untagged), p.queries)
-        tick(62)
+        tick(3)
         assertEquals(GoSendWorkflow.Stage.STOPPED, workflow.stage)
         assertTrue(p.stopReason.contains("付いていない対象が残っています"))
+    }
+
+    @Test fun selectAllAndTagVerifyFailFastAfterRetryExhaustionWithoutWaitingThirtySeconds() {
+        val selectPort = Port(cleanupList(visibleCardCount = 7)).apply { selectAllUpdatesScene = false }
+        val selectWorkflow = runOverlay(selectPort)
+        tick(3)
+        show(selectPort, selection(hasSelectAll = true, allSelected = false, selectedCount = 1), ticks = 6)
+        assertEquals(listOf(all, all), selectPort.taps)
+        assertEquals(GoSendWorkflow.Stage.STOPPED, selectWorkflow.stage)
+        assertTrue(selectPort.stopReason.contains("すべての個体が選択された"))
+
+        val verifyPort = Port(cleanupList())
+        val verifyWorkflow = runOverlay(verifyPort)
+        tick(3)
+        show(verifyPort, selection(hasSelectAll = false, allSelected = true))
+        show(verifyPort, picker(false), ticks = 12)
+        assertEquals(2, verifyPort.taps.count { it == send })
+        assertEquals(GoSendWorkflow.Stage.STOPPED, verifyWorkflow.stage)
+        assertTrue(verifyPort.stopReason.contains("send にチェックが入った"))
+    }
+
+    @Test fun tagReturnRetriesDoneOnceAndFavoriteReturnRetriesCloseOnce() {
+        val p = Port(cleanupList())
+        val workflow = runOverlay(p)
+        tick(3)
+        show(p, selection(hasSelectAll = false, allSelected = true), ticks = 2)
+        show(p, picker(true), ticks = 9)
+        assertEquals(2, p.taps.count { it == done })
+        assertEquals(GoSendWorkflow.Stage.TAG_RETURN, workflow.stage)
+        show(p, cleanupList(), ticks = 2)
+        assertEquals(GoSendWorkflow.Stage.VERIFY_TAG, workflow.stage)
+
+        val favPort = Port(cleanupList(null, empty = true))
+        favPort.onEnter = { if (it == favorites) favPort.o = cleanupList() }
+        val favWorkflow = runOverlay(favPort)
+        tick(5)
+        show(favPort, detail(true), ticks = 2)
+        show(favPort, detail(false), ticks = 9)
+        assertEquals(2, favPort.taps.count { it == close })
+        assertEquals(GoSendWorkflow.Stage.FAVORITE_RETURN, favWorkflow.stage)
+        show(favPort, cleanupList(null, empty = true))
+        assertEquals(GoSendWorkflow.Stage.DONE, favWorkflow.stage)
     }
 
     @Test fun emptyUntaggedAndFavoriteListsFinishWithoutTouchingAnyCard() {

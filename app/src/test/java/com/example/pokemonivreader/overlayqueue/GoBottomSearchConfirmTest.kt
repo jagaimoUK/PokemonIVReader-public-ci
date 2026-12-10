@@ -62,6 +62,45 @@ class GoBottomSearchConfirmTest {
         )
     }
 
+    @Test fun persistingOkRetriesOnceAfterOneSecondAndConfirms() {
+        var ticks = 1_000L
+        val attemptCounts = mutableListOf<Int>()
+        lateinit var action: GoBottomSearchConfirm.Action
+        action = GoBottomSearchConfirm.Action({ ticks }) {
+            attemptCounts += action.attemptCount
+            true
+        }
+        assertEquals(GoBottomSearchConfirm.State.PENDING, action.advance(ok, true, ticks))
+        ticks += 500
+        assertEquals(GoBottomSearchConfirm.State.PENDING, action.advance(ok, true, ticks))
+        assertEquals(listOf(1), attemptCounts)
+
+        ticks += 500
+        assertEquals(GoBottomSearchConfirm.State.PENDING, action.advance(ok, true, ticks))
+        assertEquals(listOf(1, 2), attemptCounts)
+
+        ticks += 400
+        assertEquals(GoBottomSearchConfirm.State.PENDING, action.advance(null, true, ticks))
+        ticks += 400
+        assertEquals(GoBottomSearchConfirm.State.CONFIRMED, action.advance(null, true, ticks))
+        assertEquals(listOf(1, 2), attemptCounts)
+    }
+
+    @Test fun persistingOkStopsAfterTimeoutWithAtMostTwoAttempts() {
+        var ticks = 0L
+        var taps = 0
+        val action = GoBottomSearchConfirm.Action({ ticks }) { taps++; true }
+        assertEquals(GoBottomSearchConfirm.State.PENDING, action.advance(ok, true, ticks))
+        ticks = 1_000L
+        assertEquals(GoBottomSearchConfirm.State.PENDING, action.advance(ok, true, ticks))
+        ticks = 2_000L
+        assertEquals(GoBottomSearchConfirm.State.PENDING, action.advance(ok, true, ticks))
+        assertEquals(2, taps)
+        ticks = 2_600L
+        assertEquals(GoBottomSearchConfirm.State.STOPPED, action.advance(ok, true, ticks))
+        assertEquals(2, taps)
+    }
+
     @Test fun unknownSearchOrUnchangedBarFailsClosed() {
         var ticks = 0L
         var taps = 0
