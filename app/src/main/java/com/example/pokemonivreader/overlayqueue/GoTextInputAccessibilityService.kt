@@ -4633,8 +4633,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
         }
         val tapPoint = Rect(x, y, x + 1, y + 1)
-        if (blockingOverlayOverlaps(tapPoint)) {
-            traceEvent("TAP_BLOCKED", "reason=" + if (foreignPipOverlaps(tapPoint)) "foreign_pip" else "system_overlay")
+        if (foreignPipOverlaps(tapPoint)) {
+            traceEvent("TAP_BLOCKED", "reason=foreign_pip")
             return false
         }
         val firstHide = holdVisualOverlay()
