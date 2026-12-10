@@ -27,5 +27,23 @@ class GoCleanupScopePolicyTest {
         assertFalse(check(false, header = true))
         assertFalse(check(false, list = true, header = true, foreground = false))
         assertFalse(check(null, list = true, header = true))
+        assertTrue(GoCleanupScopePolicy.canRebind(
+            imeVisible = false,
+            gameForeground = true,
+            exactEditor = false,
+            matchingInputConnection = false,
+            searchResults = true,
+            visualSearchHeader = false,
+            recentBottomOkConfirmed = true,
+        ))
+        assertFalse(GoCleanupScopePolicy.canRebind(
+            imeVisible = false,
+            gameForeground = true,
+            exactEditor = false,
+            matchingInputConnection = false,
+            searchResults = false,
+            visualSearchHeader = false,
+            recentBottomOkConfirmed = true,
+        ))
     }
 }

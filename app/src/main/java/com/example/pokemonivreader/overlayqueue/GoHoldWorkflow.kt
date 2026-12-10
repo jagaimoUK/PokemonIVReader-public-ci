@@ -50,6 +50,7 @@ internal class GoHoldWorkflow(
     private val tagOpenRecovery = GoStepRecovery(settleFrames = 5, maxRetries = 1, failFastFrames = 5)
     private val verifyRecovery = GoStepRecovery(settleFrames = 8, maxRetries = 1, failFastFrames = 6)
     private val returnRecovery = GoStepRecovery(settleFrames = 6, maxRetries = 1, failFastFrames = 6)
+    private val foregroundGrace = GoForegroundGrace(10_000L)
 
     private fun isGoalReached(hasRibbon: Boolean): Boolean = if (remove) !hasRibbon else hasRibbon
 
@@ -94,8 +95,15 @@ internal class GoHoldWorkflow(
 
     private fun poll() {
         if (closed) return
-        if (!port.foreground()) { finish(Reason.CHANGED); return }
-        if (SystemClock.elapsedRealtime() >= deadline) { finish(Reason.TIMEOUT); return }
+        val now = SystemClock.elapsedRealtime()
+        if (!port.foreground()) {
+            if (!foregroundGrace.allow(false, now)) { finish(Reason.CHANGED); return }
+            deadline = maxOf(deadline, now + 5_000L)
+            pump.schedule(450)
+            return
+        }
+        foregroundGrace.allow(true, now)
+        if (now >= deadline) { finish(Reason.TIMEOUT); return }
         pump.schedule(350)
         if (busy || SystemClock.elapsedRealtime() < nextPickerObservationAt) return
         if (stage == Stage.CLOSE_APPRAISAL) {
@@ -121,7 +129,13 @@ internal class GoHoldWorkflow(
         port.observe { next ->
             busy = false
             if (closed) return@observe
-            if (!port.foreground()) { finish(Reason.CHANGED); return@observe }
+            val observedNow = SystemClock.elapsedRealtime()
+            if (!port.foreground()) {
+                if (!foregroundGrace.allow(false, observedNow)) { finish(Reason.CHANGED); return@observe }
+                pump.schedule(450)
+                return@observe
+            }
+            foregroundGrace.allow(true, observedNow)
             observation = next
             observationAt = SystemClock.elapsedRealtime()
             if (next == null) waitFor(Event.OBSERVE)

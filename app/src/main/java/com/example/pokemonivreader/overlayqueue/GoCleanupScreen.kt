@@ -83,13 +83,28 @@ internal object GoCleanupScreen {
     fun visibleCardCount(scene: Scene, bars: List<Box>, searchBottom: Int): Int? =
         candidateBars(scene, bars, searchBottom).size.takeIf { it > 0 }
 
-    fun firstCard(scene: Scene, bars: List<Box>, searchBottom: Int): Box? {
-        val candidates = candidateBars(scene, bars, searchBottom)
-        val rowTop = candidates.minOfOrNull { it.first.top } ?: return null
-        val bar = candidates.filter { it.first.top <= rowTop + scene.width * .035f }
-            .minBy { it.first.left }.first
-        val offset = (bar.right - bar.left) / 2
-        return Box(bar.left, bar.top - offset, bar.right, bar.bottom)
+    fun firstCard(scene: Scene, bars: List<Box>, searchBottom: Int, occluded: List<Box> = emptyList()): Box? {
+        val rowTol = scene.width * .035f
+        val sortedByTop = candidateBars(scene, bars, searchBottom).sortedBy { it.first.top }
+        val rows = mutableListOf<MutableList<Pair<Box, Int>>>()
+        for (entry in sortedByTop) {
+            val current = rows.lastOrNull()
+            if (current == null || entry.first.top - current.first().first.top > rowTol) {
+                rows.add(mutableListOf(entry))
+            } else {
+                current.add(entry)
+            }
+        }
+        val candidates = rows.flatMap { row -> row.sortedBy { it.first.left } }
+        for ((bar, _) in candidates) {
+            val offset = (bar.right - bar.left) / 2
+            val card = Box(bar.left, bar.top - offset, bar.right, bar.bottom)
+            val covered = occluded.any { o ->
+                card.left < o.right && card.right > o.left && card.top < o.bottom && card.bottom > o.top
+            }
+            if (!covered) return card
+        }
+        return null
     }
 
     /** Exact card count when all results visibly fit on one screen with no missing intermediate bar. */

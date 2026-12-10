@@ -77,6 +77,8 @@ internal class GoSendWorkflow(
     private val verifyTagRecovery = GoStepRecovery(settleFrames = 0, maxRetries = 0, failFastFrames = 2)
     private val unfavoriteRecovery = GoStepRecovery(settleFrames = 0, maxRetries = 0, failFastFrames = 8)
     private val closeReturnRecovery = GoStepRecovery(settleFrames = 3, maxRetries = 1, failFastFrames = 3)
+    private val accidentalScreenRecovery = GoStepRecovery(settleFrames = 0, maxRetries = 1, failFastFrames = 2)
+    private val foregroundGrace = GoForegroundGrace(10_000L)
     private var touchedStar: GoWorkflowPolicy.Box? = null
     internal val expectedFavoriteBox: GoWorkflowPolicy.Box?
         get() = touchedStar?.takeIf { stage in setOf(Stage.UNFAVORITE, Stage.CLOSE) }
@@ -84,6 +86,7 @@ internal class GoSendWorkflow(
     private var currentQuery = ""
     private var selectionExitAttempted = false
     private var staleFavoriteRetried = false
+    private var accidentalReholdCount = 0
     private var remainingPageFavorites: Int? = null
     private var swipedToDetail = false
     private var stableSendRow: GoWorkflowPolicy.Box? = null
@@ -109,6 +112,27 @@ internal class GoSendWorkflow(
     fun cancel() = finish(false, "send整理を停止しました。再開時は対象を再検索します")
     private fun valid() = !closed && port.foreground() && port.batchCurrent(batch.batchId)
 
+    /** Returns true when work may proceed now, false if paused cleanly or aborted. */
+    private fun checkForegroundGrace(reasonOnExpire: String): Boolean {
+        if (closed) return false
+        if (!port.batchCurrent(batch.batchId)) {
+            finish(false, reasonOnExpire)
+            return false
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (foregroundGrace.allow(port.foreground(), now)) {
+            if (!port.foreground()) {
+                deadline = maxOf(deadline, now + 5_000L)
+                await("別の表示が重なっています。Pokémon GOに戻ると再開します")
+                pump.schedule(500L)
+                return false
+            }
+            return true
+        }
+        finish(false, reasonOnExpire)
+        return false
+    }
+
     private fun finish(ok: Boolean, message: String, learningTarget: GoLearningTarget? = null) {
         if (closed) return
         if (!ok) port.stopped(stage.name, message, learningTarget)
@@ -129,7 +153,7 @@ internal class GoSendWorkflow(
         port.enter(text) { ok, message ->
             busy = false
             if (closed) return@enter
-            if (!valid()) { finish(false, "検索中に画面または対象が変わったため停止しました"); return@enter }
+            if (!checkForegroundGrace("検索中に画面または対象が変わったため停止しました")) return@enter
             if (!ok) { finish(false, message.ifBlank { "対象検索式の入力を確認できませんでした" }); return@enter }
             advance(next)
             observedAt = 0
@@ -155,6 +179,8 @@ internal class GoSendWorkflow(
         verifyTagRecovery.reset()
         unfavoriteRecovery.reset()
         closeReturnRecovery.reset()
+        accidentalScreenRecovery.reset()
+        accidentalReholdCount = 0
         if (next == Stage.FAVORITES) {
             remainingPageFavorites = null
             swipedToDetail = false
@@ -166,7 +192,7 @@ internal class GoSendWorkflow(
 
     private fun check() {
         if (closed) return
-        if (!valid()) { finish(false, "GO画面または対象バッチが変わったため停止しました"); return }
+        if (!checkForegroundGrace("GO画面または対象バッチが変わったため停止しました")) return
         val now = SystemClock.elapsedRealtime()
         if (now >= deadline) {
             finish(false, if (overlay && waitReason.isNotBlank()) waitReason
@@ -181,7 +207,7 @@ internal class GoSendWorkflow(
         port.observe { observation ->
             busy = false
             if (closed) return@observe
-            if (!valid()) { finish(false, "画像取得中に画面または対象が変わったため停止しました"); return@observe }
+            if (!checkForegroundGrace("画像取得中に画面または対象が変わったため停止しました")) return@observe
             val before = stage
             when {
                 observation == null && overlay -> await("GOの画面を取得できませんでした")
@@ -218,6 +244,11 @@ internal class GoSendWorkflow(
                 CleanupKeyboardStatus.Ready -> Unit
             }
             if (!normalList(s, o.allSelected) || !port.searchStillActive(s, currentQuery)) {
+                if ((stage == Stage.RESULTS || stage == Stage.FAVORITES) &&
+                    s.detail && !s.tagList && !s.rename) {
+                    recoverAccidentalScreen(s, "予期しない詳細画面を閉じて一覧へ戻しています")
+                    return
+                }
                 await(if (s.keyboard) "キーボードが閉じたことを確認できませんでした"
                     else "入力した検索条件が適用された一覧を確認できませんでした")
                 return
@@ -244,7 +275,11 @@ internal class GoSendWorkflow(
             }
             Stage.SELECT_ALL -> {
                 if (s.detail || s.tagList) {
-                    finish(false, "長押し後に選択画面と異なる画面が開いたため停止しました")
+                    recoverAccidentalScreen(
+                        s,
+                        "長押し後に選択画面と異なる画面が開いたため停止しました",
+                        retryDetail = s.detail && !s.tagList && !s.rename,
+                    )
                     return
                 }
                 val confirmedAll = allSelectedConfirmed(o)
@@ -256,6 +291,12 @@ internal class GoSendWorkflow(
                     !selectSent && s.selectAll != null -> {
                         selectAllRecovery.noteActionSent()
                         sendSelectAll(s.selectAll, retry = 0)
+                    }
+                    !selectSent && normalList(s, o.allSelected) && o.firstActionableCard != null &&
+                        accidentalReholdCount < 1 && accidentalScreenRecovery.retryCount > 0 -> {
+                        accidentalReholdCount++
+                        resultsVisibleCards = o.visibleCardCount ?: resultsVisibleCards
+                        act("HOLD_FIRST") { port.hold(o.firstActionableCard) }
                     }
                     selectSent && !confirmedAll -> {
                         when (selectAllRecovery.observeUnresolved(canRetryNow = s.selectAll != null)) {
@@ -272,7 +313,11 @@ internal class GoSendWorkflow(
             }
             Stage.OPEN_TAGS -> {
                 if (s.detail || s.tagList) {
-                    finish(false, "全選択後に画面が切り替わったため停止しました")
+                    recoverAccidentalScreen(
+                        s,
+                        "全選択後に画面が切り替わったため停止しました",
+                        retryDetail = s.detail && !s.tagList && !s.rename,
+                    )
                     return
                 }
                 val confirmedAll = allSelectedConfirmed(o) || (selectAllVerified && s.selectAll == null)
@@ -440,8 +485,10 @@ internal class GoSendWorkflow(
                         await("解除済みの星を確認できないため詳細画面を閉じられません")
                     else -> {
                         val close = s.close
-                        val issued = if (close == null) act("BACK_FROM_DETAIL") { port.backFromDetail(s) }
-                            else act("CLOSE_DETAIL") { port.tap(close) }
+                        val tapped = close != null && port.tap(close).also {
+                            if (it) trace("ACTION", "operation=CLOSE_DETAIL accepted=true retry=$rejectedActions")
+                        }
+                        val issued = tapped || act("BACK_FROM_DETAIL") { port.backFromDetail(s) }
                         if (issued) advance(Stage.FAVORITE_RETURN)
                     }
                 }
@@ -453,8 +500,10 @@ internal class GoSendWorkflow(
                         when (closeReturnRecovery.observeUnresolved(canRetryNow = true)) {
                             GoStepRecovery.Decision.RETRY -> {
                                 val close = s.close
-                                if (close == null) act("BACK_FROM_DETAIL") { port.backFromDetail(s) }
-                                else act("CLOSE_DETAIL") { port.tap(close) }
+                                val tapped = close != null && port.tap(close).also {
+                                    if (it) trace("ACTION", "operation=CLOSE_DETAIL accepted=true retry=$rejectedActions")
+                                }
+                                if (!tapped) act("BACK_FROM_DETAIL") { port.backFromDetail(s) }
                                 observationDelay = 400L
                                 await("詳細画面を閉じて一覧に戻ったことを確認できませんでした")
                             }
@@ -503,6 +552,28 @@ internal class GoSendWorkflow(
             return false
         }
         return true
+    }
+
+    private fun recoverAccidentalScreen(
+        s: GoWorkflowPolicy.Scene,
+        failMessage: String,
+        retryDetail: Boolean = true,
+    ) {
+        when (accidentalScreenRecovery.observeUnresolved(canRetryNow = retryDetail)) {
+            GoStepRecovery.Decision.RETRY -> {
+                val close = s.close
+                val tapped = close != null && port.tap(close).also {
+                    if (it) trace("ACTION", "operation=RECOVER_DETAIL accepted=true retry=${accidentalScreenRecovery.retryCount}")
+                }
+                val recovered = tapped || port.backFromDetail(s).also {
+                    if (it) trace("ACTION", "operation=RECOVER_DETAIL_BACK accepted=true retry=${accidentalScreenRecovery.retryCount}")
+                }
+                if (recovered) await("誤って開いた画面から一覧へ復帰しています")
+                else finish(false, failMessage)
+            }
+            GoStepRecovery.Decision.FAIL_FAST -> finish(false, failMessage)
+            GoStepRecovery.Decision.WAIT -> await("誤って開いた画面から一覧へ復帰しています")
+        }
     }
 
     private fun allSelectedConfirmed(o: Observation): Boolean {
@@ -559,7 +630,7 @@ internal class GoSendWorkflow(
                 "UNFAVORITE" -> "お気に入りの星を操作できませんでした"
                 else -> "前の画面に戻る操作を実行できませんでした"
             }
-            if (++rejectedActions >= 3 || action == "EXIT_SELECTION" || action == "BACK_FROM_DETAIL") finish(false, reason)
+            if (++rejectedActions >= 6 || action == "EXIT_SELECTION" || action == "BACK_FROM_DETAIL") finish(false, reason)
             else await(reason)
         }
         return accepted

@@ -45,3 +45,25 @@ internal class GoStepRecovery(
         return if (unresolved >= failFastFrames) Decision.FAIL_FAST else Decision.WAIT
     }
 }
+
+/**
+ * Shared foreground grace window for GO workflows so transient system UI
+ * (volume slider, bottom toasts/snackbars, brief PiP/YouTube focus) pauses work
+ * instead of aborting on the first unfocused frame.
+ */
+internal class GoForegroundGrace(private val graceMs: Long = 10_000L) {
+    private var lostSince: Long? = null
+
+    fun reset() {
+        lostSince = null
+    }
+
+    fun allow(foreground: Boolean, nowMs: Long): Boolean {
+        if (foreground) {
+            lostSince = null
+            return true
+        }
+        val since = lostSince ?: nowMs.also { lostSince = it }
+        return nowMs - since < graceMs
+    }
+}
