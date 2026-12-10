@@ -59,9 +59,22 @@ internal class GoPrevResetWorkflow(handler:Handler,private val query:String,priv
     private var stage7Retried = false
     private var lostFilterSince: Long? = null
     private var unverifiedQuerySince: Long? = null
-    fun needsTagRow() = stage == 4 || stage == 5
-    fun needsBulkTag() = stage == 2 || stage == 3
-    fun needsSelectAll() = stage == 2
+    private val selectAllRecovery = GoStepRecovery(settleFrames = 7, maxRetries = 1, failFastFrames = 8)
+    private val bulkTagRecovery = GoStepRecovery(settleFrames = 7, maxRetries = 1, failFastFrames = 8)
+    private val prevVerifyRecovery = GoStepRecovery(settleFrames = 8, maxRetries = 1, failFastFrames = 8)
+    private val doneRecovery = GoStepRecovery(settleFrames = 8, maxRetries = 1, failFastFrames = 8)
+    private val selectionExitRecovery = GoStepRecovery(settleFrames = 0, maxRetries = 0, failFastFrames = 8)
+    private fun enterStage(next: Int) {
+        stage = next
+        selectAllRecovery.reset()
+        bulkTagRecovery.reset()
+        prevVerifyRecovery.reset()
+        doneRecovery.reset()
+        selectionExitRecovery.reset()
+    }
+    fun needsTagRow() = stage == 4 || stage == 5 || stage == 6
+    fun needsBulkTag() = stage == 2 || stage == 3 || stage == 4
+    fun needsSelectAll() = stage == 2 || stage == 3
     fun needsGeometry()=stage==1 || stage==2 || stage==7
     fun needsSearchHeader(scene: GoWorkflowPolicy.Scene) =
         needsGeometry() && scene.selectAll == null && scene.bulkTag == null && !scene.searchSuggestions &&
@@ -248,10 +261,10 @@ internal class GoPrevResetWorkflow(handler:Handler,private val query:String,priv
                     }else previous=null
                 }
                 2 -> {
-                    if (s.selectedCount == total && s.bulkTag != null) stage = 3
+                    if (s.selectedCount == total && s.bulkTag != null) enterStage(3)
                     else if (s.selectAll != null && port.tap(s.selectAll)) {
                         port.hint("全${total}体を選択中")
-                        stage = 3
+                        enterStage(3)
                     } else if (s.selectedCount == null && s.bulkTag == null && s.selectAll == null &&
                         clock.now() - lastHoldAt >= 1_200L &&
                         heldFrom?.let { GoWorkflowPolicy.sameResults(it, s) } == true &&
@@ -262,43 +275,90 @@ internal class GoPrevResetWorkflow(handler:Handler,private val query:String,priv
                         port.hint("SELECT ALL ボタンを確認中")
                     }
                 }
-                3->{
-                    if(s.selectedCount==total && s.bulkTag!=null && port.tap(s.bulkTag)) {
+                3 -> {
+                    if (s.selectedCount == total && s.bulkTag != null && port.tap(s.bulkTag)) {
                         port.hint("タグ一覧を開いています")
-                        stage=4
+                        enterStage(4)
+                    } else if (s.selectAll != null && s.selectedCount != total) {
+                        when (selectAllRecovery.observeUnresolved(canRetryNow = true)) {
+                            GoStepRecovery.Decision.RETRY -> {
+                                if (port.tap(s.selectAll)) port.hint("全${total}体の選択を再試行中")
+                            }
+                            GoStepRecovery.Decision.FAIL_FAST ->
+                                finish(false, "SELECT ALL後の全${total}体の選択を確認できませんでした")
+                            GoStepRecovery.Decision.WAIT ->
+                                port.hint("SELECT ALL後の全${total}体の選択を照合中")
+                        }
                     } else port.hint("SELECT ALL後の全${total}体の選択を照合中")
                 }
-                4->{
-                    if(s.tagList && s.prev!=null && s.prevSelected!=null){
-                        if(s.prevSelected){
+                4 -> {
+                    if (s.tagList && s.prev != null && s.prevSelected != null) {
+                        if (s.prevSelected) {
                             port.hint("#${tagName} を解除中")
-                            if(port.tap(s.prev))stage=5
+                            if (port.tap(s.prev)) enterStage(5)
                         } else {
                             port.hint("#${tagName} は未選択。確定中")
                             confirmDone(s)
+                        }
+                    } else if (!s.tagList && s.selectedCount == total && s.bulkTag != null) {
+                        when (bulkTagRecovery.observeUnresolved(canRetryNow = true)) {
+                            GoStepRecovery.Decision.RETRY -> {
+                                if (port.tap(s.bulkTag)) port.hint("タグ一覧を再度開いています")
+                            }
+                            GoStepRecovery.Decision.FAIL_FAST ->
+                                finish(false, "タグ一覧を開けませんでした")
+                            GoStepRecovery.Decision.WAIT ->
+                                port.hint("タグ一覧の #${tagName} を確認中")
                         }
                     } else {
                         port.hint("タグ一覧の #${tagName} を確認中")
                     }
                 }
-                5->{
-                    if(s.tagList && s.prevSelected==false) confirmDone(s)
-                    else port.hint("#${tagName} の解除反映を確認中")
+                5 -> {
+                    if (s.tagList && s.prevSelected == false) confirmDone(s)
+                    else if (s.tagList && s.prev != null && s.prevSelected == true) {
+                        when (prevVerifyRecovery.observeUnresolved(canRetryNow = true)) {
+                            GoStepRecovery.Decision.RETRY -> {
+                                if (port.tap(s.prev)) port.hint("#${tagName} の解除を再試行中")
+                            }
+                            GoStepRecovery.Decision.FAIL_FAST ->
+                                finish(false, "#${tagName} のチェック解除を確認できませんでした")
+                            GoStepRecovery.Decision.WAIT ->
+                                port.hint("#${tagName} の解除反映を確認中")
+                        }
+                    } else port.hint("#${tagName} の解除反映を確認中")
                 }
-                6->{
-                    if(s.selectAll!=null || s.bulkTag!=null) {
+                6 -> {
+                    if (s.tagList && s.tagDone != null && s.prevSelected != true) {
+                        when (doneRecovery.observeUnresolved(canRetryNow = true)) {
+                            GoStepRecovery.Decision.RETRY -> {
+                                if (port.tap(s.tagDone)) port.hint("#${tagName} の解除確定を再試行中")
+                            }
+                            GoStepRecovery.Decision.FAIL_FAST ->
+                                finish(false, "DONE の後にタグ画面が閉じたことを確認できませんでした")
+                            GoStepRecovery.Decision.WAIT ->
+                                port.hint("#${tagName} の解除反映を確認中")
+                        }
+                    } else if (s.selectAll != null || s.bulkTag != null) {
                         port.hint("選択状態を閉じて再検索を準備中")
                         if (s.keyboard) port.hideKeyboard()
-                        else if (!selectionExitSent) selectionExitSent=port.exitSelection(s)
+                        else if (!selectionExitSent) {
+                            selectionExitSent = port.exitSelection(s)
+                            selectionExitRecovery.noteActionSent()
+                        } else when (selectionExitRecovery.observeUnresolved(canRetryNow = false)) {
+                            GoStepRecovery.Decision.FAIL_FAST ->
+                                finish(false, "選択状態を閉じられませんでした")
+                            else -> Unit
+                        }
                     } else if (!s.tagList && !s.rename && !s.detail &&
                         s.lines.none { GoWorkflowPolicy.normalized(it.text) == "done" } && (s.list || s.searchSuggestions)) {
-                        busy=true
+                        busy = true
                         port.hint("#${tagName} 解除後の残りを確認するため再検索中")
-                        port.enter(query){ok,message->
-                            busy=false
-                            if(!closed){
-                                if(!ok)finish(false,"prev解除後の再検索に失敗しました: "+message)
-                                else{resetSearchWatchers();stage=7;lastObservationAt=null;pump.wake()}
+                        port.enter(query) { ok, message ->
+                            busy = false
+                            if (!closed) {
+                                if (!ok) finish(false, "prev解除後の再検索に失敗しました: " + message)
+                                else { resetSearchWatchers(); enterStage(7); lastObservationAt = null; pump.wake() }
                             }
                         }
                     }
@@ -340,6 +400,6 @@ internal class GoPrevResetWorkflow(handler:Handler,private val query:String,priv
         val since = emptySince ?: clock.now().also { emptySince = it }
         return clock.now() - since >= 800L
     }
-    private fun confirmDone(s:GoWorkflowPolicy.Scene){val button=s.tagDone?:return;if(port.tap(button))stage=6}
+    private fun confirmDone(s:GoWorkflowPolicy.Scene){val button=s.tagDone?:return;if(port.tap(button))enterStage(6)}
 }
 

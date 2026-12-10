@@ -46,6 +46,10 @@ internal class GoHoldWorkflow(
     private var observationAt = 0L
     private var lastWait: Pair<Stage, Event>? = null
     private val goalSelected: Boolean = !remove
+    private val menuOpenRecovery = GoStepRecovery(settleFrames = 5, maxRetries = 1, failFastFrames = 5)
+    private val tagOpenRecovery = GoStepRecovery(settleFrames = 5, maxRetries = 1, failFastFrames = 5)
+    private val verifyRecovery = GoStepRecovery(settleFrames = 8, maxRetries = 1, failFastFrames = 6)
+    private val returnRecovery = GoStepRecovery(settleFrames = 6, maxRetries = 1, failFastFrames = 6)
 
     private fun isGoalReached(hasRibbon: Boolean): Boolean = if (remove) !hasRibbon else hasRibbon
 
@@ -125,10 +129,16 @@ internal class GoHoldWorkflow(
         }
     }
 
-    private fun next(value: Stage, timeoutMs: Long = 15_000L) {
+    private fun next(value: Stage, timeoutMs: Long = 15_000L, resetRecovery: Boolean = true) {
         stage = value
         deadline = SystemClock.elapsedRealtime() + timeoutMs
         lastWait = null
+        if (resetRecovery) {
+            menuOpenRecovery.reset()
+            tagOpenRecovery.reset()
+            verifyRecovery.reset()
+            returnRecovery.reset()
+        }
     }
 
     private fun waitFor(event: Event) {
@@ -137,7 +147,7 @@ internal class GoHoldWorkflow(
         lastWait = key
     }
 
-    private fun tap(box: GoWorkflowPolicy.Box?, destination: Stage) {
+    private fun tap(box: GoWorkflowPolicy.Box?, destination: Stage, resetRecovery: Boolean = true) {
         if (box == null || !port.foreground()) return
         busy = true
         val startedAt = stage
@@ -145,7 +155,8 @@ internal class GoHoldWorkflow(
                 busy = false
                 if (!closed) {
                     port.event(startedAt, Event.TAP, completed)
-                    if (completed) next(destination) else finish(Reason.TAP_REJECTED)
+                    if (completed) next(destination, resetRecovery = resetRecovery)
+                    else finish(Reason.TAP_REJECTED)
                 }
             }) {
             busy = false
@@ -182,11 +193,24 @@ internal class GoHoldWorkflow(
                 } else waitFor(Event.IDENTITY_WAIT)
             } else waitFor(Event.DETAIL_NOT_READY)
             Stage.MENU -> if (!s.tagList) {
-                if (s.tag != null) tap(s.tag, Stage.PICK) else waitFor(Event.TAG_NOT_FOUND)
+                when {
+                    s.tag != null -> tap(s.tag, Stage.PICK)
+                    s.detail && s.menu != null -> when (menuOpenRecovery.observeUnresolved(canRetryNow = true)) {
+                        GoStepRecovery.Decision.RETRY -> tap(s.menu, Stage.MENU, resetRecovery = false)
+                        GoStepRecovery.Decision.FAIL_FAST -> finish(Reason.TIMEOUT)
+                        GoStepRecovery.Decision.WAIT -> waitFor(Event.TAG_NOT_FOUND)
+                    }
+                    else -> waitFor(Event.TAG_NOT_FOUND)
+                }
             }
             Stage.PICK -> {
                 if (s.tagList && s.tagPickerCount == 1) pickerObserved = true
                 when {
+                    !s.tagList && s.tag != null -> when (tagOpenRecovery.observeUnresolved(canRetryNow = true)) {
+                        GoStepRecovery.Decision.RETRY -> tap(s.tag, Stage.PICK, resetRecovery = false)
+                        GoStepRecovery.Decision.FAIL_FAST -> finish(Reason.TIMEOUT)
+                        GoStepRecovery.Decision.WAIT -> waitFor(Event.TAG_NOT_FOUND)
+                    }
                     !s.tagList || s.tagPickerCount != 1 -> waitFor(Event.TAG_NOT_FOUND)
                     o.row == null -> {
                         unknownCheckMisses = 0
@@ -208,7 +232,16 @@ internal class GoHoldWorkflow(
                     else -> waitFor(Event.CHECK_UNKNOWN)
                 }
             }
-            Stage.VERIFY -> if (s.tagPickerCount == 1 && o.selected == goalSelected) next(Stage.SAVE)
+            Stage.VERIFY -> when {
+                s.tagPickerCount == 1 && o.selected == goalSelected -> next(Stage.SAVE)
+                s.tagList && s.tagPickerCount == 1 && o.row != null && o.selected == !goalSelected ->
+                    when (verifyRecovery.observeUnresolved(canRetryNow = true)) {
+                        GoStepRecovery.Decision.RETRY -> tap(o.row, Stage.VERIFY, resetRecovery = false)
+                        GoStepRecovery.Decision.FAIL_FAST -> finish(Reason.TIMEOUT)
+                        GoStepRecovery.Decision.WAIT -> waitFor(Event.CHECK_UNKNOWN)
+                    }
+                else -> waitFor(Event.CHECK_UNKNOWN)
+            }
             Stage.SAVE -> if (s.tagPickerCount == 1 && o.selected == goalSelected && s.tagDone != null)
                 tap(s.tagDone, Stage.RETURN) else waitFor(Event.SAVE_WAIT)
             Stage.RETURN -> if (s.detail && !s.tagList && isGoalReached(hasRibbon)) {
@@ -220,6 +253,12 @@ internal class GoHoldWorkflow(
                     (before?.second != null && name != null &&
                         GoWorkflowPolicy.normalized(name) != GoWorkflowPolicy.normalized(before.second!!))) finish(Reason.CHANGED)
                 else finish(Reason.VERIFIED)
+            } else if (s.tagList && s.tagPickerCount == 1 && o.selected == goalSelected && s.tagDone != null) {
+                when (returnRecovery.observeUnresolved(canRetryNow = true)) {
+                    GoStepRecovery.Decision.RETRY -> tap(s.tagDone, Stage.RETURN, resetRecovery = false)
+                    GoStepRecovery.Decision.FAIL_FAST -> finish(Reason.TIMEOUT)
+                    GoStepRecovery.Decision.WAIT -> waitFor(Event.RETURN_WAIT)
+                }
             } else waitFor(Event.RETURN_WAIT)
             Stage.CLOSE_APPRAISAL, Stage.DONE -> Unit
         }

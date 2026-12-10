@@ -381,5 +381,54 @@ class GoPrevResetWorkflowTest {
   assertTrue(outcome!!.first)
   assertTrue(outcome!!.second.contains("0件"))
  }
+
+ @Test fun missedSelectAllTagPrevAndDoneEachRetryOnceAndUnresolvedFailsFast() {
+  val p = Port(list())
+  val results = mutableListOf<Pair<Boolean, String>>()
+  GoPrevResetWorkflow(Handler(Looper.getMainLooper()), "Teddiursa&#prev&!shadow", p) { ok, msg ->
+   results += ok to msg
+  }.start()
+  tick(2)
+  assertEquals(listOf(card), p.held)
+
+  // SELECT ALL stays unselected (selectedCount = 1 < 2) -> retries SELECT ALL once
+  p.scene = GoWorkflowPolicy.Scene(selectAll = all, bulkTag = tag, selectedCount = 1)
+  tick(5)
+  assertEquals(2, p.taps.count { it == all })
+
+  // Bulk TAG tap misses -> retries bulkTag once
+  p.scene = GoWorkflowPolicy.Scene(bulkTag = tag, selectedCount = 2)
+  tick(5)
+  assertEquals(2, p.taps.count { it == tag })
+
+  // prev stays checked -> retries prev once
+  p.scene = GoWorkflowPolicy.Scene(tagList = true, prev = prev, prevSelected = true, tagDone = done)
+  tick(6)
+  assertEquals(2, p.taps.count { it == prev })
+
+  // prev unchecked -> taps DONE; picker stays open -> retries DONE once then finishes
+  p.scene = p.scene.copy(prevSelected = false)
+  tick(6)
+  assertEquals(2, p.taps.count { it == done })
+  p.scene = list(0)
+  tick(3)
+  assertEquals(1, results.size)
+  assertTrue(results.single().first)
+
+  // Unresolved prev check fails fast well before 60s timeout
+  val stuck = Port(list())
+  val stuckResults = mutableListOf<Pair<Boolean, String>>()
+  GoPrevResetWorkflow(Handler(Looper.getMainLooper()), "Teddiursa&#prev&!shadow", stuck) { ok, msg ->
+   stuckResults += ok to msg
+  }.start()
+  tick(2)
+  stuck.scene = GoWorkflowPolicy.Scene(bulkTag = tag, selectedCount = 2); tick(1)
+  stuck.scene = GoWorkflowPolicy.Scene(tagList = true, prev = prev, prevSelected = true, tagDone = done)
+  tick(11)
+  assertEquals(2, stuck.taps.count { it == prev })
+  assertEquals(1, stuckResults.size)
+  assertFalse(stuckResults.single().first)
+  assertTrue(stuckResults.single().second.contains("チェック解除"))
+ }
 }
 
