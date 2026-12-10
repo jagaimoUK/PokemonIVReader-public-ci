@@ -3981,7 +3981,16 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                             val precision = if (selectAllHeader) {
                                 listOf(region(.60f,.03f,.99f,.13f))
                             } else if (cleanup) {
-                                emptyList()
+                                if (!keyboard && !base.detail && !base.list && !base.rename &&
+                                    !base.searchSuggestions && !base.tagList &&
+                                    sendWorkflow?.stage in setOf(
+                                        GoSendWorkflow.Stage.DETAIL,
+                                        GoSendWorkflow.Stage.UNFAVORITE,
+                                        GoSendWorkflow.Stage.CLOSE,
+                                    )) {
+                                    listOf(region(.08f, .34f, .92f, .84f))
+                                        .filter { it.bottom > it.top && it.right > it.left }
+                                } else emptyList()
                             } else if (bulkWorkflow?.needsSearchHeader(base) == true) {
                                 listOf(region(.05f, .06f, .97f, .28f)).filter { it.bottom > it.top }
                             } else if(holdWorkflow!=null && !base.searchSuggestions) {

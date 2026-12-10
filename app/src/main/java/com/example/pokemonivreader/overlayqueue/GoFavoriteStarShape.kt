@@ -197,17 +197,20 @@ internal object GoFavoriteStarShape {
     private fun outlineScore(
         w: Int,
         h: Int,
+        minTips: Int = 4,
+        maxBayRatio: Double = .14,
+        minPrecision: Double = .78,
         actualAt: (x: Int, y: Int) -> Boolean,
     ): Double {
         val actual = sampleGrid(w, h, actualAt)
         val actualCount = actual.count { it }
         if (actualCount == 0) return 0.0
         val bayEdge = bayCells.count { actual[it] }
-        if (bayEdge > actualCount * .14) return 0.0
+        if (bayEdge > actualCount * maxBayRatio) return 0.0
 
         var best = 0.0
         for (tpl in outlineTemplates) {
-            if (tpl.tips.count { cells -> cells.any { actual[it] } } < 4) continue
+            if (tpl.tips.count { cells -> cells.any { actual[it] } } < minTips) continue
             var intersection = 0
             var union = 0
             val expected = tpl.expected
@@ -218,11 +221,9 @@ internal object GoFavoriteStarShape {
                 if (a || e) union++
             }
             val iou = if (union > 0) intersection.toDouble() / union else 0.0
-            val recallBased = if (tpl.expectedCount > 0 &&
-                intersection >= actualCount * .78 && intersection >= tpl.expectedCount * .34
-            ) {
-                intersection.toDouble() / union.coerceAtLeast(1)
-            } else 0.0
+            val recall = if (tpl.expectedCount > 0) intersection.toDouble() / tpl.expectedCount else 0.0
+            val precision = intersection.toDouble() / actualCount
+            val recallBased = if (tpl.expectedCount > 0 && precision >= minPrecision && recall >= .34) maxOf(iou, precision * recall) else 0.0
             best = maxOf(best, iou, recallBased)
         }
         return best
@@ -393,32 +394,30 @@ internal object GoFavoriteStarShape {
         }
 
         val strictTopHatHit = searchOutline(topHatStrict, .40)
-        if (strictTopHatHit != null) {
-            return@use if (strictTopHatHit.second < 0) Result(null, null, null, "ambiguous_off")
-            else Result(strictTopHatHit.first, State.OFF, strictTopHatHit.second, "matched_off_tophat")
+        if (strictTopHatHit != null && strictTopHatHit.second >= 0) {
+            return@use Result(strictTopHatHit.first, State.OFF, strictTopHatHit.second, "matched_off_tophat")
         }
         val strictWhiteHit = searchOutline(strictWhiteMat, .40)
-        if (strictWhiteHit != null) {
-            return@use if (strictWhiteHit.second < 0) Result(null, null, null, "ambiguous_off")
-            else Result(strictWhiteHit.first, State.OFF, strictWhiteHit.second, "matched_off_white")
+        if (strictWhiteHit != null && strictWhiteHit.second >= 0) {
+            return@use Result(strictWhiteHit.first, State.OFF, strictWhiteHit.second, "matched_off_white")
         }
         val softTopHatHit = searchOutline(topHatSoft, .43)
-        if (softTopHatHit != null) {
-            return@use if (softTopHatHit.second < 0) Result(null, null, null, "ambiguous_off")
-            else Result(softTopHatHit.first, State.OFF, softTopHatHit.second, "matched_off_soft_tophat")
+        if (softTopHatHit != null && softTopHatHit.second >= 0) {
+            return@use Result(softTopHatHit.first, State.OFF, softTopHatHit.second, "matched_off_soft_tophat")
         }
         val softWhiteHit = searchOutline(softWhiteMat, .43)
-        if (softWhiteHit != null) {
-            return@use if (softWhiteHit.second < 0) Result(null, null, null, "ambiguous_off")
-            else Result(softWhiteHit.first, State.OFF, softWhiteHit.second, "matched_off_soft_white")
+        if (softWhiteHit != null && softWhiteHit.second >= 0) {
+            return@use Result(softWhiteHit.first, State.OFF, softWhiteHit.second, "matched_off_soft_white")
         }
 
-        // 3. Targeted confirmation inside previously tapped expected box for low-contrast outline.
+        // 3. Targeted confirmation inside previously tapped expected box (handles low contrast or
+        // particle effects such as water bubbles / sparkles drifting over the outline).
         if (expectedBox != null) {
             val verified = verifyOutlineInside(bitmap, grayBytes, source, left, top, rw, rh, width, expectedBox)
             if (verified != null) return@use verified
         }
-        Result(null, null, null, "no_star")
+        val ambiguousOff = listOf(strictTopHatHit, strictWhiteHit, softTopHatHit, softWhiteHit).any { it != null && it.second < 0 }
+        Result(null, null, null, if (ambiguousOff) "ambiguous_off" else "no_star")
     }
 
     private fun verifyOutlineInside(
@@ -470,6 +469,7 @@ internal object GoFavoriteStarShape {
         if (area == 0 || coreCount == 0 || yellows >= area * .05f) return null
         val threshold = coreLum / coreCount + 34.0
         var coreBright = 0
+        var brightCount = 0
         var bl = w; var br = -1; var bt = h; var bb = -1
         val bright = BooleanArray(area) { idx ->
             val lx = idx % w
@@ -483,6 +483,7 @@ internal object GoFavoriteStarShape {
             val lum = luminance(argb)
             val hit = (minC >= 176 && diff <= 64) || (lum >= threshold && lum >= 122.0 && diff <= 70)
             if (hit) {
+                brightCount++
                 bl = minOf(bl, lx); br = maxOf(br, lx)
                 bt = minOf(bt, ly); bb = maxOf(bb, ly)
                 val nx = (lx + .5) / w
@@ -491,11 +492,26 @@ internal object GoFavoriteStarShape {
             }
             hit
         }
+        if (brightCount > area * .65f || coreBright > coreCount * .55f) return null
         val bw = br - bl + 1
         val bh = bb - bt + 1
-        if (br < bl || bb < bt || bw !in minW..maxW || bh !in minW..maxW || coreBright > coreCount / 4) return null
-        val score = outlineScore(bw, bh) { x, y -> bright[(bt + y) * w + bl + x] }
-        return if (score >= .36) Result(expectedBox, State.OFF, score, "matched_off_expected") else null
+        val tightScore = if (br >= bl && bb >= bt && bw in minW..maxW && bh in minW..maxW &&
+            coreBright <= coreCount / 4) {
+            outlineScore(bw, bh) { x, y -> bright[(bt + y) * w + bl + x] }
+        } else 0.0
+        if (tightScore >= .36) return Result(expectedBox, State.OFF, tightScore, "matched_off_expected")
+
+        // When a particle/bubble touches one edge or center of the star, evaluate exact expectedBox directly.
+        val exL = (expectedBox.left - l).coerceIn(0, w - 1)
+        val exT = (expectedBox.top - t).coerceIn(0, h - 1)
+        val exW = (expectedBox.right - expectedBox.left).coerceIn(1, w - exL)
+        val exH = (expectedBox.bottom - expectedBox.top).coerceIn(1, h - exT)
+        val exactScore = if (exW in minW..maxW && exH in minW..maxW) {
+            outlineScore(exW, exH, minTips = 3, maxBayRatio = .26, minPrecision = .42) { x, y ->
+                bright[(exT + y) * w + exL + x]
+            }
+        } else 0.0
+        return if (exactScore >= .24) Result(expectedBox, State.OFF, exactScore, "matched_off_expected_occluded") else null
     }
 
     private class Mats : AutoCloseable {

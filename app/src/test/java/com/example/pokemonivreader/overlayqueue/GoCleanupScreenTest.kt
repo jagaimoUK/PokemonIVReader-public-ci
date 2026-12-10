@@ -63,6 +63,13 @@ class GoCleanupScreenTest {
         assertTrue(detail.detail)
         assertNull(detail.cp)
         assertFalse(detail.list)
+
+        val detailWithoutHpSlash = GoCleanupScreen.scene(listOf(
+            Line("WEIGHT", Box(60, 410, 120, 430)),
+            Line("STARDUST", Box(180, 460, 250, 480)),
+        ), width, height, false)
+        assertTrue(detailWithoutHpSlash.detail)
+        assertFalse(detailWithoutHpSlash.list)
         val picker = GoCleanupScreen.scene(listOf(Line("Tag 2 Pokémon", Box(85, 58, 216, 78))),
             width, height, false)
         assertTrue(picker.tagList)

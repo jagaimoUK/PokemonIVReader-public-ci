@@ -8,7 +8,12 @@ import kotlin.math.abs
 
 /** Evidence from GO controls and card geometry. No result metadata is parsed. */
 internal object GoCleanupScreen {
-    private val detailControls = setOf("power up", "強化", "stardust", "ほしのすな", "weight", "おもさ")
+    private val detailControls = setOf(
+        "power up", "強化", "stardust", "ほしのすな", "weight", "おもさ",
+        "gyms & raids", "ジム・レイド", "trainer battles", "トレーナーバトル",
+        "new attack", "スペシャルアタック",
+    )
+    private val cpHeader = Regex("""^c\s*p\s*[:.：]?\s*[0-9]{1,5}$""", RegexOption.IGNORE_CASE)
     private val hp = Regex("""\d+\s*/\s*\d+\s*(?:HP|ＨＰ)""", RegexOption.IGNORE_CASE)
     private val listHeader = Regex("""^(?:pok[eé]mon|eggs|tags|ポケモン|タマゴ|タグ)(?:\s*\([^)]*\))?$""")
     private val pickerHeader = Regex("""^(?:tag (?:[0-9]+ )?pok[eé]mon|[0-9]+匹.*タグ.*|タグ.*[0-9]+匹.*)$""")
@@ -24,12 +29,17 @@ internal object GoCleanupScreen {
         val tokens = lines.distinct()
         val middle = tokens.filter { it.box.cy > height * .18f && it.box.cy < height * .8f }
             .map { normalized(it.text) }.toSet()
+        val detailMiddle = tokens.filter { it.box.cy > height * .18f && it.box.cy < height * .86f }
+            .map { normalized(it.text) }.toSet()
         val suggestions = middle.intersect(suggestionLabels).size >= 2 && middle.any { it in recommendationLabels }
         val rename = tokens.any { GoInputLabels.isRenameDialog(it.text) }
         val picker = tokens.any { it.box.cy < height * .25f && pickerHeader.matches(normalized(it.text)) }
-        val detail = !rename && !picker && tokens.any { hp.containsMatchIn(it.text) } &&
-            middle.any { it in detailControls }
         val header = tokens.any { it.box.cy < height * .15f && listHeader.matches(normalized(it.text)) }
+        val topCp = tokens.any { it.box.bottom < height * .22f && cpHeader.matches(normalized(it.text)) }
+        val detail = !rename && !picker && !suggestions && !header && (
+            (tokens.any { hp.containsMatchIn(it.text) } && (detailMiddle.any { it in detailControls } || topCp)) ||
+                detailMiddle.count { it in detailControls } >= 2
+            )
         return Scene(detail = detail, list = header && !detail && !rename && !picker && !suggestions,
             rename = rename, searchSuggestions = suggestions, keyboard = keyboard, lines = tokens,
             width = width, height = height, tagList = picker)
