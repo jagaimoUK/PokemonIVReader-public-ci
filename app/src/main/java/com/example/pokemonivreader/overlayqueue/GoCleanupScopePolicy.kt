@@ -9,10 +9,11 @@ internal object GoCleanupScopePolicy {
         matchingInputConnection: Boolean,
         searchResults: Boolean,
         visualSearchHeader: Boolean,
+        recentBottomOkConfirmed: Boolean = false,
     ): Boolean {
         if (!gameForeground || imeVisible == null) return false
         if (imeVisible) return exactEditor || matchingInputConnection
-        return exactEditor || (searchResults && visualSearchHeader)
+        return exactEditor || (searchResults && (visualSearchHeader || recentBottomOkConfirmed))
     }
 }
 

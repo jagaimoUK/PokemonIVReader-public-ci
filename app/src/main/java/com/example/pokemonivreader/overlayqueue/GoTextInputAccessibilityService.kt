@@ -316,6 +316,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     private var bulkWorkflow: GoPrevResetWorkflow? = null
     private var sendWorkflow: GoSendWorkflow? = null
     private var sendCleanupMode = false
+    @Volatile private var sendCleanupConfirmed = false
     private var cleanupSearchChange: ((AccessibilityEvent) -> Unit)? = null
     private var sendStoppedByUser = false
     private var sendObservation: GoSendWorkflow.Observation? = null
@@ -992,6 +993,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         var searchSignature: List<Int>? = null
         var searchInvalidated = false
         var searchConfirmed = false
+        var scopeRebindMisses = 0
+        sendCleanupConfirmed = false
         var lastImeTrace: Boolean? = null
         var bottomConfirmation = GoBottomSearchConfirm.Action(SystemClock::elapsedRealtime) { box ->
             dispatchDetectedTap(Rect(box.left, box.top, box.right, box.bottom))
@@ -1018,12 +1021,14 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             val matchingInput = visible == true && verifiedSearchConnection(query) != null
             val scene = lastScene
             val searchResults = scene != null && resultsScene(scene) &&
-                !scene.keyboard && !scene.searchSuggestions && sendObservation?.searchSignature != null
-            val visualProof = searchResults && !searchInvalidated
+                !scene.keyboard && !scene.searchSuggestions
+            val visualProof = searchResults && !searchInvalidated && sendObservation?.searchSignature != null
+            val okConfirmed = bottomConfirmation.isConfirmed && !searchInvalidated
             if (!GoCleanupScopePolicy.canRebind(visible, gameInForeground(),
-                    editor, matchingInput, searchResults, visualProof)) return false
+                    editor, matchingInput, searchResults, visualProof, recentBottomOkConfirmed = okConfirmed)) return false
             searchWindowId = newId
-            traceEvent("CLEANUP_SEARCH_SCOPE", "method=verified_rebind ime=$visible editor=$editor visual=$visualProof")
+            scopeRebindMisses = 0
+            traceEvent("CLEANUP_SEARCH_SCOPE", "method=verified_rebind ime=$visible editor=$editor visual=$visualProof ok=$okConfirmed")
             return true
         }
         fun cleanupActionsAllowed() = !cleanup || (searchConfirmed && readback?.second?.let(::currentScope) == true &&
@@ -1039,6 +1044,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 searchSignature = null
                 searchInvalidated = false
                 searchConfirmed = false
+                sendCleanupConfirmed = false
+                scopeRebindMisses = 0
                 lastImeTrace = null
                 bottomConfirmation = GoBottomSearchConfirm.Action(SystemClock::elapsedRealtime) { box ->
                     activateGoBottomSearchOk(query, box, preferNodeClick = bottomConfirmation.attemptCount <= 1)
@@ -1124,6 +1131,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         GoBottomSearchConfirm.State.ABSENT -> if (visibleNow != false) return CleanupKeyboardStatus.Pending
                         GoBottomSearchConfirm.State.CONFIRMED -> {
                             searchConfirmed = true
+                            sendCleanupConfirmed = true
                             keyboard?.confirmExternal()
                             cleanupPreferDisplayCapture = false
                             traceEvent("GO_BOTTOM_OK", "result=confirmed source=${if (nativeBottomOk != null) "native" else "ocr"}")
@@ -1138,18 +1146,24 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     }
                 }
                 if (!currentScope(expected)) {
-                    // While the verified GO IME is still open, an accessibility-window
-                    // transition is not enough evidence that the game changed screens.
+                    // While the verified GO IME is still open or focus/window ID is briefly settling,
+                    // allow a short grace before declaring a screen switch.
                     if (!searchInvalidated && readback == (generation to expected) &&
                         cleanupImeVisibility() == true && gameInForeground() &&
                         cleanupImeMatchesGameQuery(expected) &&
                         (exactNode(expected) || verifiedSearchConnection(expected) != null)) {
                         return CleanupKeyboardStatus.Pending
                     }
+                    if (!searchInvalidated && readback == (generation to expected) &&
+                        lastScene?.detail != true && lastScene?.tagList != true && lastScene?.rename != true &&
+                        (!gameInForeground() || (lastScene?.list == true && ++scopeRebindMisses <= 3))) {
+                        return CleanupKeyboardStatus.Pending
+                    }
                     return CleanupKeyboardStatus.Stopped(
                         "検索入力を確認したGO画面から切り替わったため、整理を停止しました",
                         if (hasRecentStoppedKeyboardFrame()) keyboard?.learningTarget else null)
                 }
+                scopeRebindMisses = 0
                 val scene = lastScene ?: return CleanupKeyboardStatus.Pending
                 val visible = cleanupImeVisibility() ?: return CleanupKeyboardStatus.Pending
                 if (visible != scene.keyboard) return CleanupKeyboardStatus.Pending
@@ -1161,7 +1175,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 val filteredList = resultsScene(scene) && (sendObservation?.searchSignature != null || exactEditor)
                 return (keyboard?.advance(visible, exactEditor, cleanupImeMatchesGameQuery(expected), filteredList)
                     ?: CleanupKeyboardStatus.Stopped("検索入力の確認が失われたため、整理を停止しました"))
-                    .also { if (it == CleanupKeyboardStatus.Ready) searchConfirmed = true }
+                    .also { if (it == CleanupKeyboardStatus.Ready) { searchConfirmed = true; sendCleanupConfirmed = true } }
             }
 
             override fun searchStillActive(scene: GoWorkflowPolicy.Scene, query: String): Boolean {
@@ -1190,6 +1204,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         traceEvent("CLEANUP_SEARCH_SCOPE", "method=android_readback_and_visual_search_header")
                     }
                     searchConfirmed = true
+                    sendCleanupConfirmed = true
                 }
                 return decision.active
             }
@@ -4227,12 +4242,14 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 GoCleanupScreen.searchSignature(gray, GoWorkflowPolicy.Box((box.left * ratio).roundToInt(),
                     (box.top * ratio).roundToInt(), (box.right * ratio).roundToInt(), (box.bottom * ratio).roundToInt()))
             }
+            val searchProofPresent = signature != null || (cleanup && tagged.list && sendCleanupConfirmed)
             val scopedList = if (cleanup && clear != null && signature != null) tagged.copy(list = true) else tagged
-            val card = if (cleanup && signature != null)
-                GoCleanupScreen.firstCard(scopedList, bars, clear?.bottom ?: 0) else null
-            val empty = if ((cleanup || needsPrevSearchProof) && !keyboard && signature != null && card == null && bars.isEmpty())
+            val searchBottomPx = clear?.bottom ?: (bitmap.height * .20f).toInt()
+            val card = if (cleanup && searchProofPresent)
+                GoCleanupScreen.firstCard(scopedList, bars, searchBottomPx) else null
+            val empty = if ((cleanup || needsPrevSearchProof) && !keyboard && searchProofPresent && card == null && bars.isEmpty())
                 GoCleanupScreen.explicitEmpty(scopedList) || GoCleanupScreen.emptyGrid(smallWidth, smallHeight,
-                    smallPixels, ((clear?.bottom ?: 0) * smallRatio).roundToInt()) else false
+                    smallPixels, (searchBottomPx * smallRatio).roundToInt()) else false
             val bottomConfirmBox = when {
                 cleanup || needsPrevSearchProof ->
                     GoBottomSearchConfirm.find(lines, bitmap.width, bitmap.height, visibleBottom)
@@ -4249,10 +4266,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 searchSignature = signature,
                 bottomConfirm = bottomConfirmBox,
                 capturedAt = frame.capturedAt,
-                singlePageCount = if (cleanup && signature != null)
-                    GoCleanupScreen.singlePageFavoriteCount(scopedList, bars, clear?.bottom ?: 0) else null,
-                visibleCardCount = if (cleanup && signature != null)
-                    GoCleanupScreen.visibleCardCount(scopedList, bars, clear?.bottom ?: 0) else null,
+                singlePageCount = if (cleanup && searchProofPresent)
+                    GoCleanupScreen.singlePageFavoriteCount(scopedList, bars, searchBottomPx) else null,
+                visibleCardCount = if (cleanup && searchProofPresent)
+                    GoCleanupScreen.visibleCardCount(scopedList, bars, searchBottomPx) else null,
             ) else GoSendRecognition.evidence(tagged, checked(sendRow), sendRow)
             val holdRow = if (needsPending && holdTarget != null) GoTagRecognition.row(tagged, holdTarget, learned) else null
             val holdSelected = checked(holdRow)
