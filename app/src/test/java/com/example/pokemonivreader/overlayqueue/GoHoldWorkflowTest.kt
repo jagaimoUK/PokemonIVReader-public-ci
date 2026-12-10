@@ -222,7 +222,7 @@ class GoHoldWorkflowTest {
             if (!towardTop) p.o = GoHoldWorkflow.Observation(
                 picker.copy(lines = listOf(GoWorkflowPolicy.Line("pending", hold))), hold, false)
         }
-        tick(12)
+        tick(7)
         assertEquals(listOf(true, false), p.scrolls)
         assertEquals(listOf(menu, tag, hold), p.taps)
         p.o = p.o.copy(selected = true)
@@ -386,6 +386,54 @@ class GoHoldWorkflowTest {
         p.o = detail(held = true); tick()
         assertEquals(listOf(true), results)
         assertEquals(GoHoldWorkflow.Stage.DONE, workflow.stage)
+    }
+
+    @Test fun missedMenuTagVerifyAndDoneEachRetryOnceAndUnresolvedVerifyFailsFast() {
+        val p = Port(detail(cp = 500, held = false))
+        val results = mutableListOf<GoHoldWorkflow.Result>()
+        val workflow = GoHoldWorkflow(
+            Handler(Looper.getMainLooper()), p, GoLearningTarget.PENDING, expectedCp = 500
+        ) { results += it }.also { it.start() }
+        // Menu stays on detail -> retries menu once (~1.75s) without timing out yet
+        tick(7)
+        assertEquals(2, p.taps.count { it == menu })
+        assertEquals(GoHoldWorkflow.Stage.MENU, workflow.stage)
+
+        // TAG stays visible without opening picker -> retries tag once
+        p.o = GoHoldWorkflow.Observation(GoWorkflowPolicy.Scene(tag = tag))
+        tick(6)
+        assertEquals(2, p.taps.count { it == tag })
+        assertEquals(GoHoldWorkflow.Stage.PICK, workflow.stage)
+
+        // Row remains unchecked after first tap -> retries row once
+        val picker = GoWorkflowPolicy.Scene(tagList = true, tagDone = done, tagPickerCount = 1)
+        p.o = GoHoldWorkflow.Observation(picker, hold, false)
+        tick(8)
+        assertEquals(2, p.taps.count { it == hold })
+        assertEquals(GoHoldWorkflow.Stage.VERIFY, workflow.stage)
+
+        // Checked -> taps DONE; picker stays open -> retries DONE once then finishes on detail
+        p.o = GoHoldWorkflow.Observation(picker, hold, true)
+        tick(7)
+        assertEquals(2, p.taps.count { it == done })
+        assertEquals(GoHoldWorkflow.Stage.RETURN, workflow.stage)
+        p.o = detail(cp = 500, held = true)
+        tick(2)
+        assertEquals(GoHoldWorkflow.Reason.VERIFIED, results.single().reason)
+        assertTrue(results.single().tagged)
+
+        // Fail fast if row stays unchecked even after retry (well before 15s timeout)
+        val stuckPort = Port(detail(cp = 500, held = false))
+        val stuckResults = mutableListOf<GoHoldWorkflow.Result>()
+        GoHoldWorkflow(
+            Handler(Looper.getMainLooper()), stuckPort, GoLearningTarget.PENDING, expectedCp = 500
+        ) { stuckResults += it }.also { it.start() }
+        tick(3)
+        stuckPort.o = GoHoldWorkflow.Observation(GoWorkflowPolicy.Scene(tag = tag)); tick(1)
+        stuckPort.o = GoHoldWorkflow.Observation(picker, hold, false); tick(14)
+        assertEquals(2, stuckPort.taps.count { it == hold })
+        assertEquals(GoHoldWorkflow.Reason.TIMEOUT, stuckResults.single().reason)
+        assertFalse(stuckResults.single().tagged)
     }
 
     @Test fun removesPendingTagWhenRemoveModeEnabledAndSkipsMenuIfAlreadyRemoved() {
