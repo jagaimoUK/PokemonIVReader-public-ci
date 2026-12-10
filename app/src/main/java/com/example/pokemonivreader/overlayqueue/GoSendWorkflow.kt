@@ -26,6 +26,7 @@ internal class GoSendWorkflow(
         val bottomConfirm: GoWorkflowPolicy.Box? = null,
         val capturedAt: Long = 0L,
         val singlePageCount: Int? = null,
+        val visibleCardCount: Int? = null,
     )
     interface Port {
         fun foreground(): Boolean
@@ -70,6 +71,7 @@ internal class GoSendWorkflow(
     private var selectAllSettled = false
     private var selectAllRetried = false
     private var selectAllVerified = false
+    private var resultsVisibleCards = 0
     private var touchedStar: GoWorkflowPolicy.Box? = null
     internal val expectedFavoriteBox: GoWorkflowPolicy.Box?
         get() = touchedStar?.takeIf { stage in setOf(Stage.UNFAVORITE, Stage.CLOSE) }
@@ -189,7 +191,7 @@ internal class GoSendWorkflow(
         keyboardBlocked = s.keyboard
         val evidence = "ime=${s.keyboard} list=${s.list} scopeMarker=${o.searchSignature != null} " +
             "card=${o.firstActionableCard != null} " +
-            "empty=${o.emptyResults} allSelected=${o.allSelected} picker=${s.tagList} " +
+            "empty=${o.emptyResults} allSelected=${o.allSelected} sel=${s.selectedCount} picker=${s.tagList} " +
             "send=${o.sendSelected} detail=${s.detail} star=${o.favoriteSelected}"
         if (sceneEvidence != evidence) {
             sceneEvidence = evidence
@@ -228,6 +230,7 @@ internal class GoSendWorkflow(
                     selectAllSettled = false
                     selectAllRetried = false
                     selectAllVerified = false
+                    resultsVisibleCards = o.visibleCardCount ?: 0
                     advance(Stage.SELECT_ALL)
                 }
             }
@@ -236,18 +239,19 @@ internal class GoSendWorkflow(
                     finish(false, "長押し後に選択画面と異なる画面が開いたため停止しました")
                     return
                 }
+                val confirmedAll = allSelectedConfirmed(o)
                 when {
-                    o.allSelected && s.bulkTag != null -> {
+                    confirmedAll && s.bulkTag != null -> {
                         selectAllVerified = true
                         advance(Stage.OPEN_TAGS)
                     }
                     !selectSent && s.selectAll != null ->
                         sendSelectAll(s.selectAll, retry = 0)
-                    selectSent && !o.allSelected && !selectAllSettled -> {
+                    selectSent && !confirmedAll && !selectAllSettled -> {
                         selectAllSettled = true
                         await("すべての個体が選択されたことを確認できませんでした")
                     }
-                    selectSent && !o.allSelected && !selectAllRetried && s.selectAll != null -> {
+                    selectSent && !confirmedAll && !selectAllRetried && s.selectAll != null -> {
                         selectAllRetried = true
                         sendSelectAll(s.selectAll, retry = 1)
                     }
@@ -260,8 +264,9 @@ internal class GoSendWorkflow(
                     finish(false, "全選択後に画面が切り替わったため停止しました")
                     return
                 }
-                if (s.selectAll != null) selectAllVerified = false
-                if ((o.allSelected || (selectAllVerified && s.selectAll == null)) && s.bulkTag != null) {
+                val confirmedAll = allSelectedConfirmed(o) || (selectAllVerified && s.selectAll == null)
+                if (!confirmedAll && s.selectAll != null && s.selectedCount == null) selectAllVerified = false
+                if (confirmedAll && s.bulkTag != null) {
                     if (act("OPEN_TAGS") { port.tap(s.bulkTag) }) advance(Stage.TAG_PICK)
                 } else await("全選択済みの TAG ボタンを確認できませんでした")
             }
@@ -425,6 +430,12 @@ internal class GoSendWorkflow(
             return false
         }
         return true
+    }
+
+    private fun allSelectedConfirmed(o: Observation): Boolean {
+        if (o.allSelected) return true
+        val count = o.scene.selectedCount ?: return false
+        return if (resultsVisibleCards == 1) count >= 1 else count >= maxOf(2, resultsVisibleCards)
     }
 
     private fun sendSelectAll(box: GoWorkflowPolicy.Box, retry: Int) {

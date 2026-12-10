@@ -43,6 +43,15 @@ class GoCleanupScreenTest {
         assertEquals(tag, selected.bulkTag)
         assertNull(selected.selectedCount)
 
+        val enCount = GoCleanupScreen.selection(
+            GoCleanupScreen.scene(listOf(Line("SELECT ALL", Box(216, 42, 301, 62)), Line("TAG (7)", tag)), width, height, false)
+        ) { null }
+        assertEquals(7, enCount.selectedCount)
+        val jaCount = GoCleanupScreen.selection(
+            GoCleanupScreen.scene(listOf(Line("すべて選択", Box(216, 42, 301, 62)), Line("タグ (12)", tag)), width, height, false)
+        ) { null }
+        assertEquals(12, jaCount.selectedCount)
+
         val detail = GoCleanupScreen.scene(listOf(
             Line("123 / 123 HP", Box(110, 246, 196, 262)),
             Line("POWER UP", Box(100, 490, 209, 512)),
@@ -163,6 +172,11 @@ class GoCleanupScreenTest {
         assertEquals(1, GoCleanupScreen.singlePageFavoriteCount(screen, listOf(bar(0, 0)), 132))
         val four = listOf(bar(0, 0), bar(0, 1), bar(0, 2), bar(1, 0))
         assertEquals(4, GoCleanupScreen.singlePageFavoriteCount(screen, four, 132))
+        assertEquals(4, GoCleanupScreen.visibleCardCount(screen, four, 132))
+        val selectedScreen = GoCleanupScreen.selection(
+            GoCleanupScreen.scene(listOf(Line("TAG (4)", Box(30, 610, 95, 637)), Line("SELECT ALL", Box(216, 42, 301, 62))), width, height, false)
+        ) { null }
+        assertNull(GoCleanupScreen.visibleCardCount(selectedScreen, four, 132))
         val missingMiddle = listOf(bar(0, 0), bar(0, 2), bar(1, 0))
         assertNull("Missing bar in first row must fail closed to null count",
             GoCleanupScreen.singlePageFavoriteCount(screen, missingMiddle, 132))
