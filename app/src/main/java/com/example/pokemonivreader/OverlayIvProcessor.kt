@@ -440,10 +440,7 @@ internal object OverlayIvProcessor {
     }
 
     internal fun isTallestHeightOcr(raw: String): Boolean {
-        val normalized = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC)
-            .lowercase(java.util.Locale.ROOT).replace(Regex("\\s+"), "")
-        return "tallest" in normalized || "一番背が高い" in normalized ||
-            "1番背が高い" in normalized || "背が1番高い" in normalized || "背が一番高い" in normalized
+        return ReaderTallest.hasMarker(raw)
     }
 }
 

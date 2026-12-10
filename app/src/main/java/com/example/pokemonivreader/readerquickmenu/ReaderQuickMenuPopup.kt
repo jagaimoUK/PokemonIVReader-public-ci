@@ -20,6 +20,10 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.example.pokemonivreader.RankingEligibility
 import com.example.pokemonivreader.ClipboardCopy
+import com.example.pokemonivreader.AutoIvRecords
+import com.example.pokemonivreader.PokemonCatalog
+import com.example.pokemonivreader.ReaderTallest
+import com.example.pokemonivreader.ShadowRecognizer
 import com.example.pokemonivreader.overlayqueue.GoTextInputAccessibilityService
 import com.example.pokemonivreader.overlayqueue.OverlayCopyQueueController
 
@@ -104,6 +108,34 @@ internal class ReaderQuickMenuPopup(
         } catch (_: Exception) {
             toast("検索式をコピーできませんでした")
         }
+    }
+
+    private fun showTallestSearch() {
+        val catalog = PokemonCatalog.get(context)
+        val candidates = AutoIvRecords.load(context).asSequence()
+            .filter { it.tallest && it.ready && ReaderTallest.hasMarker(it.heightOcr) }
+            .mapNotNull { row ->
+                val species = catalog.findById(row.sourceId) ?: return@mapNotNull null
+                val dex = catalog.goSearchDexNumber(species.id) ?: return@mapNotNull null
+                val shadow = when (row.shadow) {
+                    ShadowRecognizer.State.SHADOW -> true
+                    ShadowRecognizer.State.NORMAL -> false
+                    else -> return@mapNotNull null
+                }
+                val query = ReaderTallest.candidateSearch(dex, row.cp, row.a, row.d, row.h,
+                    shadow, catalog.goRegionalFiltersForSpecies(species)) ?: return@mapNotNull null
+                "${species.displayName} CP${row.cp} · 未タグ候補" to query
+            }.distinctBy { it.second }.toList()
+        val rows = listOf("タグ済みを表示" to ReaderTallest.TAGGED) + candidates
+        dismiss()
+        val dialog = AlertDialog.Builder(context).setTitle("TALLEST 専用検索")
+            .setItems(rows.map { it.first }.toTypedArray()) { _, index ->
+                // The search can still match lookalikes. Copy only; never rename,
+                // tag, untag, or discard based on species/CP/IV buckets alone.
+                ClipboardCopy.write(context, "TALLEST 検索式", rows[index].second)
+            }.setNegativeButton("閉じる", null).create()
+        dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        dialog.show()
     }
 
     private fun dp(value: Int) = (value * context.resources.displayMetrics.density + .5f).toInt()
@@ -295,6 +327,9 @@ internal class ReaderQuickMenuPopup(
         }.apply {
             contentDescription = "GOのボタンと評価画面のボタンを学習"
         }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(7) })
+
+        root.addView(textButton("TALLEST 専用検索") { showTallestSearch() },
+            LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(7) })
 
         // Always actionable, including the first use with no imported data.
         val copy = textButton("非厳選を取得・コピー") { fetchAndCopy() }
