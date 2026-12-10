@@ -104,7 +104,10 @@ internal object GoCleanupScreen {
             }
             if (!covered) return card
         }
-        return null
+        return candidates.firstOrNull()?.first?.let { bar ->
+            val offset = (bar.right - bar.left) / 2
+            Box(bar.left, bar.top - offset, bar.right, bar.bottom)
+        }
     }
 
     /** Exact card count when all results visibly fit on one screen with no missing intermediate bar. */
