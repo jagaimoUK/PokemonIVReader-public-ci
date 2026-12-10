@@ -4245,8 +4245,11 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             val searchProofPresent = signature != null || (cleanup && tagged.list && sendCleanupConfirmed)
             val scopedList = if (cleanup && clear != null && signature != null) tagged.copy(list = true) else tagged
             val searchBottomPx = clear?.bottom ?: (bitmap.height * .20f).toInt()
+            val occludedBitmapBoxes = blockingOverlayBounds().map {
+                toBitmap(GoWorkflowPolicy.Box(it.left, it.top, it.right, it.bottom))
+            }
             val card = if (cleanup && searchProofPresent)
-                GoCleanupScreen.firstCard(scopedList, bars, searchBottomPx) else null
+                GoCleanupScreen.firstCard(scopedList, bars, searchBottomPx, occludedBitmapBoxes) else null
             val empty = if ((cleanup || needsPrevSearchProof) && !keyboard && searchProofPresent && card == null && bars.isEmpty())
                 GoCleanupScreen.explicitEmpty(scopedList) || GoCleanupScreen.emptyGrid(smallWidth, smallHeight,
                     smallPixels, (searchBottomPx * smallRatio).roundToInt()) else false
@@ -4577,15 +4580,47 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         }
     }.getOrDefault(emptyList())
 
+    private fun transientSystemOverlayBounds(): List<Rect> = runCatching {
+        if (Build.VERSION.SDK_INT < 30) return@runCatching emptyList()
+        val display = getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds
+            ?: return@runCatching emptyList()
+        val ownPackage = packageName
+        windows.mapNotNull { window ->
+            val type = window.type
+            if (type == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+                type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY ||
+                type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER) return@mapNotNull null
+            val pkg = window.root?.packageName?.toString()
+            if (pkg == GO_PACKAGE || pkg == ownPackage) return@mapNotNull null
+            val r = Rect().also(window::getBoundsInScreen)
+            if (r.isEmpty) return@mapNotNull null
+            val fullWidth = r.width() >= display.width() * .92f
+            val isEdgeSystemBar = fullWidth && (
+                (r.top <= display.top + 4 && r.height() <= display.height() * .08f) ||
+                    (r.bottom >= display.bottom - 4 && r.height() <= display.height() * .09f)
+                )
+            if (isEdgeSystemBar) return@mapNotNull null
+            val isFloatingSize = !fullWidth || r.height() < display.height() * .75f
+            r.takeIf { isFloatingSize }
+        }
+    }.getOrDefault(emptyList())
+
+    private fun blockingOverlayBounds(): List<Rect> =
+        foreignPipBounds() + transientSystemOverlayBounds()
+
     private fun foreignPipOverlaps(bounds: Rect): Boolean =
         foreignPipBounds().any { Rect.intersects(bounds, it) }
+
+    private fun blockingOverlayOverlaps(bounds: Rect): Boolean =
+        blockingOverlayBounds().any { Rect.intersects(bounds, it) }
 
     private fun dispatchDetectedTap(bounds: Rect, duration: Long = 50L,
         knownControl: Boolean = false, finished: ((Boolean) -> Unit)? = null): Boolean {
         if(!gameInForeground()) return false
         val x = bounds.centerX()
         val y = bounds.centerY()
-        val movedStop = stopControl.avoidTapOverlap(bounds, keyboardBounds() + foreignPipBounds())
+        val blockers = blockingOverlayBounds()
+        val movedStop = stopControl.avoidTapOverlap(bounds, keyboardBounds() + blockers)
         if (movedStop == null || stopControl.touchableBounds()?.contains(x, y) == true) {
             traceEvent("TAP_BLOCKED", "reason=stop_popup")
             return false
@@ -4597,8 +4632,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 return false
             }
         }
-        if (foreignPipOverlaps(Rect(x, y, x + 1, y + 1))) {
-            traceEvent("TAP_BLOCKED", "reason=foreign_pip")
+        val tapPoint = Rect(x, y, x + 1, y + 1)
+        if (blockingOverlayOverlaps(tapPoint)) {
+            traceEvent("TAP_BLOCKED", "reason=" + if (foreignPipOverlaps(tapPoint)) "foreign_pip" else "system_overlay")
             return false
         }
         val firstHide = holdVisualOverlay()

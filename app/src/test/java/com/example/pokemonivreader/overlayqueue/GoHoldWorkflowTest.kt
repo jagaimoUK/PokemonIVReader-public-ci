@@ -100,7 +100,13 @@ class GoHoldWorkflowTest {
     @Test fun changedCpOnReturnOrForegroundLossDoesNotReportSuccess() {
         val p=Port(detail(500));val r=mutableListOf<Boolean>();run(p,r);select(p,true)
         p.o=detail(600,true);tick();assertEquals(listOf(false),r);assertEquals(0,p.pickerExits)
-        val other=Port(detail());val r2=mutableListOf<Boolean>();run(other,r2);other.active=false;tick(2)
+        // Brief foreground loss (volume / toast / PiP) resumes, while sustained loss stops.
+        val transient=Port(detail());val rTransient=mutableListOf<Boolean>();run(transient,rTransient)
+        transient.active=false;tick(4);assertTrue(rTransient.isEmpty())
+        transient.active=true;select(transient)
+        transient.o=detail(held=true);tick();assertEquals(listOf(true),rTransient)
+
+        val other=Port(detail());val r2=mutableListOf<Boolean>();run(other,r2);other.active=false;tick(24)
         assertEquals(listOf(false),r2);assertTrue(other.taps.isEmpty())
     }
     @Test fun holdExclusionDoesNotDuplicateAndPreservesFavoriteAndSendBounds() {

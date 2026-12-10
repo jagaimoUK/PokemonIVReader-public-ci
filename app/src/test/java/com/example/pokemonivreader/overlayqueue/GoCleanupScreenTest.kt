@@ -20,6 +20,8 @@ class GoCleanupScreenTest {
         assertTrue(screen.cards.isEmpty())
         assertEquals(first.cx, GoCleanupScreen.firstCard(screen, listOf(second, first), 132)?.cx)
         assertEquals(first.cx, GoCleanupScreen.firstCard(screen, listOf(first), 132)?.cx)
+        // Occluded first card (e.g. YouTube PiP or volume panel) skips to the next uncovered card.
+        assertEquals(second.cx, GoCleanupScreen.firstCard(screen, listOf(second, first), 132, occluded = listOf(Box(10, 160, 100, 260)))?.cx)
         assertNull(GoCleanupScreen.firstCard(screen.copy(keyboard = true), listOf(first), 132))
     }
 
