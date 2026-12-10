@@ -177,15 +177,17 @@ class GoSendWorkflowTest {
     private fun cleanupList(
         firstCard: GoWorkflowPolicy.Box? = card,
         empty: Boolean = false,
-        keyboard: Boolean = false
+        keyboard: Boolean = false,
+        visibleCardCount: Int? = null,
     ) = GoSendWorkflow.Observation(
         GoWorkflowPolicy.Scene(list = true, keyboard = keyboard, width = 320, height = 711),
         firstActionableCard = firstCard,
-        emptyResults = empty
+        emptyResults = empty,
+        visibleCardCount = visibleCardCount,
     )
 
-    private fun selection(hasSelectAll: Boolean, allSelected: Boolean = false) = GoSendWorkflow.Observation(
-        GoWorkflowPolicy.Scene(selectAll = all.takeIf { hasSelectAll }, bulkTag = tag),
+    private fun selection(hasSelectAll: Boolean, allSelected: Boolean = false, selectedCount: Int? = null) = GoSendWorkflow.Observation(
+        GoWorkflowPolicy.Scene(selectAll = all.takeIf { hasSelectAll }, bulkTag = tag, selectedCount = selectedCount),
         allSelected = allSelected
     )
 
@@ -307,6 +309,41 @@ class GoSendWorkflowTest {
         assertEquals(listOf(all, all), p.taps)
         assertEquals(GoSendWorkflow.Stage.STOPPED, workflow.stage)
         assertTrue(p.stopReason.contains("すべての個体が選択された"))
+    }
+
+    @Test fun tagSelectedCountCoveringAllVisibleCardsProceedsEvenWhileSelectAllLabelStaysVisible() {
+        val p = Port(cleanupList(visibleCardCount = 7)).apply { selectAllUpdatesScene = false }
+        val workflow = runOverlay(p)
+        tick(3)
+        // Before SELECT ALL takes effect: only 1 of 7 cards is selected -> taps SELECT ALL once.
+        show(p, selection(hasSelectAll = true, allSelected = false, selectedCount = 1), ticks = 1)
+        assertEquals(listOf(all), p.taps)
+        assertEquals(GoSendWorkflow.Stage.SELECT_ALL, workflow.stage)
+
+        // GO selects all 7 (TAG (7)) while top-right still displays SELECT ALL (no DESELECT ALL change).
+        show(p, selection(hasSelectAll = true, allSelected = false, selectedCount = 7))
+        assertEquals(listOf(all, tag), p.taps)
+        assertEquals(GoSendWorkflow.Stage.TAG_PICK, workflow.stage)
+        workflow.cancel()
+    }
+
+    @Test fun singleVisibleCardProceedsWithTag1WithoutOpeningTagsOnMultiCardSingleSelection() {
+        val single = Port(cleanupList(visibleCardCount = 1)).apply { selectAllUpdatesScene = false }
+        val singleWorkflow = runOverlay(single)
+        tick(3)
+        show(single, selection(hasSelectAll = true, allSelected = false, selectedCount = 1))
+        assertEquals(listOf(tag), single.taps)
+        assertEquals(GoSendWorkflow.Stage.TAG_PICK, singleWorkflow.stage)
+        singleWorkflow.cancel()
+
+        val multi = Port(cleanupList(visibleCardCount = 7)).apply { selectAllUpdatesScene = false }
+        val multiWorkflow = runOverlay(multi)
+        tick(3)
+        show(multi, selection(hasSelectAll = true, allSelected = false, selectedCount = 1))
+        tick(62)
+        assertEquals(listOf(all, all), multi.taps)
+        assertEquals(GoSendWorkflow.Stage.STOPPED, multiWorkflow.stage)
+        assertTrue(multi.stopReason.contains("すべての個体が選択された"))
     }
 
     @Test fun incompleteTagResultBlocksFavoritesAfterCompletedGestures() {

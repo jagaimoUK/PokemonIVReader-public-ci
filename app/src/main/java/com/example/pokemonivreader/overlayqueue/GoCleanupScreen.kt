@@ -13,6 +13,7 @@ internal object GoCleanupScreen {
     private val listHeader = Regex("""^(?:pok[eé]mon|eggs|tags|ポケモン|タマゴ|タグ)(?:\s*\([^)]*\))?$""")
     private val pickerHeader = Regex("""^(?:tag (?:[0-9]+ )?pok[eé]mon|[0-9]+匹.*タグ.*|タグ.*[0-9]+匹.*)$""")
     private val tagButton = Regex("""^(?:tag|タグ)(?:\s*\([^)]*\))?$""")
+    private val tagCountPattern = Regex("""^(?:tag|タグ)\s*\((\d+)\)$""")
     private val emptyLabel = Regex("""^(?:no (?:pok[eé]mon|results)(?: (?:found|match(?:ing)?(?: your search)?))?|該当するポケモンがいません|ポケモンが見つかりませんでした|検索結果がありません)[.!。]?$""")
     private val deselectLabels = setOf("deselect all", "unselect all", "すべて選択解除", "全選択解除", "すべての選択を解除")
     private val suggestionLabels = setOf("favorite", "favorites", "recommended", "recent", "see more",
@@ -57,8 +58,11 @@ internal object GoCleanupScreen {
         val transfer = bottom.any { normalized(it.text).startsWith("transfer (") ||
             normalized(it.text).startsWith("博士に送る (") }
         val safeTag = tag ?: if (allControl || transfer) learnedTag() else null
+        val selectedCount = bottom.mapNotNull {
+            tagCountPattern.matchEntire(normalized(it.text))?.groupValues?.get(1)?.toIntOrNull()
+        }.distinct().singleOrNull()
         return scene.copy(list = scene.list || (safeTag != null && (allControl || transfer)),
-            selectAll = all, bulkTag = safeTag)
+            selectAll = all, bulkTag = safeTag, selectedCount = selectedCount)
     }
 
     private fun candidateBars(scene: Scene, bars: List<Box>, searchBottom: Int): List<Pair<Box, Int>> {
@@ -75,6 +79,9 @@ internal object GoCleanupScreen {
                 barWidth in (width * .085f).toInt()..(width * .24f).toInt()) bar to col else null
         }
     }
+
+    fun visibleCardCount(scene: Scene, bars: List<Box>, searchBottom: Int): Int? =
+        candidateBars(scene, bars, searchBottom).size.takeIf { it > 0 }
 
     fun firstCard(scene: Scene, bars: List<Box>, searchBottom: Int): Box? {
         val candidates = candidateBars(scene, bars, searchBottom)

@@ -4226,6 +4226,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 capturedAt = frame.capturedAt,
                 singlePageCount = if (cleanup && signature != null)
                     GoCleanupScreen.singlePageFavoriteCount(scopedList, bars, clear?.bottom ?: 0) else null,
+                visibleCardCount = if (cleanup && signature != null)
+                    GoCleanupScreen.visibleCardCount(scopedList, bars, clear?.bottom ?: 0) else null,
             ) else GoSendRecognition.evidence(tagged, checked(sendRow), sendRow)
             val holdRow = if (needsPending && holdTarget != null) GoTagRecognition.row(tagged, holdTarget, learned) else null
             val holdSelected = checked(holdRow)
