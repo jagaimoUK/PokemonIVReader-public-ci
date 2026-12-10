@@ -486,12 +486,20 @@ internal class GoIndividualWorkflow(
         const val NAME_SAVE_CONFIRM_MS = 5_000L
     }
     private var stageStarted = android.os.SystemClock.elapsedRealtime()
+    private val tagMenuRecovery = GoStepRecovery(settleFrames = 7, maxRetries = 1, failFastFrames = 8)
+    private val tagPickOpenRecovery = GoStepRecovery(settleFrames = 7, maxRetries = 1, failFastFrames = 8)
+    private val tagVerifyRecovery = GoStepRecovery(settleFrames = 0, maxRetries = 0, failFastFrames = 14)
+    private val tagDoneRecovery = GoStepRecovery(settleFrames = 8, maxRetries = 1, failFastFrames = 8)
     var stage = Stage.PREPARE
         private set(value) {
             if (field != value) {
                 val time = android.os.SystemClock.elapsedRealtime()
                 port.metric("phase_${field.name}", time - stageStarted, value != Stage.STOPPED)
                 stageStarted = time
+                tagMenuRecovery.reset()
+                tagPickOpenRecovery.reset()
+                tagVerifyRecovery.reset()
+                tagDoneRecovery.reset()
             }
             field = value
         }
@@ -584,7 +592,7 @@ internal class GoIndividualWorkflow(
         stage == Stage.PREPARE && verifyMutation && s.rename && port.canRecoverNameEdit() &&
             (!matchesNameDialog(s) || interruptedNameCancel(s) == null)
     fun needsMenu(): Boolean = port.taggingEnabled() && !tagVerified &&
-        (stage in setOf(Stage.NAME_CONFIRM, Stage.SAVE) || (verifyMutation && stage == Stage.DETAIL)) ||
+        (stage in setOf(Stage.NAME_CONFIRM, Stage.SAVE, Stage.TAG_MENU) || (verifyMutation && stage == Stage.DETAIL)) ||
         port.resumeSavedName() && stage == Stage.PREPARE ||
         checks != null && ((stage == Stage.DETAIL && multiCandidate) ||
             (stage == Stage.PREPARE && target == GoTextInputAccessibilityService.Target.NICKNAME &&
@@ -1020,10 +1028,35 @@ internal class GoIndividualWorkflow(
                     blocked("タグ操作の前に確認した個体と名前を再照合中")
                     return
                 }
-                if (s.tag != null && port.tap(s.tag)) { stage=Stage.TAG_PICK; deadline=now()+25_000L }
-                else blocked("TAGメニューの表示待ち")
+                when {
+                    s.tag != null && port.tap(s.tag) -> { stage = Stage.TAG_PICK; deadline = now() + 25_000L }
+                    s.detail && !s.tagList && s.menu != null -> {
+                        when (tagMenuRecovery.observeUnresolved(canRetryNow = true)) {
+                            GoStepRecovery.Decision.RETRY -> {
+                                if (port.tap(s.menu)) blocked("TAGメニューを再度開いています")
+                            }
+                            GoStepRecovery.Decision.FAIL_FAST ->
+                                finish(false, "TAGメニューを開けませんでした")
+                            GoStepRecovery.Decision.WAIT ->
+                                blocked("TAGメニューの表示待ち")
+                        }
+                    }
+                    else -> blocked("TAGメニューの表示待ち")
+                }
             }
             Stage.TAG_PICK -> {
+                if (!s.tagList && s.tag != null) {
+                    when (tagPickOpenRecovery.observeUnresolved(canRetryNow = true)) {
+                        GoStepRecovery.Decision.RETRY -> {
+                            if (port.tap(s.tag)) blocked("タグ一覧を再度開いています")
+                        }
+                        GoStepRecovery.Decision.FAIL_FAST ->
+                            finish(false, "タグ一覧を開けませんでした")
+                        GoStepRecovery.Decision.WAIT ->
+                            blocked("${tagName}の行とチェック状態を確認中。未作成の場合はタグを作成してください")
+                    }
+                    return
+                }
                 if (guardTagSelection && !safePicker(s)) return
                 if (!s.tagList || s.prev == null || s.prevSelected == null) { blocked("${tagName}の行とチェック状態を確認中。未作成の場合はタグを作成してください"); return }
                 if (s.prevSelected && guardTagSelection) {
@@ -1039,8 +1072,18 @@ internal class GoIndividualWorkflow(
             }
             Stage.TAG_VERIFY -> {
                 if (guardTagSelection && !safePicker(s)) return
-                if (s.tagList && s.prevSelected == true) finishTagSelection(s)
-                else blocked("${tagName}のチェック反映を確認中。二重タップはしません")
+                when {
+                    s.tagList && s.prevSelected == true -> finishTagSelection(s)
+                    s.tagList && s.prevSelected == false -> {
+                        when (tagVerifyRecovery.observeUnresolved(canRetryNow = false)) {
+                            GoStepRecovery.Decision.FAIL_FAST ->
+                                finish(false, "${tagName}のチェック反映を確認できませんでした。二重タップはしていません")
+                            else ->
+                                blocked("${tagName}のチェック反映を確認中。二重タップはしません")
+                        }
+                    }
+                    else -> blocked("${tagName}のチェック反映を確認中。二重タップはしません")
+                }
             }
             Stage.TAG_RETURN, Stage.TAG_EXISTING_RETURN -> {
                 val returned = if (checks == null) savedName(s) else plainDetail(s)
@@ -1052,6 +1095,17 @@ internal class GoIndividualWorkflow(
                 } else if (stage == Stage.TAG_EXISTING_RETURN && s.tagList && s.tagPickerCount == 1) {
                     val (exitBox, control) = tagPickerExit(s)
                     requestExit(Exit.TAG_PICKER, exitBox, control)
+                } else if (stage == Stage.TAG_RETURN && s.tagList && s.tagPickerCount == 1 &&
+                    s.prevSelected != false && s.tagDone != null) {
+                    when (tagDoneRecovery.observeUnresolved(canRetryNow = true)) {
+                        GoStepRecovery.Decision.RETRY -> {
+                            if (port.tap(s.tagDone)) blocked("DONEを再送して詳細画面へ戻るのを待っています")
+                        }
+                        GoStepRecovery.Decision.FAIL_FAST ->
+                            finish(false, "DONEの後に詳細画面へ戻ったことを確認できませんでした")
+                        GoStepRecovery.Decision.WAIT ->
+                            blocked("タグ確認後に同じ個体の詳細画面へ戻るのを待っています")
+                    }
                 } else blocked("タグ確認後に同じ個体の詳細画面へ戻るのを待っています")
             }
             Stage.RETURN -> {

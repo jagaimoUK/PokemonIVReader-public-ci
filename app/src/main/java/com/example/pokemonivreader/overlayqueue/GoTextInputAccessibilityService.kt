@@ -4089,9 +4089,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             val region = frame.toDisplay(Rect(nameOkRegion.left, nameOkRegion.top, nameOkRegion.right, nameOkRegion.bottom))
             region.contains(area.centerX(), area.centerY()) && frame.imeBounds.none { Rect.intersects(it, area) }
         }?.second else null
-        val needsTagMenu = individualStage == GoIndividualWorkflow.Stage.TAG_MENU || holdStage == GoHoldWorkflow.Stage.MENU
+        val needsTagMenu = individualStage in setOf(GoIndividualWorkflow.Stage.TAG_MENU, GoIndividualWorkflow.Stage.TAG_PICK) ||
+            holdStage in setOf(GoHoldWorkflow.Stage.MENU, GoHoldWorkflow.Stage.PICK)
         val needsPrev = bulkWorkflow?.needsTagRow() == true ||
-            individualStage in setOf(GoIndividualWorkflow.Stage.TAG_PICK, GoIndividualWorkflow.Stage.TAG_VERIFY)
+            individualStage in setOf(GoIndividualWorkflow.Stage.TAG_PICK, GoIndividualWorkflow.Stage.TAG_VERIFY, GoIndividualWorkflow.Stage.TAG_RETURN)
         val selectedPrevTag = if (bulkWorkflow?.needsTagRow() == true)
             bulkWorkflow?.tagName ?: SelectionTagPolicy.PREV
         else workflow?.tagName ?: SelectionTagPolicy.PREV

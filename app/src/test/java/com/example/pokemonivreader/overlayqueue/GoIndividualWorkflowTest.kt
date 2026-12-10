@@ -1451,6 +1451,63 @@ class GoIndividualWorkflowTest {
     assertEquals(1, p.keepTagReservations)
    }
   }
+
+  @Test fun missedTagMenuTagAndDoneEachRetryOnceAndTagVerifyFailsFastWithoutDoubleTap() {
+   val savedDetail = detail().copy(menu = detailMenu)
+   val p = Port(savedDetail).apply {
+    preset = GoIndividualChecks.RELAXED
+    tagging = true
+    manualTags = true
+    resumeTags = true
+   }
+   val result = mutableListOf<Boolean>()
+   val wf = run(p, name, result)
+   // Menu stays on detail -> retries detailMenu once
+   tick(9)
+   assertEquals(2, p.taps.count { it == detailMenu })
+   assertEquals(GoIndividualWorkflow.Stage.TAG_MENU, wf.stage)
+
+   // TAG menu stays open -> retries menuTag once
+   p.scene = GoWorkflowPolicy.Scene(detail = true, tag = menuTag)
+   tick(9)
+   assertEquals(2, p.taps.count { it == menuTag })
+   assertEquals(GoIndividualWorkflow.Stage.TAG_PICK, wf.stage)
+
+   // Picker row checked -> taps DONE; picker stays open -> retries DONE once then finishes
+   p.scene = picker(false)
+   tick(1)
+   assertEquals(1, p.taps.count { it == prevRow })
+   assertEquals(GoIndividualWorkflow.Stage.TAG_VERIFY, wf.stage)
+   p.scene = picker(true)
+   tick(10)
+   assertEquals(2, p.taps.count { it == tagDone })
+   assertEquals(GoIndividualWorkflow.Stage.TAG_RETURN, wf.stage)
+   p.scene = savedDetail
+   tick(2)
+   assertEquals(GoIndividualWorkflow.Stage.DONE, wf.stage)
+   assertEquals(listOf(true), result)
+
+   // TAG_VERIFY must NEVER double-tap prevRow and still fails fast well before 25s
+   val stuckPort = Port(savedDetail).apply {
+    preset = GoIndividualChecks.RELAXED
+    tagging = true
+    manualTags = true
+    resumeTags = true
+   }
+   val stuckResult = mutableListOf<Boolean>()
+   val stuckMessages = mutableListOf<String>()
+   val stuckWf = GoIndividualWorkflow(Handler(Looper.getMainLooper()), item, name, stuckPort) { ok, msg ->
+    stuckResult += ok
+    stuckMessages += msg
+   }.also { it.start() }
+   tick(1)
+   stuckPort.scene = GoWorkflowPolicy.Scene(detail = true, tag = menuTag); tick(1)
+   stuckPort.scene = picker(false); tick(16)
+   assertEquals(1, stuckPort.taps.count { it == prevRow })
+   assertEquals(GoIndividualWorkflow.Stage.STOPPED, stuckWf.stage)
+   assertEquals(listOf(false), stuckResult)
+   assertTrue(stuckMessages.single().contains("二重タップはしていません"))
+  }
 }
 
 
