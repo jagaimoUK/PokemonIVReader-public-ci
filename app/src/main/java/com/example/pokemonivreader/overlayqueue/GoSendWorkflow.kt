@@ -68,10 +68,15 @@ internal class GoSendWorkflow(
     private var detailLabel = ""
     private var detailFrames = 0
     private var selectSent = false
-    private var selectAllSettled = false
-    private var selectAllRetried = false
     private var selectAllVerified = false
     private var resultsVisibleCards = 0
+    private val selectAllRecovery = GoStepRecovery(settleFrames = 1, maxRetries = 1, failFastFrames = 2)
+    private val tagVerifyRecovery = GoStepRecovery(settleFrames = 0, maxRetries = 1, failFastFrames = 3)
+    private val tagDoneRecovery = GoStepRecovery(settleFrames = 3, maxRetries = 1, failFastFrames = 3)
+    private val selectionExitRecovery = GoStepRecovery(settleFrames = 0, maxRetries = 0, failFastFrames = 4)
+    private val verifyTagRecovery = GoStepRecovery(settleFrames = 0, maxRetries = 0, failFastFrames = 2)
+    private val unfavoriteRecovery = GoStepRecovery(settleFrames = 0, maxRetries = 0, failFastFrames = 8)
+    private val closeReturnRecovery = GoStepRecovery(settleFrames = 3, maxRetries = 1, failFastFrames = 3)
     private var touchedStar: GoWorkflowPolicy.Box? = null
     internal val expectedFavoriteBox: GoWorkflowPolicy.Box?
         get() = touchedStar?.takeIf { stage in setOf(Stage.UNFAVORITE, Stage.CLOSE) }
@@ -82,7 +87,6 @@ internal class GoSendWorkflow(
     private var remainingPageFavorites: Int? = null
     private var swipedToDetail = false
     private var stableSendRow: GoWorkflowPolicy.Box? = null
-    private var tagVerifyRetried = false
     private var waitReason = ""
     private var sceneEvidence = ""
     private var rejectedActions = 0
@@ -144,7 +148,13 @@ internal class GoSendWorkflow(
         rejectedActions = 0
         observationDelay = 400L
         stableSendRow = null
-        if (next == Stage.TAG_PICK) tagVerifyRetried = false
+        selectAllRecovery.reset()
+        tagVerifyRecovery.reset()
+        tagDoneRecovery.reset()
+        selectionExitRecovery.reset()
+        verifyTagRecovery.reset()
+        unfavoriteRecovery.reset()
+        closeReturnRecovery.reset()
         if (next == Stage.FAVORITES) {
             remainingPageFavorites = null
             swipedToDetail = false
@@ -227,8 +237,6 @@ internal class GoSendWorkflow(
                 if (card == null) enter(favoriteQuery(), Stage.FAVORITES)
                 else if (act("HOLD_FIRST") { port.hold(card) }) {
                     selectSent = false
-                    selectAllSettled = false
-                    selectAllRetried = false
                     selectAllVerified = false
                     resultsVisibleCards = o.visibleCardCount ?: 0
                     advance(Stage.SELECT_ALL)
@@ -245,18 +253,21 @@ internal class GoSendWorkflow(
                         selectAllVerified = true
                         advance(Stage.OPEN_TAGS)
                     }
-                    !selectSent && s.selectAll != null ->
+                    !selectSent && s.selectAll != null -> {
+                        selectAllRecovery.noteActionSent()
                         sendSelectAll(s.selectAll, retry = 0)
-                    selectSent && !confirmedAll && !selectAllSettled -> {
-                        selectAllSettled = true
-                        await("すべての個体が選択されたことを確認できませんでした")
                     }
-                    selectSent && !confirmedAll && !selectAllRetried && s.selectAll != null -> {
-                        selectAllRetried = true
-                        sendSelectAll(s.selectAll, retry = 1)
+                    selectSent && !confirmedAll -> {
+                        when (selectAllRecovery.observeUnresolved(canRetryNow = s.selectAll != null)) {
+                            GoStepRecovery.Decision.WAIT ->
+                                await("すべての個体が選択されたことを確認できませんでした")
+                            GoStepRecovery.Decision.RETRY ->
+                                sendSelectAll(checkNotNull(s.selectAll), retry = selectAllRecovery.retryCount)
+                            GoStepRecovery.Decision.FAIL_FAST ->
+                                finish(false, "すべての個体が選択されたことを確認できませんでした")
+                        }
                     }
-                    else -> await(if (selectSent) "すべての個体が選択されたことを確認できませんでした"
-                        else "長押し後に SELECT ALL を確認できませんでした")
+                    else -> await("長押し後に SELECT ALL を確認できませんでした")
                 }
             }
             Stage.OPEN_TAGS -> {
@@ -294,11 +305,20 @@ internal class GoSendWorkflow(
             Stage.TAG_VERIFY -> {
                 when {
                     s.tagList && o.sendRow != null && o.sendSelected == true -> advance(Stage.TAG_DONE)
-                    s.tagList && o.sendRow != null && o.sendSelected == false && !tagVerifyRetried -> {
-                        tagVerifyRetried = true
-                        if (port.tap(o.sendRow)) trace("ACTION", "operation=SELECT_SEND accepted=true retry=1")
-                        observationDelay = 400L
-                        await("send にチェックが入ったことを確認できませんでした")
+                    s.tagList && o.sendRow != null && o.sendSelected == false -> {
+                        when (tagVerifyRecovery.observeUnresolved(canRetryNow = true)) {
+                            GoStepRecovery.Decision.RETRY -> {
+                                if (port.tap(o.sendRow)) {
+                                    trace("ACTION", "operation=SELECT_SEND accepted=true retry=${tagVerifyRecovery.retryCount}")
+                                }
+                                observationDelay = 400L
+                                await("send にチェックが入ったことを確認できませんでした")
+                            }
+                            GoStepRecovery.Decision.WAIT ->
+                                await("send にチェックが入ったことを確認できませんでした")
+                            GoStepRecovery.Decision.FAIL_FAST ->
+                                finish(false, "send にチェックが入ったことを確認できませんでした")
+                        }
                     }
                     else -> await("send にチェックが入ったことを確認できませんでした")
                 }
@@ -314,17 +334,48 @@ internal class GoSendWorkflow(
             Stage.TAG_RETURN -> {
                 when {
                     normalList(s, o.allSelected) && s.tagDone == null -> enter(untaggedQuery(), Stage.VERIFY_TAG)
-                    !s.tagList && !s.detail && s.tagDone == null && !selectionExitAttempted &&
+                    s.tagList && o.sendSelected == true && s.tagDone != null -> {
+                        when (tagDoneRecovery.observeUnresolved(canRetryNow = true)) {
+                            GoStepRecovery.Decision.RETRY -> {
+                                act("TAG_DONE") { port.tap(s.tagDone) }
+                                observationDelay = 400L
+                                await("DONE の後に選択モードが終了したことを確認できませんでした")
+                            }
+                            GoStepRecovery.Decision.WAIT ->
+                                await("DONE の後に選択モードが終了したことを確認できませんでした")
+                            GoStepRecovery.Decision.FAIL_FAST ->
+                                finish(false, "DONE の後にタグ画面が閉じたことを確認できませんでした")
+                        }
+                    }
+                    !s.tagList && !s.detail && s.tagDone == null &&
                         (s.selectAll != null || s.bulkTag != null) -> {
-                        selectionExitAttempted = true
-                        act("EXIT_SELECTION") { port.exitSelection(s) }
+                        if (!selectionExitAttempted) {
+                            selectionExitAttempted = true
+                            selectionExitRecovery.noteActionSent()
+                            act("EXIT_SELECTION") { port.exitSelection(s) }
+                        } else when (selectionExitRecovery.observeUnresolved(canRetryNow = false)) {
+                            GoStepRecovery.Decision.FAIL_FAST ->
+                                finish(false, "DONE の後に選択モードが終了したことを確認できませんでした")
+                            else ->
+                                await("DONE の後に選択モードが終了したことを確認できませんでした")
+                        }
                     }
                     else -> await("DONE の後に選択モードが終了したことを確認できませんでした")
                 }
             }
             Stage.VERIFY_TAG -> {
-                if (o.emptyResults) enter(favoriteQuery(), Stage.FAVORITES)
-                else await("send タグが付いていない対象が残っています")
+                when {
+                    o.emptyResults -> enter(favoriteQuery(), Stage.FAVORITES)
+                    o.firstActionableCard != null -> {
+                        when (verifyTagRecovery.observeUnresolved(canRetryNow = false)) {
+                            GoStepRecovery.Decision.FAIL_FAST ->
+                                finish(false, "send タグが付いていない対象が残っています")
+                            else ->
+                                await("send タグが付いていない対象が残っています")
+                        }
+                    }
+                    else -> await("send タグが付いていない対象が残っています")
+                }
             }
             Stage.FAVORITES -> {
                 val card = o.firstActionableCard
@@ -373,7 +424,12 @@ internal class GoSendWorkflow(
                     if (remainingPageFavorites == 0 || !swipeToNextFavorite()) {
                         advance(Stage.CLOSE)
                     }
-                } else await("星が解除済みになったことを確認できませんでした。星は再タップしていません")
+                } else when (unfavoriteRecovery.observeUnresolved(canRetryNow = false)) {
+                    GoStepRecovery.Decision.FAIL_FAST ->
+                        finish(false, "星が解除済みになったことを確認できませんでした。星は再タップしていません")
+                    else ->
+                        await("星が解除済みになったことを確認できませんでした。星は再タップしていません")
+                }
             }
             Stage.CLOSE -> {
                 when {
@@ -391,8 +447,25 @@ internal class GoSendWorkflow(
                 }
             }
             Stage.FAVORITE_RETURN -> {
-                if (normalList(s, o.allSelected)) resumeCleanupFavorites(s)
-                else await("詳細画面を閉じて一覧に戻ったことを確認できませんでした")
+                when {
+                    normalList(s, o.allSelected) -> resumeCleanupFavorites(s)
+                    isDetail(s) && o.favoriteSelected == false -> {
+                        when (closeReturnRecovery.observeUnresolved(canRetryNow = true)) {
+                            GoStepRecovery.Decision.RETRY -> {
+                                val close = s.close
+                                if (close == null) act("BACK_FROM_DETAIL") { port.backFromDetail(s) }
+                                else act("CLOSE_DETAIL") { port.tap(close) }
+                                observationDelay = 400L
+                                await("詳細画面を閉じて一覧に戻ったことを確認できませんでした")
+                            }
+                            GoStepRecovery.Decision.WAIT ->
+                                await("詳細画面を閉じて一覧に戻ったことを確認できませんでした")
+                            GoStepRecovery.Decision.FAIL_FAST ->
+                                finish(false, "詳細画面を閉じて一覧に戻ったことを確認できませんでした")
+                        }
+                    }
+                    else -> await("詳細画面を閉じて一覧に戻ったことを確認できませんでした")
+                }
             }
             else -> Unit
         }
