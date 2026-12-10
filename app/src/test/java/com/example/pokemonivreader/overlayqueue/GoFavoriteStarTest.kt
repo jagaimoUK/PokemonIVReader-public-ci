@@ -110,6 +110,14 @@ class GoFavoriteStarTest {
         }
         val expectedBox = GoWorkflowPolicy.Box(278, 43, 302, 67)
         assertNotNull(GoFavoriteStar.verifyOutlineAt(dimPixels, width, height, expectedBox))
+        // Translucent water bubble / glare touching the top-right corner of expectedBox still verifies outline.
+        val bubblePixels = dimPixels.copyOf()
+        for (y in 41..50) for (x in 295..303) bubblePixels[y * width + x] = 0xffd0ecf4.toInt()
+        assertNotNull(GoFavoriteStar.verifyOutlineAt(bubblePixels, width, height, expectedBox))
+        // A bubble alone without a star outline never falsely verifies OFF.
+        val bubbleOnly = IntArray(width * height) { 0xff453260.toInt() }
+        for (y in 41..50) for (x in 295..303) bubbleOnly[y * width + x] = 0xffd0ecf4.toInt()
+        assertNull(GoFavoriteStar.verifyOutlineAt(bubbleOnly, width, height, expectedBox))
         star(dimPixels, 278, 43, yellow)
         assertNull(GoFavoriteStar.verifyOutlineAt(dimPixels, width, height, expectedBox))
     }

@@ -105,6 +105,8 @@ internal object GoFavoriteStar {
         h: Int,
         actualAt: (x: Int, y: Int) -> Boolean,
         minIoU: Float = .44f,
+        minPrecision: Float = .82f,
+        minRecall: Float = .34f,
     ): Boolean = masks.any { points ->
         listOf(.055, .075).any { band ->
             var intersection = 0
@@ -123,7 +125,7 @@ internal object GoFavoriteStar {
             }
             (union > 0 && intersection >= union * minIoU) ||
                 (actualCount > 0 && expectedCount > 0 &&
-                    intersection >= actualCount * .82f && intersection >= expectedCount * .34f)
+                    intersection >= actualCount * minPrecision && intersection >= expectedCount * minRecall)
         }
     }
 
@@ -154,6 +156,7 @@ internal object GoFavoriteStar {
         if (area == 0 || coreCount == 0 || yellows >= area * .05f) return null
         val centerThreshold = coreLum / coreCount + 45.0
         var coreBright = 0
+        var brightCount = 0
         var bl = w; var br = -1; var bt = h; var bb = -1
         val grid = BooleanArray(area) { i ->
             val lx = i % w
@@ -167,16 +170,34 @@ internal object GoFavoriteStar {
             val nx = (lx + .5) / w
             val ny = (ly + .5) / h
             if (bright) {
+                brightCount++
                 bl = minOf(bl, lx); br = maxOf(br, lx)
                 bt = minOf(bt, ly); bb = maxOf(bb, ly)
                 if (kotlin.math.abs(nx - .5) <= .16 && kotlin.math.abs(ny - .5) <= .16) coreBright++
             }
             bright
         }
+        if (brightCount > area * .65f || coreBright > coreCount / 2) return null
         val bw = br - bl + 1
         val bh = bb - bt + 1
-        if (br < bl || bb < bt || bw !in 12..36 || bh !in 12..36 || coreBright > coreCount / 4) return null
-        return expectedBox.takeIf { matchesOutlineEdge(bw, bh, { x, y -> grid[(bt + y) * w + bl + x] }, minIoU = .36f) }
+        if (br >= bl && bb >= bt && bw in 12..36 && bh in 12..36 && coreBright <= coreCount / 4 &&
+            matchesOutlineEdge(bw, bh, { x, y -> grid[(bt + y) * w + bl + x] }, minIoU = .36f)) {
+            return expectedBox
+        }
+        // Fallback to exact expectedBox coords if a bright bubble/effect inflated (bl..br, bt..bb).
+        val exL = (expectedBox.left - l).coerceIn(0, w - 1)
+        val exT = (expectedBox.top - t).coerceIn(0, h - 1)
+        val exW = (expectedBox.right - expectedBox.left).coerceIn(1, w - exL)
+        val exH = (expectedBox.bottom - expectedBox.top).coerceIn(1, h - exT)
+        if (exW in 12..36 && exH in 12..36 &&
+            matchesOutlineEdge(
+                exW, exH,
+                { x, y -> grid[(exT + y) * w + exL + x] },
+                minIoU = .34f, minPrecision = .42f, minRecall = .34f,
+            )) {
+            return expectedBox
+        }
+        return null
     }
 
     private fun findOutlineShape(pixels: IntArray, width: Int, height: Int, color: (Int) -> Boolean): GoWorkflowPolicy.Box? =
