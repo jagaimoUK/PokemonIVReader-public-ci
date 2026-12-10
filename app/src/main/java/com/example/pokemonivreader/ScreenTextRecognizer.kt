@@ -181,9 +181,9 @@ internal object ScreenTextRecognizer {
                     finishWithCp(typeRaw,heightRaw,evidence.cp,evidence.candidates,evidence.framesRead)
                 }
             }
-            // Every resolved appraisal name can have TALLEST. Read the existing
-            // crop on the same frame; do not request an extra capture or OCR pass.
-            val readHeight=heightCrop!=null && name.isNotBlank()
+            // Height evidence does not depend on a species or on successful name OCR.
+            // Use the same frame; do not add a recapture or fallback OCR call.
+            val readHeight=heightCrop!=null
             if (readHeight) {
                 try {
                     val crop = checkNotNull(heightCrop)
