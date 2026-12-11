@@ -1981,7 +1981,7 @@ class ScreenCaptureService : Service() {
                     val buttonTop = ((height * .84f).roundToInt() - ocrTop).coerceAtLeast(0)
                     val visibleGrid = Rect(0, t - ocrTop, gridWidth, minOf(b - ocrTop, buttonTop))
                     val statuses = BoxSlotStatus.observe(resultRows) { slot ->
-                        BoxShadowBadge.detect(
+                        BoxStatusBadge.detect(
                             BoxGridCpReader.columnEdge(slot.column, gridWidth),
                             BoxGridCpReader.columnEdge(slot.column + 1, gridWidth),
                             resultRows[slot.row].centerY, visibleGrid, obscured,
