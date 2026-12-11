@@ -103,6 +103,7 @@ internal object ScreenTextRecognizer {
                   cpReady: (Int?) -> Unit = {}, done: (TextResult) -> Unit) {
         val jobs = mutableListOf<Task<Text>>()
         var typeImage: Bitmap? = null
+        var heightImage: Bitmap? = null
         fun start(crop:Bitmap)=recognizer.process(InputImage.fromBitmap(crop,0))
         fun startType():Task<Text> {
             val crop=checkNotNull(typeCrop)
@@ -110,7 +111,7 @@ internal object ScreenTextRecognizer {
             typeImage=image
             return start(image)
         }
-        fun recycle(){(listOfNotNull(nameCrop,cpCrop,typeCrop,typeImage,shadowCrop,cpFallback,heightCrop,pendingTagCrop) + cpFrames).distinct().forEach{it.recycle()}}
+        fun recycle(){(listOfNotNull(nameCrop,cpCrop,typeCrop,typeImage,shadowCrop,cpFallback,heightCrop,heightImage,pendingTagCrop) + cpFrames).distinct().forEach{it.recycle()}}
         val cpTask:Task<Text>?
         val nameTask:Task<Text>
         val shadowTask:Task<Text>?
@@ -180,15 +181,22 @@ internal object ScreenTextRecognizer {
                     finishWithCp(typeRaw,heightRaw,evidence.cp,evidence.candidates,evidence.framesRead)
                 }
             }
-            val readHeight=heightCrop!=null && PumpkinForms.familyFromText(name)!=null
-            // Only the pumpkin family needs Height OCR. Avoid slowing other captures.
+            // Height evidence does not depend on a species or on successful name OCR.
+            // Use the same frame; do not add a recapture or fallback OCR call.
+            val readHeight=heightCrop!=null
             if (readHeight) {
                 try {
-                    val heightTask = start(heightCrop!!)
+                    val crop = checkNotNull(heightCrop)
+                    val scaled = if (PumpkinForms.familyFromText(name) == null &&
+                        crop.width < 500 && crop.height < 500) {
+                        Bitmap.createScaledBitmap(crop, crop.width * 2, crop.height * 2, true)
+                    } else crop
+                    heightImage = scaled
+                    val heightTask = start(scaled)
                     if (typeCrop != null && readTypes) {
-                        val typeTask = startType()
-                        Tasks.whenAllComplete(listOf(heightTask, typeTask)).addOnCompleteListener(callbackExecutor) {
-                            val typeRaw = if (typeTask.isSuccessful) typeTask.result?.text.orEmpty() else ""
+                        val typeTask = runCatching { startType() }.getOrNull()
+                        Tasks.whenAllComplete(listOfNotNull(heightTask, typeTask)).addOnCompleteListener(callbackExecutor) {
+                            val typeRaw = if (typeTask?.isSuccessful == true) typeTask.result?.text.orEmpty() else ""
                             val heightRaw = if (heightTask.isSuccessful) heightTask.result?.text.orEmpty() else ""
                             finish(typeRaw, heightRaw)
                         }

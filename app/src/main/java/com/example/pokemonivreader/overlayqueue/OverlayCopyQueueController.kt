@@ -848,21 +848,10 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             val root=org.json.JSONObject(it)
             if (root.getJSONArray("items").length()==0) emptyList() else OverlayPairParser.parse(it)
         }.orEmpty()
-        val existingKeys = keeps.map { "${it.searchText.substringBefore('&')}:${it.ivs.orEmpty()}" }.toSet()
-        val tallestKeeps = com.example.pokemonivreader.AutoIvRecords.load(app).mapNotNull { row ->
-            if (!row.tallest || row.cp <= 0 || row.source.isBlank() || row.source == "要確認") return@mapNotNull null
-            val ivs = "${row.a}/${row.d}/${row.h}"
-            if ("${row.source}:$ivs" in existingKeys) return@mapNotNull null
-            OverlayPair(
-                searchText = "${row.source}&cp${row.cp}&!#${SelectionTagPolicy.TALLEST}",
-                nickname = SelectionTagPolicy.TALLEST,
-                ivs = ivs,
-                targetName = SelectionTagPolicy.TALLEST,
-            )
-        }
-        val allKeeps = keeps + tallestKeeps
+        // TALLEST is a distinct tag-only operation. It must never flow through
+        // the generic rename/previous-tag reset ahead of safe replacement.
         if (progress.getString("batch", "") != batchId) {
-            val session = if (allKeeps.isEmpty()) -1L else store.importPairs(allKeeps)
+            val session = if (keeps.isEmpty()) -1L else store.importPairs(keeps)
             check(progress.edit().clear().putString("batch",batchId).putLong("session",session)
                 .putBoolean("grouped_prev_order_v3", true).commit())
         }

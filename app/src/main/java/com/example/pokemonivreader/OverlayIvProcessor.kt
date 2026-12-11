@@ -205,6 +205,7 @@ internal object OverlayIvProcessor {
                     val catalog = PokemonCatalog.get(context)
                     record.put("catalogCount", catalog.speciesCount)
                     val tallest = isTallestHeightOcr(ocr.heightText)
+                    val tallestLabel = if (tallest) " [TALLEST]" else ""
                     if (tallest) record.put("tallest", true)
                     val pumpkin = PumpkinForms.familyFromText(ocr.nameText)
                     val size = pumpkin?.let { PumpkinHeightClassifier.classify(ocr.heightText) }
@@ -277,7 +278,7 @@ internal object OverlayIvProcessor {
                         record.put("diagnostic", reason)
                         val updated = persist()
                         val note = if (updated) "要確認として仮保存" else "仮保存済み・更新失敗"
-                        return@recognize finish(Outcome("$ivText / $reason：$note", false, displayIvText, effectiveCp, Phase.REVIEW,
+                        return@recognize finish(Outcome("$ivText$tallestLabel / $reason：$note", false, displayIvText, effectiveCp, Phase.REVIEW,
                             recordId, ocr.cpCandidates, if(species==null) candidates.map { it.id to it.displayName } else emptyList(),
                             cpMissing = updated && effectiveCp == null, speciesName = resolvedSpeciesName,
                             pendingTagVisible = ocr.pendingTagVisible))
@@ -305,7 +306,6 @@ internal object OverlayIvProcessor {
                     val sexNote = if (evaluation.genderPending.isNotEmpty()) " / 性別条件の未確認あり" else ""
                     val shadowLabel = if (shadow == ShadowRecognizer.State.SHADOW) "シャドウ" else
                         if (aura.suggestedShadow) "再読取が必要" else if (shadow == ShadowRecognizer.State.NORMAL) "通常" else "再読取が必要"
-                    val tallestLabel = if (tallest) " [TALLEST]" else ""
                     finish(Outcome("$ivText | ${species.displayName} CP${effectiveCp} [$shadowLabel]$tallestLabel → $eligible$uncertain$sexNote", true,
                             OverlayEligibilityBadge.decorate(
                                 displayIvText,
@@ -440,10 +440,7 @@ internal object OverlayIvProcessor {
     }
 
     internal fun isTallestHeightOcr(raw: String): Boolean {
-        val normalized = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC)
-            .lowercase(java.util.Locale.ROOT).replace(Regex("\\s+"), "")
-        return "tallest" in normalized || "一番背が高い" in normalized ||
-            "1番背が高い" in normalized || "背が1番高い" in normalized || "背が一番高い" in normalized
+        return ReaderTallest.hasMarker(raw)
     }
 }
 
