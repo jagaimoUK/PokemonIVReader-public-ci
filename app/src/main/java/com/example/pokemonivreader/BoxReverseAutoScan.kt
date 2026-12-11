@@ -22,13 +22,17 @@ internal class BoxReverseAutoScan(
         val targetRect: FloatArray,
         val labelRect: FloatArray,
         val capturedAtMs: Long,
-    )
+        val observedStatus: BoxSlotStatus.Observation? = null,
+    ) {
+        val statusHint: BoxSlotStatus get() = observedStatus?.hint ?: BoxSlotStatus.UNKNOWN
+    }
 
     data class BoxReferenceSnapshot(
         val imagePath: String,
         val capturedAtMs: Long,
         val slotTargetRects: Map<Pair<Int, Int>, FloatArray>,
         val slotLabelRects: Map<Pair<Int, Int>, FloatArray>,
+        val statuses: Map<BoxGridCpReader.Slot, BoxSlotStatus.Observation> = emptyMap(),
     )
 
     data class BoxAttemptLog(
@@ -216,6 +220,7 @@ internal class BoxReverseAutoScan(
     private var activeAttemptId = newAttemptId()
     private val attemptSteps = ArrayDeque<String>()
     private val slotReferences = mutableMapOf<Int, BoxSlotReference>()
+    private val slotStatusEvidence = mutableMapOf<Int, BoxSlotStatus.Observation>()
 
     private fun newAttemptId(): String = java.util.UUID.randomUUID().toString().take(8)
 
@@ -471,6 +476,7 @@ internal class BoxReverseAutoScan(
                 if (!collector.editCp(index, null)) return
                 collectedCps = collector.flattenedCps()
             }
+            clearSlotStatus(index)
             excludedSlots.add(index)
             while (true) {
                 val current = collector.flattenedCps()
@@ -1101,6 +1107,11 @@ internal class BoxReverseAutoScan(
             collector.fill((offset + slot.row) * 3 + slot.column, cp)
         }
 
+    private fun clearSlotStatus(index: Int) {
+        slotStatusEvidence.remove(index)
+        slotReferences[index]?.let { slotReferences[index] = it.copy(observedStatus = null) }
+    }
+
     private fun usePage(page: BoxPageResult, frame: ReaderAutoScan.Frame?, offset: Int?) {
         currentPage = page.copy(recover = null)
         currentPageFrame = frame
@@ -1112,6 +1123,9 @@ internal class BoxReverseAutoScan(
         attempted.removeAll { it >= collectedCps.size }
         lastTapPoint = if (offset == null) null else page.lastTapPoint
         cpIndex = nextPendingIndex()
+        slotReferences.keys.retainAll(collectedCps.indices)
+        slotStatusEvidence.keys.retainAll(collectedCps.indices)
+        slotStatusEvidence.entries.removeAll { (index, observation) -> collectedCps[index] != observation.cp }
         val snap = page.referenceSnapshot
         if (snap != null && offset != null) {
             for (row in page.rows.indices) {
@@ -1119,9 +1133,16 @@ internal class BoxReverseAutoScan(
                     val idx = (offset + row) * 3 + col
                     val target = snap.slotTargetRects[row to col]
                     val label = snap.slotLabelRects[row to col]
-                    if (idx >= 0 && target != null && label != null) {
-                        slotReferences[idx] = BoxSlotReference(snap.imagePath, target, label, snap.capturedAtMs)
+                    if (idx !in collectedCps.indices || target == null || label == null) continue
+                    val cp = collectedCps[idx]
+                    val observed = snap.statuses[BoxGridCpReader.Slot(row, col)]
+                        ?.takeIf { it.cp == cp && it.cp == page.rows[row].cps.getOrNull(col) }
+                    val hint = observed?.takeIf { it.evidence.isNotEmpty() }?.let {
+                        it.withEarlier(slotStatusEvidence[idx]).also { combined ->
+                            slotStatusEvidence[idx] = combined
+                        }
                     }
+                    slotReferences[idx] = BoxSlotReference(snap.imagePath, target, label, snap.capturedAtMs, hint)
                 }
             }
         }
@@ -1333,7 +1354,14 @@ internal class BoxReverseAutoScan(
                 collectedCps = collectedCps.toList(),
                 savedCount = saved,
                 focusIndex = focusIndex,
-                referenceForIndex = { idx -> slotReferences[idx] },
+                referenceForIndex = { idx ->
+                    slotReferences[idx]?.let {
+                        val observed = it.observedStatus
+                        if (observed != null && (unplacedCurrentPage || observed.cp != collectedCps.getOrNull(idx))) {
+                            it.copy(observedStatus = null)
+                        } else it
+                    }
+                },
                 diagnosticLog = port.latestBoxDiagnosticLog(),
                 onOpenLogs = { port.openBoxLogs() },
                 excludedSlots = excludedSlots.toSet(),
@@ -1355,6 +1383,7 @@ internal class BoxReverseAutoScan(
                 BoxCpDecision.Reset -> {
                     if (runCatching { port.resetCpList() }.getOrDefault(false)) {
                         slotReferences.clear()
+                        slotStatusEvidence.clear()
                         excludedSlots.clear()
                         collectedCps = emptyList()
                         cpIndex = -1
@@ -1379,6 +1408,7 @@ internal class BoxReverseAutoScan(
                 is BoxCpDecision.EditCp -> {
                     if (decision.index in collectedCps.indices && decision.cp in 10..99999 &&
                         collector.editCp(decision.index, decision.cp)) {
+                        clearSlotStatus(decision.index)
                         excludedSlots.remove(decision.index)
                         collectedCps = collector.flattenedCps()
                         cpIndex = nextPendingIndex()
@@ -1392,6 +1422,7 @@ internal class BoxReverseAutoScan(
                 }
                 is BoxCpDecision.ClearCp -> {
                     if (decision.index in collectedCps.indices && collector.editCp(decision.index, null)) {
+                        clearSlotStatus(decision.index)
                         excludedSlots.remove(decision.index)
                         collectedCps = collector.flattenedCps()
                         cpIndex = nextPendingIndex()
@@ -1428,6 +1459,7 @@ internal class BoxReverseAutoScan(
         runCatching { port.clearCheckpoint() }
         collector.restore(emptyList())
         slotReferences.clear()
+        slotStatusEvidence.clear()
         excludedSlots.clear()
         readSlots.clear()
         attempted.clear()

@@ -596,9 +596,11 @@ internal class ReaderResumePopup(private val context: Context) {
                         val isMissing = inRange && cp == null && !isExcluded
                         val isRead = inRange && idx in review.readSlots
                         val isFocus = idx == selectedFocus
+                        val status = if (cp == null) null else review.referenceForIndex?.invoke(idx)?.statusHint
                         val cellText = when {
                             !inRange -> "—"
                             isExcluded -> "× 空き"
+                            cp != null && status != null && status != BoxSlotStatus.UNKNOWN -> "$cp\n${status.label}候補"
                             cp != null -> "$cp"
                             else -> "🔴 ?"
                         }
@@ -849,6 +851,12 @@ internal class ReaderResumePopup(private val context: Context) {
                 initialText = "撮影時点の参考画像（$ts）\n※スクロール後の現在位置を保証しません。端末内のみ保存。",
             ),
         )
+        val status = reference.statusHint
+        body.addView(wrappedText(
+            sizeSp = 12f,
+            color = Color.DKGRAY,
+            initialText = "BOX状態候補：${status.label}",
+        ))
         val previewContainer = FrameLayout(context).apply {
             setBackgroundColor(Color.rgb(28, 36, 32))
         }

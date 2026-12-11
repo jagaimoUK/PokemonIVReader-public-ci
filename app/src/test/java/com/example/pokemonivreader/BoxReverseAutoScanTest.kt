@@ -774,11 +774,22 @@ class BoxReverseAutoScanTest {
         var cachedRows: List<BoxGridCpReader.BoxRow>? = null
         var cachedReads = 0
         var resets = 0
+        var boxStatusEvidence = emptyMap<BoxGridCpReader.Slot, Set<BoxSlotStatus>>()
 
         override fun foreground() = true
         override fun frame() = ReaderAutoScan.Frame(signature, SystemClock.elapsedRealtime(), false)
-        private fun page(value: List<BoxGridCpReader.BoxRow>) = BoxReverseAutoScan.BoxPageResult(
-            value, 400f to 300f, cardTapPoint = { _, col -> (100f + 300f * col) to 300f })
+        private fun page(value: List<BoxGridCpReader.BoxRow>): BoxReverseAutoScan.BoxPageResult {
+            val refs = if (boxStatusEvidence.isEmpty()) null else {
+                val rects = value.indices.flatMap { row -> (0..2).map { row to it } }
+                    .associateWith { floatArrayOf(0f, 0f, 1f, 1f) }
+                val statuses = BoxSlotStatus.observe(value) { boxStatusEvidence[it].orEmpty() }
+                BoxReverseAutoScan.BoxReferenceSnapshot("synthetic.jpg", 1234L, rects, rects, statuses)
+            }
+            return BoxReverseAutoScan.BoxPageResult(
+                value, 400f to 300f, cardTapPoint = { _, col -> (100f + 300f * col) to 300f },
+                referenceSnapshot = refs,
+            )
+        }
 
         override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
             result(page(rows).copy(recover = { slots, done ->
@@ -820,6 +831,56 @@ class BoxReverseAutoScanTest {
         override fun swipeRight(result: (Boolean) -> Unit) = error("unexpected swipe")
         override fun saveCheckpoint(state: BoxReverseAutoScan.ResumeState) { checkpoint = state }
         override fun hint(message: String) {}
+    }
+
+    @Test fun statusHintsFollowSlotsWithIdenticalCpAndConflictFallsBackToUnknown() {
+        val left = BoxGridCpReader.Slot(0, 0)
+        val missing = BoxGridCpReader.Slot(0, 1)
+        val right = BoxGridCpReader.Slot(0, 2)
+        val port = PartialBoxPort().apply {
+            rows = listOf(BoxGridCpReader.BoxRow(listOf(500, null, 500), 100))
+            recaptured = rows
+            manualRows = rows
+            boxStatusEvidence = mapOf(
+                left to setOf(BoxSlotStatus.SHADOW),
+                missing to setOf(BoxSlotStatus.NORMAL),
+                right to setOf(BoxSlotStatus.PURIFIED),
+            )
+        }
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        scan.start()
+        advance(50)
+        fun hint(index: Int) = port.review!!.referenceForIndex!!.invoke(index)!!.statusHint
+        assertEquals(BoxSlotStatus.SHADOW, hint(0))
+        assertEquals(BoxSlotStatus.UNKNOWN, hint(1))
+        assertEquals(BoxSlotStatus.PURIFIED, hint(2))
+
+        port.boxStatusEvidence = mapOf(left to setOf(BoxSlotStatus.PURIFIED), right to emptySet())
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        assertEquals(BoxSlotStatus.UNKNOWN, hint(0))
+        assertEquals(BoxSlotStatus.UNKNOWN, hint(2))
+
+        scan.cancel()
+        val resumed = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        resumed.start(port.checkpoint!!)
+        assertNull(port.review!!.referenceForIndex!!.invoke(0))
+        resumed.cancel()
+    }
+
+    @Test fun stateEvidenceRequiresAPositiveAndUnambiguousObservationInTheCpFrame() {
+        val rows = listOf(BoxGridCpReader.BoxRow(listOf(500, 500, null), 100),
+            BoxGridCpReader.BoxRow(listOf(300, null, null), 200))
+        val observations = BoxSlotStatus.observe(rows) { slot ->
+            when (slot) {
+                BoxGridCpReader.Slot(0, 0) -> setOf(BoxSlotStatus.UNKNOWN)
+                BoxGridCpReader.Slot(0, 1) -> setOf(BoxSlotStatus.SHADOW, BoxSlotStatus.PURIFIED)
+                BoxGridCpReader.Slot(1, 0) -> setOf(BoxSlotStatus.NORMAL)
+                else -> error("A missing CP cannot be associated with state evidence")
+            }
+        }
+        assertEquals(BoxSlotStatus.UNKNOWN, observations.getValue(BoxGridCpReader.Slot(0, 0)).hint)
+        assertEquals(BoxSlotStatus.UNKNOWN, observations.getValue(BoxGridCpReader.Slot(0, 1)).hint)
+        assertEquals(BoxSlotStatus.NORMAL, observations.getValue(BoxGridCpReader.Slot(1, 0)).hint)
     }
 
     @Test fun localPartialReadStopsBeforeRecaptureAndAutomaticallyStartsIvAtTheBottom() {

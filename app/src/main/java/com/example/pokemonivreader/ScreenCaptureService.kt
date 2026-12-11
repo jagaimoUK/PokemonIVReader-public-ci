@@ -1976,6 +1976,19 @@ class ScreenCaptureService : Service() {
                 fun clamp(point: Pair<Float, Float>?): Pair<Float, Float>? = point?.let { (tx, ty) ->
                     tx to ty.coerceIn(t + 10f, (b + topPad).coerceAtMost(height - 10).toFloat())
                 }
+                val snapshot = refSnapshot?.let { reference ->
+                    val gridWidth = r - l
+                    val buttonTop = ((height * .84f).roundToInt() - ocrTop).coerceAtLeast(0)
+                    val visibleGrid = Rect(0, t - ocrTop, gridWidth, minOf(b - ocrTop, buttonTop))
+                    val statuses = BoxSlotStatus.observe(resultRows) { slot ->
+                        BoxStatusBadge.detect(
+                            BoxGridCpReader.columnEdge(slot.column, gridWidth),
+                            BoxGridCpReader.columnEdge(slot.column + 1, gridWidth),
+                            resultRows[slot.row].centerY, visibleGrid, obscured,
+                        ) { x, y -> scanBitmap.getPixel(l + x, y) }
+                    }
+                    reference.copy(statuses = statuses)
+                }
                 return BoxReverseAutoScan.BoxPageResult(
                     resultRows, clamp(BoxGridCpReader.lastCardTapPoint(resultRows, ocrBounds)), selection,
                     cardTapPoint = { row, column -> resultRows.getOrNull(row)?.let {
@@ -1984,7 +1997,7 @@ class ScreenCaptureService : Service() {
                     rowTolerance = ((r - l) * .025f).roundToInt().coerceAtLeast(3),
                     frame = frame,
                     diagnostics = details,
-                    referenceSnapshot = refSnapshot,
+                    referenceSnapshot = snapshot,
                     bottomButtonZoneY = ((height * 0.84f).roundToInt() - ocrTop).coerceAtLeast(0),
                 )
             }
@@ -1998,8 +2011,12 @@ class ScreenCaptureService : Service() {
                         val recovery = mutableListOf<String>()
                         BoxGridCpReader.recoverSlots(scanBitmap, l, r - l, ocrBottom - ocrTop, rows, slots,
                             report = { recovery.add(it) }) {
-                            scanBitmap.recycle()
-                            completed(pageResult(it, recovery))
+                            val recovered = try {
+                                pageResult(it, recovery)
+                            } finally {
+                                scanBitmap.recycle()
+                            }
+                            completed(recovered)
                         }
                     }))
                 } finally {
