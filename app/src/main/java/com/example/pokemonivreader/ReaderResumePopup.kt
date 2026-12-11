@@ -849,6 +849,13 @@ internal class ReaderResumePopup(private val context: Context) {
                 initialText = "撮影時点の参考画像（$ts）\n※スクロール後の現在位置を保証しません。端末内のみ保存。",
             ),
         )
+        val status = reference.statusHint
+        body.addView(wrappedText(
+            sizeSp = 12f,
+            color = Color.DKGRAY,
+            initialText = if (status == BoxSlotStatus.UNKNOWN) "BOXの状態は判定不能。個体値読み取りで確認します。"
+                else "撮影時のBOX状態候補：${status.label}",
+        ))
         val previewContainer = FrameLayout(context).apply {
             setBackgroundColor(Color.rgb(28, 36, 32))
         }

@@ -1904,6 +1904,8 @@ class ScreenCaptureService : Service() {
         frame: ReaderAutoScan.Frame?,
         captureSource: String,
         callback: (BoxReverseAutoScan.BoxPageResult) -> Unit,
+        // Enable only after verifying the BOX markers on representative device frames.
+        detectSlotStatus: ((Bitmap, Rect) -> Set<BoxSlotStatus>)? = null,
         cropFactory: (Int, Int, Int, Int) -> Bitmap,
     ) {
         val l = (min(gridCoords[0], gridCoords[2]) * width).roundToInt().coerceIn(0, width - 1)
@@ -1976,6 +1978,24 @@ class ScreenCaptureService : Service() {
                 fun clamp(point: Pair<Float, Float>?): Pair<Float, Float>? = point?.let { (tx, ty) ->
                     tx to ty.coerceIn(t + 10f, (b + topPad).coerceAtMost(height - 10).toFloat())
                 }
+                val snapshot = if (refSnapshot != null && detectSlotStatus != null) {
+                    val statuses = BoxSlotStatus.observe(resultRows) { slot ->
+                        val area = refSnapshot.slotTargetRects[slot.row to slot.column]
+                            ?: return@observe emptySet()
+                        val gridWidth = r - l
+                        val gridHeight = ocrBottom - ocrTop
+                        val card = Rect(
+                            (area[0] * gridWidth).roundToInt(), (area[1] * gridHeight).roundToInt(),
+                            (area[2] * gridWidth).roundToInt(), (area[3] * gridHeight).roundToInt(),
+                        )
+                        if (card.isEmpty || obscured.any { Rect.intersects(it, card) }) {
+                            return@observe emptySet()
+                        }
+                        card.offset(l, 0)
+                        detectSlotStatus(scanBitmap, card)
+                    }
+                    refSnapshot.copy(statuses = statuses)
+                } else refSnapshot
                 return BoxReverseAutoScan.BoxPageResult(
                     resultRows, clamp(BoxGridCpReader.lastCardTapPoint(resultRows, ocrBounds)), selection,
                     cardTapPoint = { row, column -> resultRows.getOrNull(row)?.let {
@@ -1984,7 +2004,7 @@ class ScreenCaptureService : Service() {
                     rowTolerance = ((r - l) * .025f).roundToInt().coerceAtLeast(3),
                     frame = frame,
                     diagnostics = details,
-                    referenceSnapshot = refSnapshot,
+                    referenceSnapshot = snapshot,
                     bottomButtonZoneY = ((height * 0.84f).roundToInt() - ocrTop).coerceAtLeast(0),
                 )
             }
@@ -1998,8 +2018,12 @@ class ScreenCaptureService : Service() {
                         val recovery = mutableListOf<String>()
                         BoxGridCpReader.recoverSlots(scanBitmap, l, r - l, ocrBottom - ocrTop, rows, slots,
                             report = { recovery.add(it) }) {
-                            scanBitmap.recycle()
-                            completed(pageResult(it, recovery))
+                            val recovered = try {
+                                pageResult(it, recovery)
+                            } finally {
+                                scanBitmap.recycle()
+                            }
+                            completed(recovered)
                         }
                     }))
                 } finally {
