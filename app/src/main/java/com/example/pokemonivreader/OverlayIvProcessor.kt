@@ -41,6 +41,7 @@ internal object OverlayIvProcessor {
                 recordIdOverride: String? = null,
                 cpOverride: Int? = null,
                 detectPendingTag: Boolean = false,
+                boxStatus: BoxSlotStatus.Observation? = null,
                 done: (Outcome) -> Unit) {
         var observedCp: Int? = cpOverride
         var cpFramesTransferred = false
@@ -174,8 +175,9 @@ internal object OverlayIvProcessor {
                     onProgress(Outcome(if(cp==null) "CPを複数フレームで確認中" else "CPを認識しました",false,displayIvText,cp,Phase.CP_READY))
                 }) { ocr ->
                 try {
-                    val decision = if (scanModeOverride != null) ReaderShadowControls.decide(scanMode, ocr.purifyAction, shadowProvider())
+                    val appraisal = if (scanModeOverride != null) ReaderShadowControls.decide(scanMode, ocr.purifyAction, shadowProvider())
                         else ShadowRecognizer.decide(scanMode, ocr.purifyAction, shadowProvider())
+                    val decision = ShadowRecognizer.withBoxStatus(appraisal, scanMode, boxStatus?.takeIf { it.cp == cpOverride })
                     val shadow = decision.state
                     record.put("gender", genderReading.gender.name)
                     record.put("genderMethod", if (genderReading.gender == GenderRecognizer.Gender.UNKNOWN) "unknown" else "icon")
@@ -304,8 +306,7 @@ internal object OverlayIvProcessor {
                         " / 判定保留:${evaluation.borderline.joinToString("、")}" 
                     } else ""
                     val sexNote = if (evaluation.genderPending.isNotEmpty()) " / 性別条件の未確認あり" else ""
-                    val shadowLabel = if (shadow == ShadowRecognizer.State.SHADOW) "シャドウ" else
-                        if (aura.suggestedShadow) "再読取が必要" else if (shadow == ShadowRecognizer.State.NORMAL) "通常" else "再読取が必要"
+                    val shadowLabel = if (shadow == ShadowRecognizer.State.UNKNOWN) "再読取が必要" else shadow.label
                     finish(Outcome("$ivText | ${species.displayName} CP${effectiveCp} [$shadowLabel]$tallestLabel → $eligible$uncertain$sexNote", true,
                             OverlayEligibilityBadge.decorate(
                                 displayIvText,

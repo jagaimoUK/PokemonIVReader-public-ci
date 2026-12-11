@@ -119,11 +119,13 @@ internal class ReaderQuickMenuPopup(
                 val dex = catalog.goSearchDexNumber(species.id) ?: return@mapNotNull null
                 val shadow = when (row.shadow) {
                     ShadowRecognizer.State.SHADOW -> true
-                    ShadowRecognizer.State.NORMAL -> false
+                    ShadowRecognizer.State.NORMAL, ShadowRecognizer.State.NORMAL_CONFIRMED,
+                    ShadowRecognizer.State.PURIFIED -> false
                     else -> return@mapNotNull null
                 }
                 val query = ReaderTallest.candidateSearch(dex, row.cp, row.a, row.d, row.h,
-                    shadow, catalog.goRegionalFiltersForSpecies(species)) ?: return@mapNotNull null
+                    shadow, catalog.goRegionalFiltersForSpecies(species), row.shadow.transferStatus)
+                    ?: return@mapNotNull null
                 "${species.displayName} CP${row.cp} · 未タグ候補" to query
             }.distinctBy { it.second }.toList()
         val rows = listOf("タグ済みを表示" to ReaderTallest.TAGGED) + candidates

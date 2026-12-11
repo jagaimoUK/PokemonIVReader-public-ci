@@ -16,6 +16,11 @@ internal enum class BoxSlotStatus(val label: String) {
     }
 
     companion object {
+        fun forReverseCapture(observed: Observation?, cps: List<Int?>, index: Int): Observation? {
+            val expected = cps.getOrNull(index) ?: return null
+            // CP is used only to reject ambiguous sequences, never to look up a different slot.
+            return observed?.takeIf { it.cp == expected && cps.count { cp -> cp == expected } == 1 }
+        }
         // A detector supplies positive evidence for this card only. A missing
         // marker is insufficient evidence for NORMAL.
         fun observe(

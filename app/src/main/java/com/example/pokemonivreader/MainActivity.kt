@@ -637,7 +637,7 @@ internal fun IvReaderScreen(ivRevision: Int, refreshOnOpen: Boolean = true) {
             val shadowScopeCount = if (selectedRecords.isEmpty()) autoRecords.size else selectedRecords.size
             val shadowScopeLabel = if (selectedRecords.isEmpty()) "全${shadowScopeCount}件" else "選択${shadowScopeCount}件"
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { changeHistoryShadow(ShadowRecognizer.State.NORMAL) }, enabled = shadowScopeCount > 0 && !historyShadowBusy,
+                Button(onClick = { changeHistoryShadow(ShadowRecognizer.State.NORMAL_CONFIRMED) }, enabled = shadowScopeCount > 0 && !historyShadowBusy,
                     modifier = Modifier.weight(1f)) { Text("${shadowScopeLabel}を通常に") }
                 Button(onClick = { changeHistoryShadow(ShadowRecognizer.State.SHADOW) }, enabled = shadowScopeCount > 0 && !historyShadowBusy,
                     modifier = Modifier.weight(1f)) { Text("${shadowScopeLabel}をシャドウに") }
@@ -663,7 +663,8 @@ internal fun IvReaderScreen(ivRevision: Int, refreshOnOpen: Boolean = true) {
                     Text("区分: ${row.shadow.label}" + if (row.shadow == ShadowRecognizer.State.UNKNOWN && row.shadowHint == "SHADOW")
                         "（紫のオーラからシャドウ候補）" else "", style = MaterialTheme.typography.bodySmall)
                     Row {
-                        listOf(ShadowRecognizer.State.NORMAL, ShadowRecognizer.State.SHADOW, ShadowRecognizer.State.UNKNOWN).forEach { choice ->
+                        listOf(ShadowRecognizer.State.NORMAL_CONFIRMED, ShadowRecognizer.State.SHADOW,
+                            ShadowRecognizer.State.PURIFIED, ShadowRecognizer.State.UNKNOWN).forEach { choice ->
                             TextButton(onClick = {
                                 if (!AutoIvRecords.setShadow(context, index, row, choice)) {
                                     actionMessage = "保存できませんでした。履歴を読み直してください"
@@ -671,9 +672,8 @@ internal fun IvReaderScreen(ivRevision: Int, refreshOnOpen: Boolean = true) {
                                 autoRecordRevision++
                             }, enabled = row.shadow != choice && !historyShadowBusy) {
                                 Text(when (choice) {
-                                    ShadowRecognizer.State.NORMAL -> "通常に変更"
-                                    ShadowRecognizer.State.SHADOW -> "シャドウに変更"
                                     ShadowRecognizer.State.UNKNOWN -> "保留"
+                                    else -> choice.label
                                 })
                             }
                         }

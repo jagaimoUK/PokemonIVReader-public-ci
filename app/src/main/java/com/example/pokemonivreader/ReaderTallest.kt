@@ -18,7 +18,7 @@ internal object ReaderTallest {
 
     /** Candidate search only. IV buckets and CP can match more than one individual. */
     fun candidateSearch(
-        dex: Int, cp: Int, a: Int, d: Int, h: Int, shadow: Boolean, regionTerms: List<String>,
+        dex: Int, cp: Int, a: Int, d: Int, h: Int, shadow: Boolean, regionTerms: List<String>, status: String? = null,
     ): String? {
         if (dex !in 1..99999 || cp !in 1..10000 || listOf(a,d,h).any { it !in 0..15 } ||
             regionTerms.any { !region.matches(it) } || regionTerms.size != regionTerms.distinct().size ||
@@ -31,8 +31,15 @@ internal object ReaderTallest {
             in 11..14 -> 3
             else -> 4
         }
+        val scope = when (status) {
+            "normal" -> if (shadow) return null else listOf("!shadow", "!purified")
+            "purified" -> if (shadow) return null else listOf("purified")
+            "shadow" -> if (!shadow) return null else listOf("shadow")
+            null -> listOf(if (shadow) "shadow" else "!shadow")
+            else -> return null
+        }
         return (listOf(dex.toString(), "cp$cp", "${bucket(a)}attack", "${bucket(d)}defense",
-            "${bucket(h)}hp", if (shadow) "shadow" else "!shadow") + regionTerms + "!$TAGGED")
+            "${bucket(h)}hp") + scope + regionTerms + "!$TAGGED")
             .joinToString("&")
     }
 }

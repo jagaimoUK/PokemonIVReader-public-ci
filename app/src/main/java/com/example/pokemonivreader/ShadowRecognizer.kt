@@ -6,8 +6,9 @@ import kotlin.math.min
 
 /** Offline heuristic classification. Automatic results remain estimates, not learned probabilities. */
 internal object ShadowRecognizer {
-    enum class State(val label: String) {
-        UNKNOWN("未確認"), NORMAL("通常・リトレーン済み"), SHADOW("シャドウ");
+    enum class State(val label: String, val transferStatus: String? = null) {
+        UNKNOWN("未確認"), NORMAL("非シャドウ（区分未確定）"), SHADOW("シャドウ", "shadow"),
+        NORMAL_CONFIRMED("通常", "normal"), PURIFIED("リトレーン済み", "purified");
         companion object {
             fun fromStored(value: String): State = entries.firstOrNull { it.name == value } ?: UNKNOWN
         }
@@ -37,6 +38,22 @@ internal object ShadowRecognizer {
             samples.size >= 3 && normal >= 2 && shadow == 0 ->
                 Decision(State.NORMAL, "normal_vote", "3フレーム中${normal}枚で通常側の条件を検出：通常自動判定（推定）")
             else -> Decision(State.UNKNOWN, "inconclusive", "自動判定が一致しません。画面を静止して再読取、または固定モードを使用してください")
+        }
+    }
+
+    /** Only on the existing stable reverse-scan path; no positive badge means no new classification. */
+    fun withBoxStatus(decision: Decision, mode: Mode, observed: BoxSlotStatus.Observation?): Decision {
+        if (mode != Mode.AUTO || observed == null || observed.evidence.isEmpty()) return decision
+        if (observed.evidence.size != 1 ||
+            (observed.hint == BoxSlotStatus.PURIFIED && decision.state == State.SHADOW) ||
+            (observed.hint == BoxSlotStatus.SHADOW && decision.state == State.NORMAL)) {
+            return Decision(State.UNKNOWN, "box_status_conflict", "BOXと評価画面の区分が矛盾しています")
+        }
+        return when (observed.hint) {
+            BoxSlotStatus.PURIFIED -> Decision(State.PURIFIED, "box_purified_badge", "同一スキャンのBOX枠でリトレーン済みマークを検出")
+            BoxSlotStatus.SHADOW -> if (decision.state == State.SHADOW) decision else
+                Decision(State.SHADOW, "box_shadow_badge", "同一スキャンのBOX枠でシャドウマークを検出")
+            else -> decision
         }
     }
 
