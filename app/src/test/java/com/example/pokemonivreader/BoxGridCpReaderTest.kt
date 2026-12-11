@@ -74,6 +74,38 @@ class BoxGridCpReaderTest {
         assertEquals(listOf(1497, 593), cps)
     }
 
+    @Test fun partialRecoveryPairsSplitLabelAndNumberAcrossAnArtificialColumnBoundary() {
+        val image = Bitmap.createBitmap(900, 500, Bitmap.Config.ARGB_8888)
+        val rows = listOf(BoxGridCpReader.BoxRow(listOf(900, null, 700), 150))
+        val label = BoxGridCpReader.RecognizedLine("CP", 70, 24, 96, 42)
+        val digits = BoxGridCpReader.RecognizedLine("38", 100, 23, 129, 43)
+        val partial = listOf(label, digits)
+        // The old recovery path reused whole-grid semantics on each 300px slot.
+        assertTrue(BoxGridCpReader.extractElementsFromLines(partial, 300, 71).isEmpty())
+        var reads = 0
+        var recovered: List<BoxGridCpReader.BoxRow>? = null
+        BoxGridCpReader.recoverSlots(image, 0, 900, 500, rows, BoxGridCpReader.missingSlots(rows),
+            read = { crop, emit ->
+                reads++
+                assertEquals(300, crop.width)
+                emit(partial)
+            }) { recovered = it }
+        assertEquals(1, reads)
+        assertEquals(listOf(900, 38, 700), recovered?.single()?.cps)
+        image.recycle()
+    }
+
+    @Test fun singleSlotStillRejectsAmbiguousOrUnrelatedDigits() {
+        val label = BoxGridCpReader.RecognizedLine("CP", 70, 24, 96, 42)
+        val near = BoxGridCpReader.RecognizedLine("38", 100, 23, 129, 43)
+        val second = BoxGridCpReader.RecognizedLine("83", 132, 24, 152, 42)
+        val far = BoxGridCpReader.RecognizedLine("73", 240, 24, 265, 42)
+        val lower = BoxGridCpReader.RecognizedLine("61", 100, 65, 128, 71)
+        for (lines in listOf(listOf(label, near, second), listOf(label, far), listOf(label, lower))) {
+            assertTrue(BoxGridCpReader.extractElementsFromLines(lines, 300, 71, singleSlotCrop = true).isEmpty())
+        }
+    }
+
     @Test fun mergedOcrLineYieldsThreeCardsAtTheirOwnPositionsIncludingDuplicateCp() {
         val line = BoxGridCpReader.RecognizedLine("ＣＰ 1200 CP:900 CP1200", 124, 70, 1005, 100,
             parts = listOf(
