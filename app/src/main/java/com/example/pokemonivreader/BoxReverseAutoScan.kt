@@ -1356,8 +1356,10 @@ internal class BoxReverseAutoScan(
                 focusIndex = focusIndex,
                 referenceForIndex = { idx ->
                     slotReferences[idx]?.let {
-                        if (it.observedStatus?.cp == collectedCps.getOrNull(idx)) it
-                        else it.copy(observedStatus = null)
+                        val observed = it.observedStatus
+                        if (observed != null && (unplacedCurrentPage || observed.cp != collectedCps.getOrNull(idx))) {
+                            it.copy(observedStatus = null)
+                        } else it
                     }
                 },
                 diagnosticLog = port.latestBoxDiagnosticLog(),
