@@ -2295,7 +2295,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             verifiedEditorTarget == Target.NICKNAME && gameInForeground() && keyboardVisible() &&
                 verifiedEditorInfo?.let(::matchesNameConnection) == true
         var nameProof: NameEditorProof? = null
-        var nativeOkUsed: AccessibilityNodeInfo? = null
+        var verifiedNativeNameOk: GoNameKeyboard.Control<AccessibilityNodeInfo>? = null
         lateinit var run: GoIndividualWorkflow
         var offerNameOkRecovery = false
         var nameKeyboardBlocked = false
@@ -2360,10 +2360,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         is NameEditorSource.Connection -> editor.isFocused &&
                             (proof.nativeEditor == null || editor == proof.nativeEditor)
                     }
-                }
+                }?.also { verifiedNativeNameOk = it.ok }
             }
             override fun click(bar: GoNameKeyboard.Bar<AccessibilityNodeInfo>): Boolean {
-                nativeOkUsed = bar.ok.node
                 rememberNameEdit()
                 val b = bar.ok.box
                 val bounds = Rect(b.left, b.top, b.right, b.bottom)
@@ -2545,14 +2544,16 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 traceEvent("NAME_SAVE_EVIDENCE", "cpMatch=${cpMatches ?: "unknown"} nicknameMatch=$nicknameMatches")
             override fun tapNameOk(box: GoWorkflowPolicy.Box, allowNode: Boolean,
                                    completed: (Boolean) -> Unit): GoIndividualWorkflow.NameOkAction {
-                if (workflow !== run || !gameInForeground() || cleanupImeVisibility() != false ||
-                    (checks != null && nameProof?.generation != generation))
+                fun reject(reason: String): GoIndividualWorkflow.NameOkAction {
+                    traceEvent("NAME_OK_BLOCKED", "reason=$reason")
                     return GoIndividualWorkflow.NameOkAction.REJECTED
-                val (editors, buttons) = nativeNameControls(editorText)
-                    ?: return GoIndividualWorkflow.NameOkAction.REJECTED
-                val nativeButtons = buttons.filter { it.node == nativeOkUsed }.map { it.box } +
-                    GoNameKeyboard.bars(editors, buttons).map { it.ok.box }
-                if (!GoWorkflowPolicy.exposed(box, nativeButtons)) return GoIndividualWorkflow.NameOkAction.REJECTED
+                }
+                if (workflow !== run || !gameInForeground()) return reject("workflow_or_foreground_changed")
+                if (cleanupImeVisibility() != false) return reject("ime_open_or_unknown")
+                if (checks != null && nameProof?.generation != generation) return reject("write_proof_stale")
+                val (_, buttons) = nativeNameControls(editorText) ?: return reject("native_controls_unknown")
+                if (!GoWorkflowPolicy.exposed(box, GoNameKeyboard.remainingNativeOk(buttons, verifiedNativeNameOk)))
+                    return reject("verified_native_ok_still_visible")
                 rememberNameEdit()
                 val bounds = Rect(box.left, box.top, box.right, box.bottom)
                 if (allowNode && clickNameOkNode(bounds)) return GoIndividualWorkflow.NameOkAction.NODE
