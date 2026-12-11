@@ -65,6 +65,13 @@ internal class GoNameKeyboard<T>(private val clock: () -> Long) {
         fun matchesNameText(text: String?, nickname: String, hint: String?, description: String?): Boolean =
             text == nickname && listOfNotNull(hint, description).none(GoInputLabels::isSearch)
 
+        // After IME closure, only the bar proven while the editor was active is a
+        // native overlay. Re-pairing all EditTexts/OKs can pair the in-game dialog
+        // with its own OK and cause the workflow to reject that same button.
+        fun <T> remainingNativeOk(buttons: List<Control<T>>, proven: Control<T>?): List<GoWorkflowPolicy.Box> =
+            buttons.filter { proven != null && it.windowId == proven.windowId && it.node == proven.node }
+                .map { it.box }
+
         fun <T> bars(editors: List<Control<T>>, buttons: List<Control<T>>): List<Bar<T>> =
             editors.flatMap { editor ->
                 buttons.filter { button ->

@@ -186,6 +186,7 @@ internal object BoxGridCpReader {
         rawLines: List<RecognizedLine>,
         gridWidth: Int,
         gridHeight: Int,
+        singleSlotCrop: Boolean = false,
     ): List<CpElement> {
         val lines = positionCpLines(rawLines)
         if (lines.isEmpty() || gridWidth <= 0 || gridHeight <= 0) return emptyList()
@@ -207,15 +208,20 @@ internal object BoxGridCpReader {
             var bestIdx = -1
             var bestScore = Int.MAX_VALUE
             var bestCp = 0
+            var matchingDigits = 0
             for (j in lines.indices) {
                 if (consumed[j] || i == j) continue
                 val num = lines[j]
                 val cp = parseDigitsOnly(num.text) ?: continue
-                if (columnAt(label.centerX, gridWidth) != columnAt(num.centerX, gridWidth)) continue
+                // Recovery already crops to one verified grid slot. Do not subdivide it into
+                // three imaginary slots when ML Kit reports the label and digits separately.
+                if (!singleSlotCrop &&
+                    columnAt(label.centerX, gridWidth) != columnAt(num.centerX, gridWidth)) continue
                 val yDiff = abs(num.centerY - label.centerY)
                 if (yDiff > maxYDiff) continue
                 val xGap = num.left - label.right
                 if (xGap < -label.height || xGap > maxColGap) continue
+                matchingDigits++
                 val score = yDiff * 2 + abs(maxOf(0, xGap))
                 if (score < bestScore) {
                     bestScore = score
@@ -223,7 +229,7 @@ internal object BoxGridCpReader {
                     bestCp = cp
                 }
             }
-            if (bestIdx >= 0) {
+            if (bestIdx >= 0 && (!singleSlotCrop || matchingDigits == 1)) {
                 consumed[i] = true
                 consumed[bestIdx] = true
                 val num = lines[bestIdx]
@@ -468,7 +474,7 @@ internal object BoxGridCpReader {
             val crop = Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
             fun readLabel(image: Bitmap, result: (Int?) -> Unit) {
                 read(image) { lines ->
-                    val values = extractElementsFromLines(lines, image.width, image.height)
+                    val values = extractElementsFromLines(lines, image.width, image.height, singleSlotCrop = true)
                         .filter { abs(it.centerY - image.height / 2) <= image.height * .35f }
                     result(values.singleOrNull()?.cp)
                 }

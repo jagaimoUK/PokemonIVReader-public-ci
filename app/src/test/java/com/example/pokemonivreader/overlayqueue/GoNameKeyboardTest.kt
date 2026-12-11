@@ -34,6 +34,14 @@ class GoNameKeyboardTest {
         assertNull(GoNameKeyboard.bars(listOf(editor), listOf(ok, ok.copy(node = "other button"))).singleOrNull())
     }
 
+    @Test fun postImeSaveOkIsNotMaskedByAnUnprovenBarInTheGameScene() {
+        val gameEditor = editor.copy(node = "game_editor", windowId = 1)
+        val gameSave = ok.copy(node = "game_save", windowId = 1)
+        assertEquals(1, GoNameKeyboard.bars(listOf(gameEditor), listOf(gameSave)).size)
+        assertTrue(GoWorkflowPolicy.exposed(gameSave.box, GoNameKeyboard.remainingNativeOk(listOf(gameSave), ok)))
+        assertFalse(GoWorkflowPolicy.exposed(gameSave.box, GoNameKeyboard.remainingNativeOk(listOf(gameSave, ok), ok)))
+    }
+
     private class Fake(var bar: GoNameKeyboard.Bar<String>?) : GoNameKeyboard.Port<String> {
         var visible = true
         var currentEditor = true

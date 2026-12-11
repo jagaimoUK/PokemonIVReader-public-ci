@@ -41,7 +41,11 @@
 
         <service android:name=".ScreenCaptureService" android:exported="false" android:foregroundServiceType="mediaProjection" />
 
-    <activity android:name="com.example.pokemonivreader.overlayqueue.OverlayCopyQueueImportActivity" android:label="厳選検索式を取り込む" android:exported="true" android:launchMode="singleTop">
+        <!-- Keep the Web/share receiver out of the reader main task. It finishes
+             after showing the search overlay and requesting GO's launcher task. -->
+        <activity android:name="com.example.pokemonivreader.overlayqueue.OverlayCopyQueueImportActivity"
+            android:label="厳選検索式を取り込む" android:exported="true"
+            android:taskAffinity="${applicationId}.overlayImport" android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
