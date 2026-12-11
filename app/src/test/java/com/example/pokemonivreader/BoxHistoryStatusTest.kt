@@ -7,7 +7,7 @@ class BoxHistoryStatusTest {
     private val mode = ShadowRecognizer.Mode.AUTO
     private fun detail(state: ShadowRecognizer.State) = ShadowRecognizer.Decision(state, "fixture", "")
     private fun classify(state: ShadowRecognizer.State, vararg badges: BoxSlotStatus) =
-        ShadowRecognizer.withBoxStatus(detail(state), mode, BoxSlotStatus.Observation(500, badges.toSet())).state
+        ShadowRecognizer.withBoxStatus(detail(state), mode, BoxSlotStatus.Observation(500, badges.toSet()).appraisalMarkers(500)).state
 
     @Test fun positiveBadgeKeepsPurifiedDistinctButAbsenceDoesNotDeclareNormal() {
         assertEquals(ShadowRecognizer.State.PURIFIED, classify(ShadowRecognizer.State.NORMAL, BoxSlotStatus.PURIFIED))
@@ -26,6 +26,8 @@ class BoxHistoryStatusTest {
         assertNull(BoxSlotStatus.forReverseCapture(proof, listOf(500, 500, 502), 0))
         assertNull(BoxSlotStatus.forReverseCapture(proof, listOf(500, 501, 502), 1))
         assertNull(BoxSlotStatus.forReverseCapture(proof, listOf(null, 501, 502), 0))
+        assertTrue(proof.appraisalMarkers(501).isEmpty())
+        assertEquals(setOf(ShadowRecognizer.State.PURIFIED), proof.appraisalMarkers(500))
     }
 
     @Test fun transferAndSearchUseAnExplicitStatusOnlyWhenKnown() {

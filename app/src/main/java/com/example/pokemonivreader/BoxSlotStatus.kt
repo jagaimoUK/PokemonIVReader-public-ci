@@ -11,6 +11,14 @@ internal enum class BoxSlotStatus(val label: String) {
         val hint: BoxSlotStatus
             get() = evidence.singleOrNull() ?: UNKNOWN
 
+        fun appraisalMarkers(expectedCp: Int?): Set<ShadowRecognizer.State> {
+            if (cp != expectedCp) return emptySet()
+            return buildSet {
+                if (SHADOW in evidence) add(ShadowRecognizer.State.SHADOW)
+                if (PURIFIED in evidence) add(ShadowRecognizer.State.PURIFIED)
+            }
+        }
+
         fun withEarlier(earlier: Observation?): Observation =
             if (earlier?.cp == cp) copy(evidence = evidence + earlier.evidence) else this
     }

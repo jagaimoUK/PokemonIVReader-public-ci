@@ -486,7 +486,7 @@ class ScreenCaptureService : Service() {
                                     scanModeOverride=capturedShadowMode,
                                     recordIdOverride=automatic?.recordId,
                                     cpOverride=automatic?.cpOverride,
-                                    boxStatus=automatic?.boxStatus,
+                                    boxStatus=automatic?.let { it.boxStatus?.appraisalMarkers(it.cpOverride) }.orEmpty(),
                                     detectPendingTag=automatic!=null,
                                     onCaptured={ releaseCapture(id) },
                                     onProgress={ progress -> main.post {

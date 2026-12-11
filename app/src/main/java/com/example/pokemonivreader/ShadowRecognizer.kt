@@ -42,19 +42,19 @@ internal object ShadowRecognizer {
     }
 
     /** Only on the existing stable reverse-scan path; no positive badge means no new classification. */
-    fun withBoxStatus(decision: Decision, mode: Mode, observed: BoxSlotStatus.Observation?): Decision {
-        if (mode != Mode.AUTO || observed == null || observed.evidence.isEmpty()) return decision
-        if (observed.evidence.size != 1 ||
-            (observed.hint == BoxSlotStatus.PURIFIED && decision.state == State.SHADOW) ||
-            (observed.hint == BoxSlotStatus.SHADOW && decision.state == State.NORMAL)) {
+    fun withBoxStatus(decision: Decision, mode: Mode, observed: Set<State>): Decision {
+        if (mode != Mode.AUTO) return decision
+        val markers = observed.intersect(setOf(State.SHADOW, State.PURIFIED))
+        if (markers.isEmpty()) return decision
+        if (markers.size != 1 ||
+            (State.PURIFIED in markers && decision.state == State.SHADOW) ||
+            (State.SHADOW in markers && decision.state == State.NORMAL)) {
             return Decision(State.UNKNOWN, "box_status_conflict", "BOXと評価画面の区分が矛盾しています")
         }
-        return when (observed.hint) {
-            BoxSlotStatus.PURIFIED -> Decision(State.PURIFIED, "box_purified_badge", "同一スキャンのBOX枠でリトレーン済みマークを検出")
-            BoxSlotStatus.SHADOW -> if (decision.state == State.SHADOW) decision else
-                Decision(State.SHADOW, "box_shadow_badge", "同一スキャンのBOX枠でシャドウマークを検出")
-            else -> decision
-        }
+        return if (State.PURIFIED in markers) {
+            Decision(State.PURIFIED, "box_purified_badge", "同一スキャンのBOX枠でリトレーン済みマークを検出")
+        } else if (decision.state == State.SHADOW) decision else
+            Decision(State.SHADOW, "box_shadow_badge", "同一スキャンのBOX枠でシャドウマークを検出")
     }
 
     fun targetName(name: String, state: State): String =
