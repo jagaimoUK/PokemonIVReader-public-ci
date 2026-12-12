@@ -1170,6 +1170,16 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                             return CleanupKeyboardStatus.Pending
                         }
                     }
+                    // Booleans only: never record the query, OCR text or window identifiers.
+                    val scene = lastScene
+                    traceEvent("CLEANUP_SEARCH_SCOPE",
+                        "method=stop after_ok=$awaitingBottomOkResults liveIme=$visibleNow " +
+                            "sameReadback=${readback == (generation to expected)} invalidated=$searchInvalidated " +
+                            "foreground=${gameInForeground()} frame=${scene != null} frameIme=${scene?.keyboard} " +
+                            "list=${scene?.list} suggestions=${scene?.searchSuggestions} rename=${scene?.rename} " +
+                            "detail=${scene?.detail} picker=${scene?.tagList} " +
+                            "selectAll=${scene?.selectAll != null} bulkTag=${scene?.bulkTag != null} " +
+                            "selectionKnown=${scene?.selectedCount != null} canAwait=$canAwaitRebind misses=$scopeRebindMisses")
                     return CleanupKeyboardStatus.Stopped(
                         if (awaitingBottomOkResults && canAwaitRebind && scopeRebindMisses > 3)
                             "検索確定後のGO一覧を確認できず、整理を停止しました"
