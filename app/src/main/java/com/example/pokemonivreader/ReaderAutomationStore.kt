@@ -63,7 +63,18 @@ internal class ReaderAutomationStore(context: Context) {
         true
     }
     fun keeps(): String = runCatching { JSONObject(prefs.getString("result","{}").orEmpty()).getJSONObject("keep").toString() }.getOrDefault("")
-    fun discards(): List<String> = if (hasUnverifiedHolds) emptyList() else runCatching { val a=JSONObject(prefs.getString("result","{}").orEmpty()).getJSONArray("discard"); (0 until a.length()).map { a.getString(it) } }.getOrDefault(emptyList())
+    fun discards(): List<String> {
+        if (hasUnverifiedHolds) return emptyList()
+        return runCatching {
+            val result = JSONObject(prefs.getString("result", "{}").orEmpty())
+            val tallest = result.optJSONArray("tallest")
+            val cps = (0 until (tallest?.length() ?: 0)).mapNotNull { index ->
+                tallest?.optJSONObject(index)?.takeIf { it.opt("tallest") == true }?.optInt("cp", 0)
+            }.toSet()
+            val discard = result.getJSONArray("discard")
+            (0 until discard.length()).mapNotNull { ReaderTallest.protectCleanup(discard.getString(it), cps) }
+        }.getOrDefault(emptyList())
+    }
     companion object {
         fun digest(text:String)=MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     }

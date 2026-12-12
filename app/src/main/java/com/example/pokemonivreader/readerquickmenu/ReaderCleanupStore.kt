@@ -1,7 +1,9 @@
 package com.example.pokemonivreader.readerquickmenu
 
 import android.content.Context
+import com.example.pokemonivreader.ReaderTallest
 import com.example.pokemonivreader.overlayqueue.SelectionTagPolicy
+import com.example.pokemonivreader.overlayqueue.observedTallestCps
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -10,13 +12,19 @@ import org.json.JSONObject
  * This never writes to the recommendation/nickname queue or OCR history.
  */
 class ReaderCleanupStore(context: Context) {
+    private val context = context.applicationContext
     private val prefs = context.getSharedPreferences("reader_cleanup_search_v1", Context.MODE_PRIVATE)
 
     data class SearchItem(val search: String, val confidence: String)
 
     fun items(): List<SearchItem> {
         val raw = prefs.getString("payload", null) ?: return emptyList()
-        return try { parseItems(raw) } catch (_: Exception) { emptyList() }
+        return try {
+            val observed = observedTallestCps(context)
+            parseItems(raw).mapNotNull { item ->
+                ReaderTallest.protectCleanup(item.search, observed)?.let { item.copy(search = it) }
+            }
+        } catch (_: Exception) { emptyList() }
     }
 
     fun sourceDate(): String = try {

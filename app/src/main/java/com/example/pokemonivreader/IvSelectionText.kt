@@ -7,11 +7,17 @@ package com.example.pokemonivreader
 internal object IvSelectionText {
     data class Group(val targets: List<String>, val ivs: List<String>)
     /** CP belongs to the captured species, even when evaluating its evolutions. */
-    fun individual(iv: String, cp: Int, source: String, status: String? = null): String {
+    fun individual(iv: String, cp: Int, source: String, status: String? = null, tallest: Boolean = false): String {
         require(cp > 0 && cp <= 10000)
         require(source.isNotBlank() && source.none { it == '\n' || it == '\r' || it == '|' })
         require(status == null || status in setOf("normal", "shadow", "purified"))
-        return "$iv CP$cp | ${targetName(source)}" + (status?.let { " | $it" } ?: "")
+        return "$iv CP$cp | ${targetName(source)}" +
+            when {
+                tallest && status == null -> " | | tallest"
+                tallest -> " | $status | tallest"
+                status != null -> " | $status"
+                else -> ""
+            }
     }
     private val shadowSuffix = Regex("\\s*[（(]\\s*シャドウ\\s*[）)]$")
     private val miniorForm = Regex(

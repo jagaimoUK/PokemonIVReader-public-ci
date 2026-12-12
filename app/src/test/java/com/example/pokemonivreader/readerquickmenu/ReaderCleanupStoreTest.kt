@@ -9,6 +9,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.example.pokemonivreader.RankingEligibility
 import com.example.pokemonivreader.ReaderShadowControls
+import com.example.pokemonivreader.overlayqueue.OverlayPair
+import com.example.pokemonivreader.overlayqueue.OverlayQueueStore
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -53,6 +55,21 @@ class ReaderCleanupStoreTest {
             try { store.importPayload(candidate); fail("Expected invalid batch rejection") }
             catch (_: IllegalArgumentException) {}
             assertEquals(listOf("244,682&cp-1500&!#prev&!#subprev&!#curr&!#tallest&!#remote trade&!#pending"), store.queries())
+        }
+    }
+
+    @Test fun cachedQuickMenuSearchesProtectUntaggedTallestFromTheActiveOverlayQueue() {
+        store.importPayload("""{"format":"pokemoniv-search-queue-v1","items":[
+            {"search":"434,435&cp-2500"},{"search":"434&cp1501"},{"search":"434&cp1500"}]}""")
+        val queue = OverlayQueueStore(activity)
+        try {
+            queue.importPairs(listOf(OverlayPair("434&cp1501", "ATest", "1/2/3", tallest = true)))
+            val searches = store.queries()
+            assertEquals(2, searches.size)
+            assertTrue(searches.first().endsWith("&!cp1501"))
+            assertTrue(searches.last().startsWith("434&cp1500&"))
+        } finally {
+            queue.close()
         }
     }
 

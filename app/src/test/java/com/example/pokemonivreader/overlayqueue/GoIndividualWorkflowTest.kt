@@ -136,6 +136,68 @@ class GoIndividualWorkflowTest {
   strictMutation=true; chained=true; tagging=true; sequence=true
  }
 
+ @Test fun tallestAdditionNeedsTheSavedTagChipAndNeverWritesAName() {
+  val item=this.item.copy(search="434&cp1501&1attack&1defense&1hp&!shadow", nickname="",
+   ivs="1/2/3", targetName=SelectionTagPolicy.TALLEST, tallestTagSelected=true)
+  val results=mutableListOf<Boolean>()
+  val port=Port(scopedList(query=item.search).copy(cards=listOf(GoWorkflowPolicy.Card(1501,card)))).apply {
+   preset=GoIndividualChecks.STRICT
+   activeQuery=item.search
+  }
+  val run=GoIndividualWorkflow(Handler(Looper.getMainLooper()),item,search,port){ok,_->results+=ok}
+  run.start();tick(3)
+  assertEquals(listOf(card),port.taps)
+  val rated=detail(cp=1501).copy(tallestHeight=true, menu=detailMenu)
+  val dismiss=close.copy(top=close.top-200,bottom=close.bottom-200)
+  port.scene=rated.copy(observedIvs="1/2/3",appraisalDismiss=dismiss);tick(2)
+  port.scene=rated;tick(2)
+  port.scene=GoWorkflowPolicy.Scene(tag=menuTag);tick()
+  fun tallestPicker(checked:Boolean)=picker(checked).copy(lines=listOf(GoWorkflowPolicy.Line("tallest",prevRow)))
+  port.scene=tallestPicker(false);tick()
+  port.scene=tallestPicker(true);tick()
+  assertEquals(GoIndividualWorkflow.Stage.TAG_RETURN,run.stage)
+  val height=GoWorkflowPolicy.Line("TALLEST",GoWorkflowPolicy.Box(900,1320,1050,1380))
+  port.scene=rated.copy(lines=listOf(height));tick(2)
+  assertTrue(results.isEmpty())
+  port.scene=rated.copy(lines=listOf(height,prevChip.copy(text="tallest")));tick()
+  assertEquals(listOf(true),results)
+  assertEquals(listOf(search to item.search),port.entered)
+  assertEquals(listOf(card,dismiss,detailMenu,menuTag,prevRow,tagDone),port.taps)
+ }
+
+ @Test fun previousTallestIsKeptWhenUniquenessOrOrdinaryHeightIsUnproven() {
+  val item=this.item.copy(search="434&!shadow&#tallest&!cp1501",nickname="",
+   targetName=SelectionTagPolicy.TALLEST,tallestTagSelected=false)
+  for ((count,height) in listOf(2 to false,1 to null,1 to true,1 to false)) {
+   val results=mutableListOf<Boolean>()
+   val port=Port(scopedList(count=count,query=item.search)).apply {
+    preset=GoIndividualChecks.STRICT
+    activeQuery=item.search
+   }
+   val run=GoIndividualWorkflow(Handler(Looper.getMainLooper()),item,search,port){ok,_->results+=ok}
+   run.start();tick(3)
+   if (count>1) {
+    assertTrue(port.taps.isEmpty())
+    assertEquals(listOf(false),results)
+    continue
+   }
+   port.scene=detail().copy(tallestHeight=height,menu=detailMenu);tick(2)
+   if (height!=false) {
+    assertEquals(listOf(card),port.taps)
+    assertEquals(listOf(false),results)
+    continue
+   }
+   port.scene=GoWorkflowPolicy.Scene(tag=menuTag);tick()
+   fun tallestPicker(checked:Boolean)=picker(checked).copy(lines=listOf(GoWorkflowPolicy.Line("tallest",prevRow)))
+   port.scene=tallestPicker(true);tick()
+   port.scene=tallestPicker(false);tick()
+   port.scene=detail().copy(lines=emptyList());tick()
+   assertEquals(listOf(true),results)
+   assertEquals(listOf(card,detailMenu,menuTag,prevRow,tagDone),port.taps)
+   assertEquals(listOf(search to item.search),port.entered)
+  }
+ }
+
  @Test fun onlyAutomaticNameEntryReceivesTheVerifiedDetailHint() {
   val hint = GoNicknameTrigger.Hint(
    GoNicknameTrigger.Frame(7, GoWorkflowPolicy.Box(0, 0, 1220, 2712), 1220, 2712, 0),

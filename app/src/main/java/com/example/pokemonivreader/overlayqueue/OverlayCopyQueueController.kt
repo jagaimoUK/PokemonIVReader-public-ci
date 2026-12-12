@@ -4,6 +4,8 @@ import android.app.AlertDialog
 import android.content.Context
 import android.text.TextUtils
 import com.example.pokemonivreader.PokemonCatalog
+import com.example.pokemonivreader.AutoIvRecords
+import com.example.pokemonivreader.ReaderTallest
 import com.example.pokemonivreader.readerquickmenu.ReaderCleanupStore
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -743,17 +745,20 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         )
     }
 
-    private fun manualCleanupExpression(query: String, transfer: Boolean = false): String {
+    private fun manualCleanupExpression(query: String, transfer: Boolean = false): String? {
         val catalog = PokemonCatalog.get(app)
         val token = query.substringBefore('&')
         val exclusions = if (token.trim().startsWith('+')) emptyList()
         else catalog.goSearchPrefixExclusions(token, goLocaleProvider()).map { "!$it" }
         val transferGuards = if (transfer) listOf("!favorite", "!#send") else emptyList()
-        return SelectionTagPolicy.cleanupSearchWithGuards(query, transferGuards + exclusions)
+        val protected = ReaderTallest.protectCleanup(query, AutoIvRecords.tallestCps(app) + store.tallestCps()) ?: return null
+        return SelectionTagPolicy.cleanupSearchWithGuards(protected, transferGuards + exclusions)
+            .takeIf { it.length <= 2000 }
     }
 
     private fun cleanupBatch(query: String?, batchId: String, mode: GoSendWorkflow.Mode) =
-        query?.let { GoSendWorkflow.Batch(it, batchId, true, mode) }?.takeIf { it.protectedQuery != null }
+        query?.let { ReaderTallest.protectCleanup(it, AutoIvRecords.tallestCps(app) + store.tallestCps()) }
+            ?.let { GoSendWorkflow.Batch(it, batchId, true, mode) }?.takeIf { it.protectedQuery != null }
 
     private fun manualDiscardFromLatestBatch() {
         if (controlsLocked) return
@@ -765,7 +770,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         }
         val catalog = PokemonCatalog.get(app)
         val batchId = source.batchId
-        val candidates = source.discards().map { query ->
+        val candidates = source.discards().mapNotNull { query ->
             manualCleanupExpression(cleanupSourceScope(query, consolidateFamily = false).manual, transfer = true)
         }.distinct()
         if (candidates.isEmpty()) {
@@ -1956,7 +1961,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         val expression = step.expression ?: return
         val session = store.currentSessionId
         if (manualHandoffs) {
-            inputCleanup(manualCleanupExpression(expression))
+            val protected = manualCleanupExpression(expression)
+            if (protected != null) inputCleanup(protected) else setInputStatus(GoSendWorkflow.PROTECTION_UNAVAILABLE)
             return
         }
         val metrics = GoAutomationMetrics(app)
@@ -2176,8 +2182,13 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             holder.copy.contentDescription = "非厳選検索式 ${actualPosition + 1} をコピー"
             holder.input.setOnClickListener { inputCleanup(item.search) }
             holder.copy.setOnClickListener {
+                val query = ReaderTallest.protectCleanup(item.search, AutoIvRecords.tallestCps(app) + store.tallestCps())
+                if (query == null) {
+                    toast("未タグのTALLEST候補を除外できないためコピーを保留しました")
+                    return@setOnClickListener
+                }
                 try {
-                    com.example.pokemonivreader.ClipboardCopy.write(app, "非厳選検索式", item.search)
+                    com.example.pokemonivreader.ClipboardCopy.write(app, "非厳選検索式", query)
                     if (review) toast("要確認候補。博士送りはしないでください")
                 } catch (_: Exception) {
                     toast("検索式をコピーできませんでした")
@@ -2212,7 +2223,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 val expression = step.expression
                 val manualQuery = expression?.let { manualCleanupExpression(it) }
                 val transferQuery = manualQuery?.let { SelectionTagPolicy.cleanupSearchWithGuards(it, listOf("!favorite", "!#send")) }
-                val display = (if (manualHandoffs) manualQuery else step.automaticCleanup) ?: expression.orEmpty()
+                val display = (if (manualHandoffs) manualQuery else step.automaticCleanup).orEmpty()
                 val cleanupNote = "整理用 · prev / subprev / curr / tallest / remote trade / pending を保護"
                 h.title.text = heading + OverlayQueuePresentation.annotation(step, itemsById)
                     .takeIf { it.isNotBlank() }?.let { "$it\n" }.orEmpty() +
@@ -2222,12 +2233,14 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 h.action.contentDescription = "$display の整理"
                 h.action.setOnClickListener {
                     if (manualHandoffs) manualQuery?.let(::inputCleanup)
+                        ?: setInputStatus(GoSendWorkflow.PROTECTION_UNAVAILABLE)
                     else requestCommand(step, cursor.position + position, directlyStarted = true)
                 }
                 h.manual.visibility = if (expression == null) View.GONE else View.VISIBLE
                 h.manual.text = "手動で博士送り（sendタグなし）"
                 h.manual.contentDescription = "$display を検索して手動で博士送り。タグは付与しない"
-                h.manual.setOnClickListener { transferQuery?.let(::inputCleanup) }
+                h.manual.setOnClickListener { transferQuery?.let(::inputCleanup)
+                    ?: setInputStatus(GoSendWorkflow.PROTECTION_UNAVAILABLE) }
             }
             h.action.isEnabled = !controlsLocked
             h.manual.isEnabled = !controlsLocked

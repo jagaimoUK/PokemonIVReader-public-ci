@@ -25,7 +25,8 @@ internal object GoWorkflowPolicy {
         val tagPickerCount: Int? = null, val observedIvs: String? = null,
         val nicknameHint: GoNicknameTrigger.Hint? = null,
         val tagCancel: Box? = null,
-        val appraisalDismiss: Box? = null
+        val appraisalDismiss: Box? = null,
+        val tallestHeight: Boolean? = null,
     )
     data class Card(val cp: Int?, val box: Box, val label: String = "", val anchor: Box = box)
     data class Choice(val index: Int, val x: Float = .5f, val y: Float = .5f)
@@ -506,7 +507,10 @@ internal class GoIndividualWorkflow(
     private var completedFrom: Stage? = null
     val lastActiveStage: Stage get() = completedFrom ?: stage
     val tagName: String = SelectionTagPolicy.tagForTarget(item.targetName)
-    private val cp = GoWorkflowPolicy.expectedCp(item.search)
+    private val tallestChange = item.tallestTagSelected
+    private val previousTallest = tallestChange == false &&
+        com.example.pokemonivreader.ReaderTallest.isPreviousSearch(item.search)
+    private var cp = GoWorkflowPolicy.expectedCp(item.search)
     private val species = GoWorkflowPolicy.expectedSpecies(item.search)
     private var closed = false
     private var busy = false
@@ -573,6 +577,7 @@ internal class GoIndividualWorkflow(
             checks == GoIndividualChecks.STRICT)
     fun needsPencilHint(): Boolean = stage == Stage.DETAIL ||
         (stage == Stage.PREPARE && target == GoTextInputAccessibilityService.Target.NICKNAME)
+    fun needsTallestHeight(): Boolean = tallestChange != null && stage == Stage.DETAIL
     fun appraisalPanelExpected(): Boolean = checks != null && needsIndividualIvs() && individualAppraisal.panelExpected
     fun needsTextPrecision(s: GoWorkflowPolicy.Scene): Boolean = when(stage) {
         Stage.PREPARE -> if (checks == null) !s.rename || needsInterruptedNamePrecision(s) else needsInterruptedNamePrecision(s)
@@ -592,7 +597,8 @@ internal class GoIndividualWorkflow(
         stage == Stage.PREPARE && verifyMutation && s.rename && port.canRecoverNameEdit() &&
             (!matchesNameDialog(s) || interruptedNameCancel(s) == null)
     fun needsMenu(): Boolean = port.taggingEnabled() && !tagVerified &&
-        (stage in setOf(Stage.NAME_CONFIRM, Stage.SAVE, Stage.TAG_MENU) || (verifyMutation && stage == Stage.DETAIL)) ||
+        (stage in setOf(Stage.NAME_CONFIRM, Stage.SAVE, Stage.TAG_MENU) ||
+            ((verifyMutation || tallestChange != null) && stage == Stage.DETAIL)) ||
         port.resumeSavedName() && stage == Stage.PREPARE ||
         checks != null && ((stage == Stage.DETAIL && multiCandidate) ||
             (stage == Stage.PREPARE && target == GoTextInputAccessibilityService.Target.NICKNAME &&
@@ -614,7 +620,7 @@ internal class GoIndividualWorkflow(
             finish(false, "名前・タグ操作の前に個体の検索式を照合してください")
             return
         }
-        if (target == GoTextInputAccessibilityService.Target.SEARCH && (cp == null || species == null)) { finish(false, "個体を特定できる種名と単一CPが必要です"); return }
+        if (target == GoTextInputAccessibilityService.Target.SEARCH && ((!previousTallest && cp == null) || species == null)) { finish(false, "個体を特定できる種名と単一CPが必要です"); return }
         if (target == GoTextInputAccessibilityService.Target.NICKNAME && !GoWorkflowPolicy.validNickname(item.nickname)) {
             finish(false, "名前は12文字以内で指定してください。未入力のまま停止しました"); return
         }
@@ -1024,6 +1030,10 @@ internal class GoIndividualWorkflow(
                 }
             }
             Stage.TAG_MENU -> {
+                if (tallestChange != null && s.detail && s.cp != null && s.cp != cp) {
+                    finish(false, "タグ操作前に対象個体が変わりました")
+                    return
+                }
                 if (checks == null && verifyMutation && s.detail && !savedName(s)) {
                     blocked("タグ操作の前に確認した個体と名前を再照合中")
                     return
@@ -1059,6 +1069,14 @@ internal class GoIndividualWorkflow(
                 }
                 if (guardTagSelection && !safePicker(s)) return
                 if (!s.tagList || s.prev == null || s.prevSelected == null) { blocked("${tagName}の行とチェック状態を確認中。未作成の場合はタグを作成してください"); return }
+                if (tallestChange != null) {
+                    if (s.prevSelected == tallestChange) {
+                        stage = Stage.TAG_EXISTING_RETURN
+                        val (exitBox, control) = tagPickerExit(s)
+                        requestExit(Exit.TAG_PICKER, exitBox, control)
+                    } else if (port.tap(s.prev)) stage = Stage.TAG_VERIFY
+                    return
+                }
                 if (s.prevSelected && guardTagSelection) {
                     // The check predated this run. Prefer Cancel, or close/Done when Cancel is an icon.
                     if (reserveKeepTag()) {
@@ -1072,9 +1090,10 @@ internal class GoIndividualWorkflow(
             }
             Stage.TAG_VERIFY -> {
                 if (guardTagSelection && !safePicker(s)) return
+                val expected = tallestChange ?: true
                 when {
-                    s.tagList && s.prevSelected == true -> finishTagSelection(s)
-                    s.tagList && s.prevSelected == false -> {
+                    s.tagList && s.prevSelected == expected -> finishTagSelection(s)
+                    s.tagList && s.prevSelected == !expected -> {
                         when (tagVerifyRecovery.observeUnresolved(canRetryNow = false)) {
                             GoStepRecovery.Decision.FAIL_FAST ->
                                 finish(false, "${tagName}のチェック反映を確認できませんでした。二重タップはしていません")
@@ -1087,16 +1106,22 @@ internal class GoIndividualWorkflow(
             }
             Stage.TAG_RETURN, Stage.TAG_EXISTING_RETURN -> {
                 val returned = if (checks == null) savedName(s) else plainDetail(s)
+                if (tallestChange != null && returned && s.cp != cp) {
+                    finish(false, "タグ操作後の個体のCPを確認できません")
+                    return
+                }
+                val expectedChip = tallestChange ?: true
                 if (returned && (stage == Stage.TAG_EXISTING_RETURN ||
-                        (checks != null && checks != GoIndividualChecks.STRICT) || hasDetailPrevTag(s))) {
+                        (checks != null && checks != GoIndividualChecks.STRICT) || hasDetailPrevTag(s) == expectedChip)) {
                     pendingExit = null
                     tagVerified = true
-                    closeSavedDetail(s)
+                    if (tallestChange != null) finish(true, if (tallestChange) "tallest の付与を確認しました" else "旧 tallest の解除を確認しました")
+                    else closeSavedDetail(s)
                 } else if (stage == Stage.TAG_EXISTING_RETURN && s.tagList && s.tagPickerCount == 1) {
                     val (exitBox, control) = tagPickerExit(s)
                     requestExit(Exit.TAG_PICKER, exitBox, control)
                 } else if (stage == Stage.TAG_RETURN && s.tagList && s.tagPickerCount == 1 &&
-                    s.prevSelected != false && s.tagDone != null) {
+                    s.prevSelected != !(tallestChange ?: true) && s.tagDone != null) {
                     when (tagDoneRecovery.observeUnresolved(canRetryNow = true)) {
                         GoStepRecovery.Decision.RETRY -> {
                             if (port.tap(s.tagDone)) blocked("DONEを再送して詳細画面へ戻るのを待っています")
@@ -1127,8 +1152,22 @@ internal class GoIndividualWorkflow(
             previousResults = null
             blocked("Pokémon GOの検索結果一覧を確認中"); return
         }
+        if (tallestChange != null && !port.searchStillActive(scene)) {
+            blocked("TALLEST用の検索範囲を確認中"); return
+        }
+        if (tallestChange != null && (scene.count?.let { it > 1 } == true ||
+                scene.cards.size > 1 || scene.visualCount > 1)) {
+            finish(false, "TALLEST用の検索結果が1体ではないため保留しました"); return
+        }
+        if (previousTallest && scene.count == null) {
+            blocked("旧 tallest タグの候補数を確認中"); return
+        }
         if (scene.cards.isEmpty() && scene.visualCount == 0) {
             if (scene.count == 0) {
+                if (previousTallest) {
+                    finish(true, "対象フォームに解除できる旧タグはありません")
+                    return
+                }
                 finish(false, "検索結果が0件です（対象個体に #pending タグが残っている場合は除外されます）"); return
             }
             if (scene.count == null) {
@@ -1152,6 +1191,7 @@ internal class GoIndividualWorkflow(
         if (policy == GoIndividualChecks.STRICT && scene.cards.any { it.cp == null }) {
             blocked("厳しめ設定で必要な一覧CPを確認中"); return
         }
+        if (previousTallest) cp = scene.cards.single().cp
         val eligible = scene.cards.indices.filter { policy.eligibleCp(scene.cards[it].cp, cp) }
         if (eligible.isEmpty()) { finish(false, "検索結果のCPが対象CPと一致しません"); return }
         if (eligible.size > 1 && (!policy.needsIvs(eligible.size) || item.ivs.isNullOrBlank())) {
@@ -1169,7 +1209,7 @@ internal class GoIndividualWorkflow(
             tapCard(scene.cards[match], scene)
             return
         }
-        multiCandidate = policy.needsIvs(eligible.size)
+        multiCandidate = !previousTallest && policy.needsIvs(eligible.size)
         if (multiCandidate && item.ivs.isNullOrBlank()) {
             finish(false, "照合に必要な対象個体値がありません"); return
         }
@@ -1207,6 +1247,18 @@ internal class GoIndividualWorkflow(
         if (!plainDetail(scene)) { blocked("選んだ個体の詳細を確認中"); return }
         if (mismatchReturning) { requestExit(Exit.DETAIL, scene.close, "詳細画面の×"); return }
         resultVerified = true
+        if (tallestChange != null) {
+            if (scene.cp != cp || (!previousTallest && appraisalResult != true) || scene.tallestHeight != tallestChange) {
+                finish(false, "個体値・CP・身長欄で対象を確認できないため、タグ操作を保留しました")
+                return
+            }
+            val menu = scene.menu
+            if (menu != null && port.tap(menu)) {
+                stage = Stage.TAG_MENU
+                deadline = now() + 25_000L
+            } else blocked("TALLESTのタグメニューを確認中")
+            return
+        }
         if (!port.chainName() || item.nickname.isBlank()) {
             if (port.continuingSequence()) startReturn(scene) else finish(true, "対象の詳細画面へ移動しました")
         } else if (GoWorkflowPolicy.matchesDetailNickname(scene, item.nickname)) {
@@ -1273,8 +1325,9 @@ internal class GoIndividualWorkflow(
 
     private fun finishTagSelection(s: GoWorkflowPolicy.Scene) {
         val done=s.tagDone ?: return
-        if (reserveKeepTag() && port.tap(done)) {
+        if ((tallestChange != null || reserveKeepTag()) && port.tap(done)) {
             stage=Stage.TAG_RETURN
+            if (tallestChange != null) { port.hint("tallest の保存を確認中"); return }
             if (port.manualTagging()) { port.hint("タグを確定しました。詳細画面を確認します"); return }
             port.hint("${tagName}を選択済み。タグ保存後に詳細画面を閉じます") }
     }
@@ -1427,7 +1480,9 @@ internal class GoIndividualWorkflow(
     private fun hasDetailPrevTag(s: GoWorkflowPolicy.Scene): Boolean {
         if (!s.detail || s.list || s.rename || s.tagList || s.keyboard) return false
         if (checks != null) return s.lines.any {
-            matchesDetailTagChip(it.text) && it.box.cy > s.height * .46f && it.box.cy < s.height * .65f
+            // The height label itself also says TALLEST. It is not a saved tag chip.
+            (tallestChange == null || (s.width > 0 && it.box.right <= s.width * .665f)) &&
+                matchesDetailTagChip(it.text) && it.box.cy > s.height * .46f && it.box.cy < s.height * .65f
         }
         val name = s.lines.firstOrNull {
             it.text == item.nickname && it.box.cy in (s.height * .25f).toInt()..(s.height * .53f).toInt()

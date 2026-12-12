@@ -26,4 +26,48 @@ class ReaderTallestTest {
         assertNull(ReaderTallest.candidateSearch(154, 733, 0, 8, 15, false, listOf("#keep")))
         assertNull(ReaderTallest.candidateSearch(154, 733, 0, 8, 15, false, listOf("alola", "!alola")))
     }
+
+    @Test fun preservesHeightEvidenceAcrossTransferAndCleanup() {
+        assertEquals("1,2,3 CP1501 | stunky | | tallest",
+            IvSelectionText.individual("1,2,3", 1501, "stunky", tallest = true))
+        assertEquals("1,2,3 CP1500 | stunky", IvSelectionText.individual("1,2,3", 1500, "stunky"))
+        assertEquals(true, ReaderTallest.heightStatus("1.2m\nTALLEST"))
+        assertEquals(false, ReaderTallest.heightStatus("0.7m\nHEIGHT"))
+        assertNull(ReaderTallest.heightStatus("HEIGHT\nTALLEST"))
+        assertNull(ReaderTallest.heightStatus("0.7m\nXXL"))
+        assertNull(ReaderTallest.protectCleanup("434&cp1501", setOf(1501)))
+        assertEquals("434&cp1500", ReaderTallest.protectCleanup("434&cp1500", setOf(1501)))
+        assertEquals("434,435&cp-2500&!cp1501", ReaderTallest.protectCleanup("434,435&cp-2500", setOf(1501)))
+        assertNull(ReaderTallest.protectCleanup("434&cp-2500", setOf(0)))
+    }
+
+    @Test fun oldSearchKeepsFormAndExcludesTheNewCp() {
+        val current = ReaderTallest.candidateSearch(20, 1501, 1, 2, 3, false, listOf("alola"), "purified")!!
+        val previous = ReaderTallest.previousSearch(current, 1501)
+        assertEquals("20&purified&alola&#tallest&!cp1501", previous)
+        assertTrue(ReaderTallest.isPreviousSearch(previous))
+        assertFalse(ReaderTallest.isPreviousSearch("+20&alola&#tallest&!cp1501"))
+        assertFalse(ReaderTallest.isPreviousSearch("20&#tallest"))
+    }
+
+    @Test fun previousTagIsTouchedOnlyAfterConfirmedNewTag() {
+        val steps = mutableListOf<Pair<String, Boolean>>()
+        val outcomes = mutableListOf<Boolean>()
+        var pending: ((Boolean, String) -> Unit)? = null
+        fun apply(target: String, selected: Boolean, result: (Boolean, String) -> Unit): Boolean {
+            steps += target to selected
+            pending = result
+            return true
+        }
+        fun start() = ReaderTallest.replaceTag("new", listOf("old"), ::apply) { ok, _ -> outcomes += ok }
+        start()
+        assertEquals(listOf("new" to true), steps)
+        pending!!(false, "unverified")
+        assertEquals(listOf("new" to true), steps)
+        start()
+        pending!!(true, "confirmed")
+        assertEquals(listOf("new" to true, "new" to true, "old" to false), steps)
+        pending!!(true, "confirmed")
+        assertEquals(listOf(false, true), outcomes)
+    }
 }

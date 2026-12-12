@@ -10,6 +10,18 @@ import org.json.JSONObject
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[28],application=Application::class)
 class ReaderAutomationStoreTest {
+ @Test fun returnedHeightObservationProtectsExactCpAfterReopen(){
+  val context=RuntimeEnvironment.getApplication()
+  val store=ReaderAutomationStore(context)
+  store.beginReading()
+  val (nonce,digest)=store.prepare("snapshot")
+  val result=JSONObject().put("format","pokemoniv-automation-v1").put("nonce",nonce).put("digest",digest)
+   .put("keep",JSONObject("{\"format\":\"pokemoniv-overlay-v2\",\"items\":[]}"))
+   .put("tallest",org.json.JSONArray("[{\"cp\":1501,\"tallest\":true}]"))
+   .put("discard",org.json.JSONArray().put("434&cp1500").put("434&cp1501"))
+  assertTrue(store.accept(result.toString()))
+  assertEquals(listOf("434&cp1500"),ReaderAutomationStore(context).discards())
+ }
  @Test fun correlatedResultIsOneUseAndSurvivesReopening(){
   val c=RuntimeEnvironment.getApplication() as android.content.Context
   val store=ReaderAutomationStore(c);store.beginReading();store.saved("one");store.saved("one")

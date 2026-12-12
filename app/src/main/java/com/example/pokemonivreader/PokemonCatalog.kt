@@ -161,6 +161,16 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
             .distinct().sorted().map { "!$it" }.toList()
     }
 
+    /** Numeric GO searches need filters that select exactly one comparison form. */
+    internal fun hasUniqueTallestSearchForm(species: Species): Boolean {
+        val dex = dexById[species.id] ?: return false
+        val filters = goRegionalFiltersForSpecies(species)
+        return byId.values.none { candidate ->
+            candidate.id != species.id && dexById[candidate.id] == dex &&
+                goRegionalFiltersForSpecies(candidate) == filters
+        }
+    }
+
     /** Older exports omit an explicit regional term for the ordinary source form. */
     internal fun cleanupSourceRegionalFilters(dex: Int?, terms: List<String>): List<String> {
         val regions = setOf("alola", "galar", "hisui", "paldea")

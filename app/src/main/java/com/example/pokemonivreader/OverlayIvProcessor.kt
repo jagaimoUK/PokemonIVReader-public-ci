@@ -212,7 +212,7 @@ internal object OverlayIvProcessor {
                     if (tallest) record.put("tallest", true)
                     val pumpkin = PumpkinForms.familyFromText(ocr.nameText)
                     val size = pumpkin?.let { PumpkinHeightClassifier.classify(ocr.heightText) }
-                    if (size != null || tallest) {
+                    if (size != null || tallest || ReaderTallest.heightStatus(ocr.heightText) == false) {
                         record.put("heightOcr", ocr.heightText.take(250))
                     }
                     if (size != null) {

@@ -25,7 +25,10 @@ import com.example.pokemonivreader.PokemonCatalog
 import com.example.pokemonivreader.ReaderTallest
 import com.example.pokemonivreader.ShadowRecognizer
 import com.example.pokemonivreader.overlayqueue.GoTextInputAccessibilityService
+import com.example.pokemonivreader.overlayqueue.GoIndividualChecks
 import com.example.pokemonivreader.overlayqueue.OverlayCopyQueueController
+import com.example.pokemonivreader.overlayqueue.OverlayQueueStore
+import com.example.pokemonivreader.overlayqueue.SelectionTagPolicy
 
 /**
  * Transient menu beside the EXISTING IV bubble.
@@ -89,7 +92,10 @@ internal class ReaderQuickMenuPopup(
     /** Copy the largest safe search, then show remaining searches as a list. */
     private fun copyCurrent(stale: Boolean = false) {
         val items = cleanup.items()
-        val item = items.firstOrNull() ?: return
+        val item = items.firstOrNull() ?: run {
+            toast("コピーできる非厳選検索式がありません")
+            return
+        }
         try {
             ClipboardCopy.write(context, "非厳選個体検索式", item.search)
             dismiss()
@@ -110,6 +116,9 @@ internal class ReaderQuickMenuPopup(
         }
     }
 
+    private data class TallestCandidate(val row: AutoIvRecords.Row, val search: String, val autoScoped: Boolean)
+    private data class TallestCommand(val search: String, val ivs: String?)
+
     private fun showTallestSearch() {
         val catalog = PokemonCatalog.get(context)
         val candidates = AutoIvRecords.load(context).asSequence()
@@ -126,19 +135,44 @@ internal class ReaderQuickMenuPopup(
                 val query = ReaderTallest.candidateSearch(dex, row.cp, row.a, row.d, row.h,
                     shadow, catalog.goRegionalFiltersForSpecies(species), row.shadow.transferStatus)
                     ?: return@mapNotNull null
-                "${species.displayName} CP${row.cp} · 未タグ候補" to query
-            }.distinctBy { it.second }.toList()
-        val rows = listOf("タグ済みを表示" to ReaderTallest.TAGGED) + candidates
+                TallestCandidate(row, query, catalog.hasUniqueTallestSearchForm(species))
+            }.distinctBy { it.row.sourceId to (it.search to it.row.iv) }.toList()
+        val actions = mutableListOf<Pair<String, () -> Unit>>(
+            "タグ済みの検索式をコピー" to { ClipboardCopy.write(context, "TALLEST 検索式", ReaderTallest.TAGGED) },
+        )
+        for (candidate in candidates) {
+            val label = "${candidate.row.source} CP${candidate.row.cp}"
+            if (candidate.autoScoped) {
+                actions += "tallest を更新 · $label" to {
+                    val current = TallestCommand(candidate.search.removeSuffix("&!${ReaderTallest.TAGGED}"),
+                        candidate.row.iv.replace(',', '/'))
+                    val old = TallestCommand(ReaderTallest.previousSearch(candidate.search, candidate.row.cp), null)
+                    ReaderTallest.replaceTag(current, listOf(old), ::applyTallestTag) { _, message ->
+                        OverlayCopyQueueController.showWorkflowHint(message, null)
+                        toast(message)
+                    }
+                }
+            }
+            actions += "未タグ候補の検索式をコピー · $label" to {
+                ClipboardCopy.write(context, "TALLEST 検索式", candidate.search)
+            }
+        }
         dismiss()
         val dialog = AlertDialog.Builder(context).setTitle("TALLEST 専用検索")
-            .setItems(rows.map { it.first }.toTypedArray()) { _, index ->
-                // The search can still match lookalikes. Copy only; never rename,
-                // tag, untag, or discard based on species/CP/IV buckets alone.
-                ClipboardCopy.write(context, "TALLEST 検索式", rows[index].second)
+            .setItems(actions.map { it.first }.toTypedArray()) { _, index ->
+                actions[index].second()
             }.setNegativeButton("閉じる", null).create()
         dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
         dialog.show()
     }
+
+    private fun applyTallestTag(command: TallestCommand, selected: Boolean, result: (Boolean, String) -> Unit): Boolean =
+        GoTextInputAccessibilityService.requestIndividual(
+            OverlayQueueStore.Item(-1, 0, command.search, "", false, false, 0, 0, command.ivs,
+                SelectionTagPolicy.TALLEST, selected),
+            GoTextInputAccessibilityService.Target.SEARCH, checks = GoIndividualChecks.STRICT,
+            reserveKeepTag = { true }, result = result,
+        )
 
     private fun dp(value: Int) = (value * context.resources.displayMetrics.density + .5f).toInt()
     private fun capsule(color: Int) = GradientDrawable().apply {

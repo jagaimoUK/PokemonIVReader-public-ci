@@ -55,6 +55,11 @@ internal object AutoIvRecords {
             if (old?.optString("cpMethod") == "manual") {
                 updated.put("cp", old.optInt("cp")); updated.put("cpMethod", "manual")
             }
+            if (old?.optBoolean("tallest") == true && !updated.optBoolean("tallest") &&
+                (updated.optInt("cp") <= 0 || updated.optInt("cp") == old.optInt("cp")) &&
+                ReaderTallest.heightStatus(updated.optString("heightOcr")) == null) {
+                updated.put("tallest", true).put("heightOcr", old.optString("heightOcr"))
+            }
             if (old?.optString("manualFormId")?.isNotBlank() == true) {
                 updated.put("manualFormId", old.optString("manualFormId"))
                 updated.put("manualSpeciesCorrection",old.optBoolean("manualSpeciesCorrection"))
@@ -492,6 +497,13 @@ internal object AutoIvRecords {
     fun canExport(row: Row): Boolean = row.ready && row.cp in 1..10000 &&
         row.source.isNotBlank() && row.shadow != ShadowRecognizer.State.UNKNOWN
 
+    fun tallestCps(context: Context): Set<Int> = synchronized(lock) {
+        val history = records(context)
+        (0 until history.length()).mapNotNull { index ->
+            history.optJSONObject(index)?.takeIf { it.optBoolean("tallest") }?.optInt("cp", 0)
+        }.toSet()
+    }
+
     fun prompt(rows: List<Row>): String {
         val confirmed = rows.filter(::canExport).groupBy { row ->
             // Preserve the observed form. The Web GameMaster decides which forms to evaluate.
@@ -503,7 +515,7 @@ internal object AutoIvRecords {
                     row.sourceId + if (row.shadow == ShadowRecognizer.State.SHADOW) "_shadow" else ""
                 } else name
                 IvSelectionText.individual(row.iv, row.cp, source,
-                    row.shadow.transferStatus?.takeUnless { it == "shadow" })
+                    row.shadow.transferStatus?.takeUnless { it == "shadow" }, tallest = row.tallest)
             })
         })
     }
