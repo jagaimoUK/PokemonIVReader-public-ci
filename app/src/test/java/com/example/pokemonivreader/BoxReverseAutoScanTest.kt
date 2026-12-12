@@ -1483,6 +1483,169 @@ class BoxReverseAutoScanTest {
         assertEquals(2, pageReadsMismatch)
     }
 
+    @Test fun manualRecollectDefersSameButtonRowAsAutomaticCollection() {
+        runManualButtonRowRegression(resume = false)
+    }
+
+    @Test fun resumedManualRecollectDefersButtonRowAndKeepsSavedSlotsAndBadges() {
+        runManualButtonRowRegression(resume = true)
+    }
+
+    private fun runManualButtonRowRegression(resume: Boolean) {
+        val main = Handler(Looper.getMainLooper())
+        val sig = signature(0x11111111)
+        val unknown = BoxGridCpReader.Occupancy.UNKNOWN
+        val occupied = BoxGridCpReader.Occupancy.OCCUPIED
+        val rows = listOf(
+            BoxGridCpReader.BoxRow(listOf(900, 890, 900), 260),
+            BoxGridCpReader.BoxRow(listOf(870, null, 850), 626, occupiedCount = 3),
+            BoxGridCpReader.BoxRow(listOf(840, 830, 820), 992),
+            BoxGridCpReader.BoxRow(listOf(810, 800, 790), 1358),
+            BoxGridCpReader.BoxRow(listOf(780, 770, 760), 1724),
+            BoxGridCpReader.BoxRow(listOf(null, null, null), 2088, 3, listOf(unknown, unknown, occupied)),
+        )
+        val original = rows.take(5).flatMap { it.cps }
+        val shadow = BoxSlotStatus.Observation(900, setOf(BoxSlotStatus.SHADOW))
+        val purified = BoxSlotStatus.Observation(900, setOf(BoxSlotStatus.PURIFIED))
+        val statuses = mapOf(BoxGridCpReader.Slot(0, 0) to shadow, BoxGridCpReader.Slot(0, 2) to purified)
+        val savedSlots = if (resume) setOf(12) else emptySet()
+        var checkpoint: BoxReverseAutoScan.ResumeState? = null
+        var review: BoxReverseAutoScan.BoxCpReview? = null
+        var decision: ((BoxReverseAutoScan.BoxCpDecision) -> Unit)? = null
+        var manualReads = 0
+        var manualRecoveries = 0
+        var autoReads = 0
+        var scrolls = 0
+        val logs = mutableListOf<BoxReverseAutoScan.BoxAttemptLog>()
+        lateinit var scan: BoxReverseAutoScan
+
+        fun page(value: List<BoxGridCpReader.BoxRow>) = BoxReverseAutoScan.BoxPageResult(
+            value, 750f to 2088f,
+            cardTapPoint = { r, c -> (100f + c * 300f) to value[r].centerY.toFloat() },
+            bottomButtonZoneY = 1812, statuses = statuses,
+        )
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), false)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                autoReads++
+                result(page(rows))
+            }
+            override fun readManualBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                manualReads++
+                result(page(rows).copy(recover = { slots, done ->
+                    manualRecoveries++
+                    assertEquals(setOf(BoxGridCpReader.Slot(1, 1)), slots)
+                    // The real recovery callback returns the original full page, including the deferred row.
+                    val recovered = if (manualRecoveries == 1) rows else
+                        rows.toMutableList().apply { this[1] = this[1].fill(1, 860) }
+                    done(page(recovered))
+                }))
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) {
+                scrolls++
+                scan.cancel()
+                result(true)
+            }
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) = error("not at confirmed bottom")
+            override fun openAppraisal(result: (Boolean) -> Unit) = error("unexpected")
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) = error("unexpected")
+            override fun swipeRight(result: (Boolean) -> Unit) = error("unexpected")
+            override fun saveCheckpoint(state: BoxReverseAutoScan.ResumeState) { checkpoint = state }
+            override fun reviewBoxCps(value: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
+                review = value
+                decision = result
+            }
+            override fun recordBoxAttempt(attempt: BoxReverseAutoScan.BoxAttemptLog) { logs += attempt }
+            override fun hint(message: String) {}
+        }
+        scan = BoxReverseAutoScan(main, port) { _, _ -> }
+        if (resume) {
+            scan.start(BoxReverseAutoScan.ResumeState(original, 14, savedSlots.size,
+                collectingCps = true, collectionComplete = false, readSlots = savedSlots,
+                slotStatuses = mapOf(0 to shadow, 2 to purified)))
+        } else scan.start()
+        advance(4_000)
+        assertEquals(original, checkpoint?.collectedCps)
+        assertEquals(listOf(4), review?.missing?.map { it.index })
+        assertEquals(0, scrolls)
+        val readsBeforeManual = autoReads
+
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        advance(100)
+        assertEquals(original, checkpoint?.collectedCps)
+        assertEquals(14, checkpoint?.cpIndex)
+        assertEquals(listOf(4), review?.missing?.map { it.index })
+        assertEquals(savedSlots, checkpoint?.readSlots)
+        assertEquals(mapOf(0 to shadow, 2 to purified), checkpoint?.slotStatuses)
+        val first = logs.last { it.kind == "BOX_RECOLLECT" }
+        assertEquals("NO_PROGRESS", first.reason)
+        assertTrue(first.trace.contains("trim_bottom_button_row"))
+        assertTrue(first.trace.contains("missing=1->1"))
+
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        advance(100)
+        assertEquals(original.toMutableList().apply { this[4] = 860 }, checkpoint?.collectedCps)
+        assertEquals(savedSlots, checkpoint?.readSlots)
+        assertEquals(mapOf(0 to shadow, 2 to purified), checkpoint?.slotStatuses)
+        assertEquals(2, manualReads)
+        assertEquals(2, manualRecoveries)
+        assertEquals(readsBeforeManual, autoReads)
+        assertEquals(1, scrolls)
+        val second = logs.last { it.kind == "BOX_RECOLLECT" }
+        assertEquals("OK", second.reason)
+        assertTrue(second.trace.contains("missing=1->0"))
+    }
+
+    @Test fun manualRecollectKeepsConfirmedBottomPartialRowInsideButtonZone() {
+        val main = Handler(Looper.getMainLooper())
+        val sig = signature(0x33333333)
+        val occupied = BoxGridCpReader.Occupancy.OCCUPIED
+        val empty = BoxGridCpReader.Occupancy.EMPTY
+        val rows = listOf(
+            BoxGridCpReader.BoxRow(listOf(900, null, 880), 100, 3),
+            BoxGridCpReader.BoxRow(listOf(870, 860, 850), 1100),
+            BoxGridCpReader.BoxRow(listOf(840, 830, null), 2088, 2, listOf(occupied, occupied, empty)),
+        )
+        val original = rows.take(2).flatMap { it.cps } + listOf(840, 830)
+        var decision: ((BoxReverseAutoScan.BoxCpDecision) -> Unit)? = null
+        var checkpoint: BoxReverseAutoScan.ResumeState? = null
+        var tapped: Pair<Float, Float>? = null
+        lateinit var scan: BoxReverseAutoScan
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), false)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) = error("unexpected")
+            override fun readManualBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                val filled = rows.toMutableList().apply { this[0] = this[0].fill(1, 890) }
+                result(BoxReverseAutoScan.BoxPageResult(filled, 400f to 2088f,
+                    cardTapPoint = { r, c -> (100f + c * 300f) to filled[r].centerY.toFloat() },
+                    bottomButtonZoneY = 1812))
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = error("unexpected")
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                tapped = x to y
+                scan.cancel()
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = error("unexpected")
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) = error("unexpected")
+            override fun swipeRight(result: (Boolean) -> Unit) = error("unexpected")
+            override fun saveCheckpoint(state: BoxReverseAutoScan.ResumeState) { checkpoint = state }
+            override fun reviewBoxCps(review: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
+                decision = result
+            }
+            override fun hint(message: String) {}
+        }
+        scan = BoxReverseAutoScan(main, port) { _, _ -> }
+        scan.start(BoxReverseAutoScan.ResumeState(original, 7, 0, collectingCps = true, collectionComplete = true))
+        advance(100)
+        decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        advance(100)
+        assertEquals(original.toMutableList().apply { this[1] = 890 }, checkpoint?.collectedCps)
+        assertEquals(400f to 2088f, tapped)
+    }
+
     @Test fun manualRecollectRunsPartialRecoveryResolvesMissingAndCorrelatesLogs() {
         val main = Handler(Looper.getMainLooper())
         val sig = signature(0x11111111)

@@ -938,6 +938,18 @@ internal class BoxReverseAutoScan(
         return page.copy(rows = trimmed, lastTapPoint = nextTap, recover = wrappedRecover)
     }
 
+    // Manual/cached recovery must not extend an unfinished plan with the same
+    // bottom-button row that auto collection deferred. Keep real known rows
+    // and confirmed bottom pages eligible for the existing repair logic.
+    private fun trimRecollectionPage(page: BoxPageResult): BoxPageResult {
+        if (collectionComplete || checkingBottom) return page
+        if (collector.locatePage(page.rows, allowOverrideOccupied = true) != null ||
+            collector.locatePageAllowingMinorConflicts(page.rows, allowOverrideOccupied = true) != null) {
+            return page
+        }
+        return trimBottomButtonRow(page)
+    }
+
     private fun handleBoxPage(rawPage: BoxPageResult, frame: ReaderAutoScan.Frame) {
         pagesScanned++
         recordBoxOcr(rawPage.diagnostics)
@@ -1300,13 +1312,14 @@ internal class BoxReverseAutoScan(
     ) {
         stage = Stage.READING_BOX_PAGE
         handler.postDelayed(captureTimeout, 20_000L)
-        port.readCachedBoxPage { page ->
+        port.readCachedBoxPage { rawPage ->
             if (stage != Stage.READING_BOX_PAGE) return@readCachedBoxPage
             handler.removeCallbacks(captureTimeout)
             if (!port.foreground()) {
                 stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
                 return@readCachedBoxPage
             }
+            val page = rawPage?.let { if (repairEmptyTailOnly) it else trimRecollectionPage(it) }
             val frame = page?.frame
             val currentFrame = port.frame()
             val offset = page?.let { collector.locatePage(it.rows) }
@@ -1535,7 +1548,7 @@ internal class BoxReverseAutoScan(
         busy = true
         beginAttempt("manual_recollect")
         handler.postDelayed(captureTimeout, 20_000L)
-        port.readManualBoxPage { page ->
+        port.readManualBoxPage { rawPage ->
             if (stage != Stage.READING_BOX_PAGE) return@readManualBoxPage
             handler.removeCallbacks(captureTimeout)
             busy = false
@@ -1543,7 +1556,8 @@ internal class BoxReverseAutoScan(
                 stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
                 return@readManualBoxPage
             }
-            recordBoxOcr(page.diagnostics)
+            recordBoxOcr(rawPage.diagnostics)
+            val page = trimRecollectionPage(rawPage)
             val missingBeforeIndices = collectedCps.indices.filter { collectedCps[it] == null && it !in excludedSlots }
             val before = missingBeforeIndices.size
             val latest = page.frame ?: port.frame()
