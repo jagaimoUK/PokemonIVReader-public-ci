@@ -1934,15 +1934,19 @@ internal class BoxReverseAutoScan(
         }
         val expectedCp = if (unboundedReverse || uncollectedPage) null else collectedCps.getOrNull(cpIndex)
         val ordinal = if (unboundedReverse) saved + 1 else collectedCps.size - cpIndex
-        port.hint(
-            if (unboundedReverse) "続きを逆順読取 累計${ordinal}体目"
-            else "逆順読取 $ordinal/${collectedCps.size}体目" + (expectedCp?.let { " (CP$it)" } ?: "")
-        )
-        busy = true
-        handler.postDelayed(captureTimeout, 30_000L)
         val status = if (collectionComplete && !uncollectedPage && !unplacedCurrentPage && expectedCp != null)
             BoxSlotStatus.forReverseCapture(slotStatusEvidence, collectedCps, cpIndex,
                 boxPositionVerified, reopenedBadgeCps, freshBadgeSlots) else null
+        val currentLabel = if (unboundedReverse) "続きを逆順読取 累計${ordinal}体目"
+            else "逆順読取 $ordinal/${collectedCps.size}体目" + (expectedCp?.let { " (CP$it)" } ?: "")
+        val boxLabel = when (status) {
+            ShadowRecognizer.BoxEvidence.SHADOW -> "BOX：シャドウ"
+            ShadowRecognizer.BoxEvidence.PURIFIED -> "BOX：リトレーン"
+            else -> null
+        }
+        port.hint(listOfNotNull(currentLabel, boxLabel, lastSavedLabel?.let { "直前：$it" }).joinToString("\n"))
+        busy = true
+        handler.postDelayed(captureTimeout, 30_000L)
         port.captureBoxDetail(current, recordId, expectedCp, status) { outcome ->
             if (stage != Stage.CAPTURE_DETAIL) return@captureBoxDetail
             val planBadge = slotStatusEvidence[cpIndex]?.badge()
@@ -2011,8 +2015,15 @@ internal class BoxReverseAutoScan(
             saved++
             if (!unboundedReverse && !uncollectedPage) readSlots.add(cpIndex)
             val name = outcome.speciesName?.takeIf { it.isNotBlank() && it != "要確認" }
-            lastSavedLabel = listOfNotNull("${ordinal}体目", name, resolvedCp?.let { "CP$it" }).joinToString("・")
+            val savedStatus = when {
+                outcome.boxStatusReviewOnly -> "区分未確認"
+                outcome.shadowState == ShadowRecognizer.State.SHADOW -> "シャドウ"
+                outcome.shadowState == ShadowRecognizer.State.PURIFIED -> "リトレーン"
+                else -> null
+            }
+            lastSavedLabel = listOfNotNull("${ordinal}体目", name, resolvedCp?.let { "CP$it" }, savedStatus).joinToString("・")
             if (!outcome.boxStatusReviewOnly) port.saved(recordId)
+            port.hint("$currentLabel\n" + if (outcome.boxStatusReviewOnly) "仮保存：$lastSavedLabel" else "保存済み：$lastSavedLabel")
             if (outcome.pendingTagVisible && !outcome.boxStatusReviewOnly) {
                 startUnholdCurrent(current, expectedCp, resolvedCp)
                 if (busy) schedule()

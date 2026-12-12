@@ -61,6 +61,25 @@ internal object ShadowRecognizer {
         }
     }
 
+    /**
+     * BOX auto-read only: an already verified BOX badge wins. If no BOX badge
+     * exists, a usable positive aura sample without opposing normal evidence
+     * is sufficient; keep manual modes, explicit conflicts and ambiguous slots intact.
+     */
+    fun decideBoxCapture(
+        mode: Mode, appraisal: Decision, observed: BoxEvidence?, purifyAction: Boolean,
+        samples: List<Evidence>,
+    ): Decision {
+        val resolved = withBoxStatus(appraisal, observed, purifyAction)
+        if (observed != null || mode != Mode.AUTO || resolved.state != State.UNKNOWN ||
+            purifyAction || samples.any { it.usable && it.normalEvidence }) return resolved
+        if (samples.any { it.usable && it.suggestedShadow }) {
+            return Decision(State.SHADOW, "box_aura_candidate",
+                "BOX自動読み取り：オーラのシャドウ候補を採用（推定）")
+        }
+        return resolved
+    }
+
     fun targetName(name: String, state: State): String =
         if (state == State.SHADOW) "$name (シャドウ)" else name
 

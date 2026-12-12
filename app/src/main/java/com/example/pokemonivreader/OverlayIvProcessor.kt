@@ -25,7 +25,8 @@ internal object OverlayIvProcessor {
                        val speciesName: String? = null,
                        val pendingTagVisible: Boolean = false,
                        val boxStatusReviewOnly: Boolean = false,
-                       val shadowMethod: String? = null)
+                       val shadowMethod: String? = null,
+                       val shadowState: ShadowRecognizer.State? = null)
     internal var worker: java.util.concurrent.Executor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r,"IvReaderStorage").apply { isDaemon=true }
     }
@@ -44,6 +45,7 @@ internal object OverlayIvProcessor {
                 cpOverride: Int? = null,
                 detectPendingTag: Boolean = false,
                 boxStatus: ShadowRecognizer.BoxEvidence? = null,
+                boxReverseCapture: Boolean = false,
                 done: (Outcome) -> Unit) {
         var observedCp: Int? = cpOverride
         var cpFramesTransferred = false
@@ -177,9 +179,13 @@ internal object OverlayIvProcessor {
                     onProgress(Outcome(if(cp==null) "CPを複数フレームで確認中" else "CPを認識しました",false,displayIvText,cp,Phase.CP_READY))
                 }) { ocr ->
                 try {
-                    val appraisal = if (scanModeOverride != null) ReaderShadowControls.decide(scanMode, ocr.purifyAction, shadowProvider())
-                        else ShadowRecognizer.decide(scanMode, ocr.purifyAction, shadowProvider())
-                    val decision = ShadowRecognizer.withBoxStatus(appraisal, boxStatus, ocr.purifyAction)
+                    val samples = shadowProvider()
+                    val appraisal = if (scanModeOverride != null) ReaderShadowControls.decide(scanMode, ocr.purifyAction, samples)
+                        else ShadowRecognizer.decide(scanMode, ocr.purifyAction, samples)
+                    val decision = if (boxReverseCapture)
+                        ShadowRecognizer.decideBoxCapture(scanMode, appraisal, boxStatus, ocr.purifyAction,
+                            samples + aura)
+                        else ShadowRecognizer.withBoxStatus(appraisal, boxStatus, ocr.purifyAction)
                     val shadow = decision.state
                     record.put("gender", genderReading.gender.name)
                     record.put("genderMethod", if (genderReading.gender == GenderRecognizer.Gender.UNKNOWN) "unknown" else "icon")
@@ -338,7 +344,7 @@ internal object OverlayIvProcessor {
                         speciesName = resolvedSpeciesName,
                         pendingTagVisible = ocr.pendingTagVisible,
                         boxStatusReviewOnly = boxStatusUnresolved && evaluation.genderPending.isEmpty() && result.reliable,
-                        shadowMethod = decision.method))
+                        shadowMethod = decision.method, shadowState = shadow))
                 } catch (e: Exception) {
                     record.put("status", "pending")
                     record.put("targets", JSONArray())

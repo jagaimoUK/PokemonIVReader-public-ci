@@ -110,6 +110,7 @@ class BoxReverseAutoScanTest {
         var completed = false
         val seen = mutableListOf<Pair<Int?, ShadowRecognizer.BoxEvidence?>>()
         val confirmed = mutableListOf<String>()
+        val progress = mutableListOf<String>()
         val port = object : BoxReverseAutoScan.Port {
             override fun foreground() = true
             override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), appraisal)
@@ -157,6 +158,7 @@ class BoxReverseAutoScanTest {
                     decision.state.label, true, "1,2,3", cpOverride,
                     if (pending) OverlayIvProcessor.Phase.REVIEW else OverlayIvProcessor.Phase.SAVED,
                     recordId, pendingTagVisible = pending, boxStatusReviewOnly = pending,
+                    shadowState = decision.state,
                 ))
             }
             override fun swipeRight(result: (Boolean) -> Unit) {
@@ -165,7 +167,7 @@ class BoxReverseAutoScanTest {
                 result(true)
             }
             override fun saved(recordId: String) { confirmed += recordId }
-            override fun hint(message: String) = Unit
+            override fun hint(message: String) { progress += message }
         }
         val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, done -> completed = done }
         scan.start()
@@ -181,6 +183,10 @@ class BoxReverseAutoScanTest {
         assertEquals(1, taps)
         assertEquals(4, swipes)
         assertEquals(5, confirmed.size)
+        assertTrue(progress.any { it.contains("BOX：シャドウ") })
+        assertTrue(progress.any { it.contains("保存済み：2体目・CP250・シャドウ") })
+        assertTrue(progress.any { it.contains("直前：2体目・CP250・シャドウ") })
+        assertTrue(progress.any { it.contains("保存済み：3体目・CP300・リトレーン") })
         assertTrue(completed)
     }
 

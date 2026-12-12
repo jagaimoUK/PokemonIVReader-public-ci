@@ -113,6 +113,7 @@ class ScreenCaptureService : Service() {
         val frame: ReaderAutoScan.Frame? = null,
         val done: (OverlayIvProcessor.Outcome) -> Unit,
         val boxStatus: ShadowRecognizer.BoxEvidence? = null,
+        val boxReverseCapture: Boolean = false,
     )
     private val automaticCaptures = java.util.concurrent.ConcurrentHashMap<Long, AutoCapture>()
     @Volatile private var autoReading = false
@@ -487,6 +488,7 @@ class ScreenCaptureService : Service() {
                                     recordIdOverride=automatic?.recordId,
                                     cpOverride=automatic?.cpOverride,
                                     boxStatus=automatic?.boxStatus,
+                                    boxReverseCapture=automatic?.boxReverseCapture == true,
                                     detectPendingTag=automatic!=null,
                                     onCaptured={ releaseCapture(id) },
                                     onProgress={ progress -> main.post {
@@ -1602,7 +1604,7 @@ class ScreenCaptureService : Service() {
             }
             override fun captureBoxDetail(frame: ReaderAutoScan.Frame, recordId: String, cpOverride: Int?,
                                           boxStatus: ShadowRecognizer.BoxEvidence?, result: (OverlayIvProcessor.Outcome) -> Unit) {
-                requestOverlayCapture(AutoCapture(recordId, cpOverride, frame, result, boxStatus))
+                requestOverlayCapture(AutoCapture(recordId, cpOverride, frame, result, boxStatus, boxReverseCapture = true))
             }
             override fun readOpenIndividualCp(result: (Int?) -> Unit) = control.readOpenIndividualCp(result)
             override fun reviewBoxCps(review: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
