@@ -110,6 +110,7 @@ class BoxReverseAutoScanTest {
         var completed = false
         val seen = mutableListOf<Pair<Int?, ShadowRecognizer.BoxEvidence?>>()
         val confirmed = mutableListOf<String>()
+        val progress = mutableListOf<String>()
         val port = object : BoxReverseAutoScan.Port {
             override fun foreground() = true
             override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), appraisal)
@@ -127,7 +128,11 @@ class BoxReverseAutoScanTest {
             override fun recaptureBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
                 recaptures++
                 val statuses = BoxSlotStatus.observe(fullRows) { slot ->
-                    if (slot == BoxGridCpReader.Slot(0, 2)) setOf(BoxSlotStatus.PURIFIED) else emptySet()
+                    when (slot) {
+                        BoxGridCpReader.Slot(0, 2) -> setOf(BoxSlotStatus.PURIFIED)
+                        BoxGridCpReader.Slot(0, 0) -> setOf(BoxSlotStatus.SHADOW)
+                        else -> emptySet()
+                    }
                 }
                 result(BoxReverseAutoScan.BoxPageResult(fullRows, 500f to 355f, statuses = statuses))
             }
@@ -157,6 +162,7 @@ class BoxReverseAutoScanTest {
                     decision.state.label, true, "1,2,3", cpOverride,
                     if (pending) OverlayIvProcessor.Phase.REVIEW else OverlayIvProcessor.Phase.SAVED,
                     recordId, pendingTagVisible = pending, boxStatusReviewOnly = pending,
+                    shadowState = decision.state,
                 ))
             }
             override fun swipeRight(result: (Boolean) -> Unit) {
@@ -165,7 +171,7 @@ class BoxReverseAutoScanTest {
                 result(true)
             }
             override fun saved(recordId: String) { confirmed += recordId }
-            override fun hint(message: String) = Unit
+            override fun hint(message: String) { progress += message }
         }
         val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, done -> completed = done }
         scan.start()
@@ -175,12 +181,17 @@ class BoxReverseAutoScanTest {
             250 to ShadowRecognizer.BoxEvidence.SHADOW,
             300 to ShadowRecognizer.BoxEvidence.PURIFIED,
             400 to ShadowRecognizer.BoxEvidence.SHADOW,
-            500 to null,
+            500 to ShadowRecognizer.BoxEvidence.SHADOW,
         ), seen)
         assertEquals(1, recaptures)
         assertEquals(1, taps)
         assertEquals(4, swipes)
         assertEquals(5, confirmed.size)
+        assertTrue(progress.any { it.contains("BOX：シャドウ") })
+        assertTrue(progress.any { it.contains("保存済み：2体目・CP250・シャドウ") })
+        assertTrue(progress.any { it.contains("直前：2体目・CP250・シャドウ") })
+        assertTrue(progress.any { it.contains("保存済み：3体目・CP300・リトレーン") })
+        assertTrue(progress.any { it.contains("保存済み：5体目・CP500・シャドウ") })
         assertTrue(completed)
     }
 
@@ -862,6 +873,13 @@ class BoxReverseAutoScanTest {
         var cachedReads = 0
         var resets = 0
         var boxStatusEvidence = emptyMap<BoxGridCpReader.Slot, Set<BoxSlotStatus>>()
+        val savedStatusEdits = mutableListOf<Triple<BoxReverseAutoScan.SavedSlotRecord, BoxSlotStatus, Boolean>>()
+        var statusUpdateAllowed = true
+        override fun updateSavedStatus(record: BoxReverseAutoScan.SavedSlotRecord, status: BoxSlotStatus, manual: Boolean): Boolean {
+            if (!statusUpdateAllowed) return false
+            savedStatusEdits += Triple(record, status, manual)
+            return true
+        }
 
         override fun foreground() = true
         override fun frame() = ReaderAutoScan.Frame(signature, SystemClock.elapsedRealtime(), false)
@@ -957,6 +975,68 @@ class BoxReverseAutoScanTest {
         assertNull(port.review!!.badgeLabel(0))
         assertNull(port.review!!.badgeLabel(2))
         resumed.cancel()
+    }
+
+    @Test fun explicitStatusRereadAndManualEditKeepCpPlanAndDoNotStartIv() {
+        val port = PartialBoxPort()
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        scan.start()
+        advance(50)
+        val original = port.checkpoint!!.collectedCps
+        val recaptures = port.recaptures
+        val selected = BoxGridCpReader.Slot(0, 0)
+        port.boxStatusEvidence = mapOf(
+            selected to setOf(BoxSlotStatus.SHADOW),
+            BoxGridCpReader.Slot(0, 2) to setOf(BoxSlotStatus.PURIFIED))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.RecollectStatus(0))
+        assertEquals(1, port.manualReads)
+        assertEquals(recaptures, port.recaptures)
+        assertEquals(original, port.checkpoint!!.collectedCps)
+        assertEquals("🔥", port.review!!.badgeLabel(0))
+        assertNull(port.review!!.badgeLabel(2))
+        assertEquals(0, port.taps)
+
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.SetStatus(0, BoxSlotStatus.NORMAL))
+        assertEquals(BoxSlotStatus.NORMAL, port.checkpoint!!.slotStatuses[0]?.manualStatus)
+        assertNull(port.review!!.badgeLabel(0))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.SetStatus(0, BoxSlotStatus.PURIFIED))
+        assertEquals("✦", port.review!!.badgeLabel(0))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.SetStatus(0, BoxSlotStatus.UNKNOWN))
+        assertNull(port.checkpoint!!.slotStatuses[0])
+        assertEquals(original, port.checkpoint!!.collectedCps)
+        assertEquals(1, port.manualReads)
+        assertEquals(0, port.taps)
+        scan.cancel()
+    }
+
+    @Test fun completedBoxStatusReviewUpdatesOnlyLinkedRecordAndRetainsAllReadSlots() {
+        val port = PartialBoxPort().apply {
+            rows = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, 300), 100))
+            manualRows = rows
+        }
+        val link = BoxReverseAutoScan.SavedSlotRecord(500, "history-500")
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        scan.start(BoxReverseAutoScan.ResumeState(listOf(500, 400, 300), -1, 3,
+            collectingCps = true, collectionComplete = true, readSlots = setOf(0, 1, 2),
+            savedRecords = mapOf(0 to link)))
+        assertEquals(setOf(0), port.review!!.savedRecordSlots)
+        port.boxStatusEvidence = mapOf(BoxGridCpReader.Slot(0, 0) to setOf(BoxSlotStatus.SHADOW))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.RecollectStatus(0))
+        assertEquals(listOf(Triple(link, BoxSlotStatus.SHADOW, false)), port.savedStatusEdits)
+        assertEquals("🔥", port.review!!.badgeLabel(0))
+        assertEquals(setOf(0, 1, 2), port.checkpoint!!.readSlots)
+        port.statusUpdateAllowed = false
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.SetStatus(0, BoxSlotStatus.NORMAL))
+        assertEquals("🔥", port.review!!.badgeLabel(0))
+        port.statusUpdateAllowed = true
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.SetStatus(0, BoxSlotStatus.PURIFIED))
+        assertEquals(Triple(link, BoxSlotStatus.PURIFIED, true), port.savedStatusEdits.last())
+        assertEquals("✦", port.review!!.badgeLabel(0))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.SetStatus(1, BoxSlotStatus.NORMAL))
+        assertEquals(2, port.savedStatusEdits.size)
+        assertEquals(0, port.taps)
+        assertEquals(1, port.manualReads)
+        scan.cancel()
     }
 
     @Test fun stateEvidenceRequiresAPositiveAndUnambiguousObservationInTheCpFrame() {

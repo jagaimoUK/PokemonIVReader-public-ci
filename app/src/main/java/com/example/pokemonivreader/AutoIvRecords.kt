@@ -258,6 +258,41 @@ internal object AutoIvRecords {
         } catch (_: Exception) { emptyList() }
     }
 
+    /** Snapshot the stored states in one read; ambiguous/deleted records are not displayed as confirmed. */
+    fun boxSavedStatuses(context: Context, links: Map<Int, Pair<String, Int>>): Map<Int, ShadowRecognizer.State> = synchronized(lock) {
+        runCatching {
+            val entries = records(context)
+            val byId = (0 until entries.length()).mapNotNull { entries.optJSONObject(it) }.groupBy { it.optString("recordId") }
+            links.mapNotNull { (slot, link) ->
+                val item = byId[link.first]?.singleOrNull()?.takeIf { it.optInt("cp") == link.second } ?: return@mapNotNull null
+                val state = ShadowRecognizer.State.fromStored(item.optString("shadowState"))
+                slot to state
+            }.toMap()
+        }.getOrDefault(emptyMap())
+    }
+
+    /** Update a previously linked BOX record, not another history row with the same CP. */
+    fun updateBoxStatus(context: Context, recordId: String, cp: Int, state: ShadowRecognizer.State, manual: Boolean): Boolean = synchronized(lock) {
+        try {
+            if (recordId.isBlank() || cp <= 0) return@synchronized false
+            val entries = records(context)
+            val matches = (0 until entries.length()).filter { entries.optJSONObject(it)?.optString("recordId") == recordId }
+            val index = matches.singleOrNull() ?: return@synchronized false
+            val item = entries.getJSONObject(index)
+            if (item.optInt("cp") != cp || !item.optBoolean("recognitionReady")) return@synchronized false
+            val current = ShadowRecognizer.State.fromStored(item.optString("shadowState"))
+            if (!manual && (state !in setOf(ShadowRecognizer.State.SHADOW, ShadowRecognizer.State.PURIFIED) ||
+                item.optString("shadowMethod") == "manual" ||
+                current !in setOf(ShadowRecognizer.State.UNKNOWN, ShadowRecognizer.State.NORMAL))) return@synchronized false
+            item.put("shadowState", state.name)
+            item.put("shadowMethod", if (manual) "manual" else "box_status_reread")
+            item.put("shadowDecision", if (manual) "BOXから手動で${state.label}に変更" else "BOX再読み取りで${state.label}を確認")
+            refresh(context, item)
+            entries.put(index, item)
+            prefs(context).edit().putString(KEY, entries.toString()).commit()
+        } catch (_: Exception) { false }
+    }
+
     /** Index fallback is for old records lacking UUIDs; verify identity before mutation. */
     fun setShadow(context: Context, index: Int, row: Row, state: ShadowRecognizer.State): Boolean = synchronized(lock) {
         try {

@@ -35,6 +35,36 @@ class BoxReverseCheckpointTest {
         assertTrue(checkpoint.load()!!.slotStatuses.isEmpty())
     }
 
+    @Test fun manuallyConfirmedNormalAndShadowRoundTrip() {
+        val normal = BoxSlotStatus.Observation(500, emptySet(), BoxSlotStatus.NORMAL)
+        val shadow = BoxSlotStatus.Observation(400, emptySet(), BoxSlotStatus.SHADOW)
+        val state = BoxReverseCheckpoint.State(listOf(500, 400), 1, 0,
+            slotStatuses = mapOf(0 to normal, 1 to shadow))
+        assertTrue(checkpoint.save(state))
+        assertEquals(state.slotStatuses, checkpoint.load()!!.slotStatuses)
+        assertEquals(ShadowRecognizer.BoxEvidence.MANUAL_NORMAL, normal.badge())
+        assertEquals(ShadowRecognizer.BoxEvidence.SHADOW, shadow.badge())
+        assertNull(BoxSlotStatus.Observation(500, setOf(BoxSlotStatus.NORMAL)).badge())
+    }
+
+    @Test fun completedReviewKeepsExactLinksWithoutEvictingRecoveryArchives() {
+        val archived = BoxReverseCheckpoint.State(listOf(200, 300), 1, 0)
+        assertTrue(checkpoint.archive(archived))
+        val link = BoxReverseAutoScan.SavedSlotRecord(500, "record-500")
+        val state = BoxReverseCheckpoint.State(listOf(500, 400, 400), -1, 3,
+            collectingCps = true, readSlots = setOf(0, 1, 2),
+            savedRecords = mapOf(0 to link, 1 to BoxReverseAutoScan.SavedSlotRecord(400, "duplicate-cp")))
+        assertTrue(checkpoint.saveCompletedReview(state))
+        val loaded = checkpoint.loadCompletedReview()!!
+        assertEquals(mapOf(0 to link), loaded.savedRecords)
+        assertEquals(loaded.savedRecords, loaded.toResumeState().savedRecords)
+        assertEquals(archived, checkpoint.loadArchived())
+        assertTrue(checkpoint.clear())
+        assertEquals(loaded, checkpoint.loadCompletedReview())
+        assertTrue(BoxReverseAutoScan.validateSavedRecords(listOf(500, 600), setOf(0, 1),
+            mapOf(0 to link, 1 to BoxReverseAutoScan.SavedSlotRecord(600, "record-500"))).isEmpty())
+    }
+
     @Test fun roundTripsNullableCpsAndTapPoint() {
         val state = BoxReverseCheckpoint.State(
             collectedCps = listOf(1500, null, 400),

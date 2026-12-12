@@ -7,12 +7,18 @@ internal enum class BoxSlotStatus(val label: String) {
     PURIFIED("リトレーン済み"),
     UNKNOWN("判定不能");
 
-    data class Observation(val cp: Int, val evidence: Set<BoxSlotStatus>) {
+    data class Observation(
+        val cp: Int, val evidence: Set<BoxSlotStatus>,
+        val manualStatus: BoxSlotStatus? = null,
+    ) {
         val hint: BoxSlotStatus
-            get() = evidence.singleOrNull() ?: UNKNOWN
+            get() = manualStatus ?: evidence.singleOrNull() ?: UNKNOWN
 
         fun badge(): ShadowRecognizer.BoxEvidence? =
             when {
+                manualStatus == NORMAL -> ShadowRecognizer.BoxEvidence.MANUAL_NORMAL
+                manualStatus == SHADOW -> ShadowRecognizer.BoxEvidence.SHADOW
+                manualStatus == PURIFIED -> ShadowRecognizer.BoxEvidence.PURIFIED
                 SHADOW in evidence && PURIFIED in evidence -> ShadowRecognizer.BoxEvidence.CONFLICT
                 SHADOW in evidence -> ShadowRecognizer.BoxEvidence.SHADOW
                 PURIFIED in evidence -> ShadowRecognizer.BoxEvidence.PURIFIED
@@ -20,7 +26,12 @@ internal enum class BoxSlotStatus(val label: String) {
             }
 
         fun withEarlier(earlier: Observation?): Observation =
-            if (earlier?.cp == cp) copy(evidence = evidence + earlier.evidence) else this
+            when {
+                earlier?.cp != cp -> this
+                manualStatus != null -> this
+                earlier.manualStatus != null -> earlier
+                else -> copy(evidence = evidence + earlier.evidence)
+            }
     }
 
     companion object {

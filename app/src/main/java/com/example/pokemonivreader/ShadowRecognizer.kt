@@ -23,7 +23,7 @@ internal object ShadowRecognizer {
     data class Evidence(val suggestedShadow: Boolean, val diagnostic: String,
                         val normalEvidence: Boolean = false, val usable: Boolean = false)
     data class Decision(val state: State, val method: String, val diagnostic: String)
-    enum class BoxEvidence { SHADOW, PURIFIED, CONFLICT, AMBIGUOUS_SLOT }
+    enum class BoxEvidence { SHADOW, PURIFIED, CONFLICT, AMBIGUOUS_SLOT, MANUAL_NORMAL }
 
     fun decide(mode: Mode, purify: Boolean, samples: List<Evidence>): Decision {
         if (purify && mode == Mode.NORMAL_ONLY)
@@ -51,13 +51,38 @@ internal object ShadowRecognizer {
         }
         // Aura votes are estimates: only a positive action label or conflicting BOX
         // badges can contradict a verified BOX classification.
-        if (observed == BoxEvidence.CONFLICT || (observed == BoxEvidence.PURIFIED && purifyAction)) {
+        if (observed == BoxEvidence.CONFLICT ||
+            ((observed == BoxEvidence.PURIFIED || observed == BoxEvidence.MANUAL_NORMAL) && purifyAction)) {
             return Decision(State.UNKNOWN, "box_status_conflict", "BOXの区分証拠が矛盾しているため未確認として保存")
         }
+        if (observed == BoxEvidence.MANUAL_NORMAL) {
+            return Decision(State.NORMAL_CONFIRMED, "box_manual_normal", "BOX枠の通常区分を手動確認")
+        }
         return if (observed == BoxEvidence.PURIFIED) {
-            Decision(State.PURIFIED, "box_purified_badge", "同一スキャンのBOX枠でリトレーン済みマークを検出")
+            Decision(State.PURIFIED, "box_purified_badge", "同一スキャンのBOX枠でリトレーン済みマークを確認")
         } else {
-            Decision(State.SHADOW, "box_shadow_badge", "同一スキャンのBOX枠でシャドウマークを検出")
+            Decision(State.SHADOW, "box_shadow_badge", "同一スキャンのBOX枠でシャドウマークを確認")
+        }
+    }
+
+    /**
+     * BOX classification needs only the verified badge, not an aura vote.
+     * Absence of a badge is not positive evidence of a normal individual.
+     * Retain explicit fixed mode choices when no badge exists.
+     */
+    fun decideBoxCapture(mode: Mode, observed: BoxEvidence?, purifyAction: Boolean): Decision {
+        val unknown = Decision(State.UNKNOWN, "box_no_badge",
+            "BOXの区分マーク未検出：区分未確認として保存")
+        if (observed != null) {
+            // Do not use the detail aura or action to promote an ambiguous slot.
+            // Preserve a positive contradictory action for a purified badge.
+            return withBoxStatus(unknown, observed,
+                (observed == BoxEvidence.PURIFIED || observed == BoxEvidence.MANUAL_NORMAL) && purifyAction)
+        }
+        return when (mode) {
+            Mode.NORMAL_ONLY -> Decision(State.NORMAL, "manual", "手動で通常に指定")
+            Mode.SHADOW_ONLY -> Decision(State.SHADOW, "manual", "手動でシャドウに指定")
+            Mode.AUTO -> unknown
         }
     }
 
