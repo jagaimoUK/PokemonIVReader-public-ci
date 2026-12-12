@@ -11,23 +11,36 @@ internal enum class BoxSlotStatus(val label: String) {
         val hint: BoxSlotStatus
             get() = evidence.singleOrNull() ?: UNKNOWN
 
-        fun appraisalMarkers(expectedCp: Int?): Set<ShadowRecognizer.State> {
-            if (cp != expectedCp) return emptySet()
-            return buildSet {
-                if (SHADOW in evidence) add(ShadowRecognizer.State.SHADOW)
-                if (PURIFIED in evidence) add(ShadowRecognizer.State.PURIFIED)
+        fun badge(): ShadowRecognizer.BoxEvidence? =
+            when {
+                SHADOW in evidence && PURIFIED in evidence -> ShadowRecognizer.BoxEvidence.CONFLICT
+                SHADOW in evidence -> ShadowRecognizer.BoxEvidence.SHADOW
+                PURIFIED in evidence -> ShadowRecognizer.BoxEvidence.PURIFIED
+                else -> null
             }
-        }
 
         fun withEarlier(earlier: Observation?): Observation =
             if (earlier?.cp == cp) copy(evidence = evidence + earlier.evidence) else this
     }
 
     companion object {
-        fun forReverseCapture(observed: Observation?, cps: List<Int?>, index: Int): Observation? {
+        fun forReverseCapture(
+            observations: Map<Int, Observation>,
+            cps: List<Int?>,
+            index: Int,
+        ): ShadowRecognizer.BoxEvidence? {
             val expected = cps.getOrNull(index) ?: return null
-            // CP is used only to reject ambiguous sequences, never to look up a different slot.
-            return observed?.takeIf { it.cp == expected && cps.count { cp -> cp == expected } == 1 }
+            if (observations.isEmpty()) return null
+            if (cps.indexOf(expected) != cps.lastIndexOf(expected)) {
+                // A badge in this group makes a fixed-mode guess unsafe for either slot.
+                // The CP can veto a classification, but cannot supply one from another slot.
+                return ShadowRecognizer.BoxEvidence.AMBIGUOUS_SLOT.takeIf {
+                    observations.any { (slot, observed) ->
+                        observed.cp == expected && cps.getOrNull(slot) == expected && observed.badge() != null
+                    }
+                }
+            }
+            return observations[index]?.takeIf { it.cp == expected }?.badge()
         }
         // A detector supplies positive evidence for this card only. A missing
         // marker is insufficient evidence for NORMAL.

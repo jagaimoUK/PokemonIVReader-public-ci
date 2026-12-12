@@ -32,7 +32,6 @@ internal class BoxReverseAutoScan(
         val capturedAtMs: Long,
         val slotTargetRects: Map<Pair<Int, Int>, FloatArray>,
         val slotLabelRects: Map<Pair<Int, Int>, FloatArray>,
-        val statuses: Map<BoxGridCpReader.Slot, BoxSlotStatus.Observation> = emptyMap(),
     )
 
     data class BoxAttemptLog(
@@ -61,6 +60,7 @@ internal class BoxReverseAutoScan(
         val diagnostics: List<String> = emptyList(),
         val referenceSnapshot: BoxReferenceSnapshot? = null,
         val bottomButtonZoneY: Int = Int.MAX_VALUE,
+        val statuses: Map<BoxGridCpReader.Slot, BoxSlotStatus.Observation> = emptyMap(),
     )
     data class ResumeState(
         val collectedCps: List<Int?>,
@@ -162,7 +162,7 @@ internal class BoxReverseAutoScan(
         fun captureDetail(frame: ReaderAutoScan.Frame, recordId: String, cpOverride: Int?,
                           result: (OverlayIvProcessor.Outcome) -> Unit) = capture(recordId, cpOverride, result)
         fun captureBoxDetail(frame: ReaderAutoScan.Frame, recordId: String, cpOverride: Int?,
-                             observation: BoxSlotStatus.Observation?, result: (OverlayIvProcessor.Outcome) -> Unit) =
+                             boxStatus: ShadowRecognizer.BoxEvidence?, result: (OverlayIvProcessor.Outcome) -> Unit) =
             captureDetail(frame, recordId, cpOverride, result)
         fun recaptureBoxPage(result: (BoxPageResult) -> Unit) = readBoxPage(result)
         fun readManualBoxPage(result: (BoxPageResult) -> Unit) = readBoxPage(result)
@@ -1130,22 +1130,24 @@ internal class BoxReverseAutoScan(
         slotStatusEvidence.keys.retainAll(collectedCps.indices)
         slotStatusEvidence.entries.removeAll { (index, observation) -> collectedCps[index] != observation.cp }
         val snap = page.referenceSnapshot
-        if (snap != null && offset != null) {
+        if (offset != null) {
             for (row in page.rows.indices) {
                 for (col in 0..2) {
                     val idx = (offset + row) * 3 + col
-                    val target = snap.slotTargetRects[row to col]
-                    val label = snap.slotLabelRects[row to col]
-                    if (idx !in collectedCps.indices || target == null || label == null) continue
+                    if (idx !in collectedCps.indices) continue
                     val cp = collectedCps[idx]
-                    val observed = snap.statuses[BoxGridCpReader.Slot(row, col)]
+                    val observed = page.statuses[BoxGridCpReader.Slot(row, col)]
                         ?.takeIf { it.cp == cp && it.cp == page.rows[row].cps.getOrNull(col) }
                     val hint = observed?.takeIf { it.evidence.isNotEmpty() }?.let {
                         it.withEarlier(slotStatusEvidence[idx]).also { combined ->
                             slotStatusEvidence[idx] = combined
                         }
                     }
-                    slotReferences[idx] = BoxSlotReference(snap.imagePath, target, label, snap.capturedAtMs, hint)
+                    val target = snap?.slotTargetRects?.get(row to col)
+                    val label = snap?.slotLabelRects?.get(row to col)
+                    if (snap != null && target != null && label != null) {
+                        slotReferences[idx] = BoxSlotReference(snap.imagePath, target, label, snap.capturedAtMs, hint)
+                    }
                 }
             }
         }
@@ -1178,9 +1180,12 @@ internal class BoxReverseAutoScan(
                         val cp = fresh.rows[row].cps.getOrNull(column) ?: continue
                         mergedRows[row] = mergedRows[row].fill(column, cp)
                     }
-                    usePage(page.copy(rows = mergedRows, selection = fresh.selection, cardTapPoint = { row, column ->
-                        page.cardTapPoint(row, column) ?: fresh.cardTapPoint(row, column)
-                    }), latest, offset)
+                    usePage(page.copy(
+                        rows = mergedRows,
+                        selection = fresh.selection,
+                        cardTapPoint = { row, column -> page.cardTapPoint(row, column) ?: fresh.cardTapPoint(row, column) },
+                        statuses = page.statuses + fresh.statuses.filterKeys { it in missing },
+                    ), latest, offset)
                     recordBoxOcr(listOf("recapture_applied=$applied"))
                 } else {
                     recordBoxOcr(listOf("recapture_rejected=$mismatch"))
@@ -1828,7 +1833,7 @@ internal class BoxReverseAutoScan(
         busy = true
         handler.postDelayed(captureTimeout, 30_000L)
         val status = if (collectionComplete && !uncollectedPage && !unplacedCurrentPage && expectedCp != null)
-            BoxSlotStatus.forReverseCapture(slotStatusEvidence[cpIndex], collectedCps, cpIndex) else null
+            BoxSlotStatus.forReverseCapture(slotStatusEvidence, collectedCps, cpIndex) else null
         port.captureBoxDetail(current, recordId, expectedCp, status) { outcome ->
             if (stage != Stage.CAPTURE_DETAIL) return@captureBoxDetail
             handler.removeCallbacks(captureTimeout)
@@ -1842,7 +1847,7 @@ internal class BoxReverseAutoScan(
                 cpIndex in collectedCps.indices) {
                 collectedCps = collectedCps.toMutableList().apply { this[cpIndex] = resolvedCp }
             }
-            if (outcome.phase != OverlayIvProcessor.Phase.SAVED) {
+            if (outcome.phase != OverlayIvProcessor.Phase.SAVED && !outcome.boxStatusReviewOnly) {
                 val canReviewImmediately = !autoPendingAfterReview &&
                     outcome.phase == OverlayIvProcessor.Phase.REVIEW &&
                     outcome.recordId.isNotBlank() &&
@@ -1883,16 +1888,17 @@ internal class BoxReverseAutoScan(
                 if (busy) schedule()
                 return@captureBoxDetail
             }
+            val resultLabel = if (outcome.boxStatusReviewOnly) "BOX_STATUS_PENDING" else "SAVED"
             captureHistory.add(
                 "#${captureHistory.size + 1} (idx=${if (unboundedReverse) "OCR" else cpIndex.toString()}): " +
-                    "割当=${expectedCp?.let { "CP$it" } ?: "OCR"} -> SAVED(結果=${outcome.displayCp?.let { "CP$it" } ?: "未認識"})"
+                    "割当=${expectedCp?.let { "CP$it" } ?: "OCR"} -> $resultLabel(結果=${outcome.displayCp?.let { "CP$it" } ?: "未認識"})"
             )
             saved++
             if (!unboundedReverse && !uncollectedPage) readSlots.add(cpIndex)
             val name = outcome.speciesName?.takeIf { it.isNotBlank() && it != "要確認" }
             lastSavedLabel = listOfNotNull("${ordinal}体目", name, resolvedCp?.let { "CP$it" }).joinToString("・")
-            port.saved(recordId)
-            if (outcome.pendingTagVisible) {
+            if (!outcome.boxStatusReviewOnly) port.saved(recordId)
+            if (outcome.pendingTagVisible && !outcome.boxStatusReviewOnly) {
                 startUnholdCurrent(current, expectedCp, resolvedCp)
                 if (busy) schedule()
             } else {

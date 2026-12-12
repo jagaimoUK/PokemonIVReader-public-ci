@@ -112,7 +112,7 @@ class ScreenCaptureService : Service() {
         val cpOverride: Int? = null,
         val frame: ReaderAutoScan.Frame? = null,
         val done: (OverlayIvProcessor.Outcome) -> Unit,
-        val boxStatus: BoxSlotStatus.Observation? = null,
+        val boxStatus: ShadowRecognizer.BoxEvidence? = null,
     )
     private val automaticCaptures = java.util.concurrent.ConcurrentHashMap<Long, AutoCapture>()
     @Volatile private var autoReading = false
@@ -486,7 +486,7 @@ class ScreenCaptureService : Service() {
                                     scanModeOverride=capturedShadowMode,
                                     recordIdOverride=automatic?.recordId,
                                     cpOverride=automatic?.cpOverride,
-                                    boxStatus=automatic?.let { it.boxStatus?.appraisalMarkers(it.cpOverride) }.orEmpty(),
+                                    boxStatus=automatic?.boxStatus,
                                     detectPendingTag=automatic!=null,
                                     onCaptured={ releaseCapture(id) },
                                     onProgress={ progress -> main.post {
@@ -1599,8 +1599,8 @@ class ScreenCaptureService : Service() {
                 requestOverlayCapture(AutoCapture(recordId, cpOverride, frame, result))
             }
             override fun captureBoxDetail(frame: ReaderAutoScan.Frame, recordId: String, cpOverride: Int?,
-                                          observation: BoxSlotStatus.Observation?, result: (OverlayIvProcessor.Outcome) -> Unit) {
-                requestOverlayCapture(AutoCapture(recordId, cpOverride, frame, result, observation))
+                                          boxStatus: ShadowRecognizer.BoxEvidence?, result: (OverlayIvProcessor.Outcome) -> Unit) {
+                requestOverlayCapture(AutoCapture(recordId, cpOverride, frame, result, boxStatus))
             }
             override fun readOpenIndividualCp(result: (Int?) -> Unit) = control.readOpenIndividualCp(result)
             override fun reviewBoxCps(review: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
@@ -1982,18 +1982,15 @@ class ScreenCaptureService : Service() {
                 fun clamp(point: Pair<Float, Float>?): Pair<Float, Float>? = point?.let { (tx, ty) ->
                     tx to ty.coerceIn(t + 10f, (b + topPad).coerceAtMost(height - 10).toFloat())
                 }
-                val snapshot = refSnapshot?.let { reference ->
-                    val gridWidth = r - l
-                    val buttonTop = ((height * .84f).roundToInt() - ocrTop).coerceAtLeast(0)
-                    val visibleGrid = Rect(0, t - ocrTop, gridWidth, minOf(b - ocrTop, buttonTop))
-                    val statuses = BoxSlotStatus.observe(resultRows) { slot ->
-                        BoxStatusBadge.detect(
-                            BoxGridCpReader.columnEdge(slot.column, gridWidth),
-                            BoxGridCpReader.columnEdge(slot.column + 1, gridWidth),
-                            resultRows[slot.row].centerY, visibleGrid, obscured,
-                        ) { x, y -> scanBitmap.getPixel(l + x, y) }
-                    }
-                    reference.copy(statuses = statuses)
+                val gridWidth = r - l
+                val buttonTop = ((height * .84f).roundToInt() - ocrTop).coerceAtLeast(0)
+                val visibleGrid = Rect(0, t - ocrTop, gridWidth, minOf(b - ocrTop, buttonTop))
+                val statuses = BoxSlotStatus.observe(resultRows) { slot ->
+                    BoxStatusBadge.detect(
+                        BoxGridCpReader.columnEdge(slot.column, gridWidth),
+                        BoxGridCpReader.columnEdge(slot.column + 1, gridWidth),
+                        resultRows[slot.row].centerY, visibleGrid, obscured,
+                    ) { x, y -> scanBitmap.getPixel(l + x, y) }
                 }
                 return BoxReverseAutoScan.BoxPageResult(
                     resultRows, clamp(BoxGridCpReader.lastCardTapPoint(resultRows, ocrBounds)), selection,
@@ -2003,8 +2000,9 @@ class ScreenCaptureService : Service() {
                     rowTolerance = ((r - l) * .025f).roundToInt().coerceAtLeast(3),
                     frame = frame,
                     diagnostics = details,
-                    referenceSnapshot = snapshot,
-                    bottomButtonZoneY = ((height * 0.84f).roundToInt() - ocrTop).coerceAtLeast(0),
+                    referenceSnapshot = refSnapshot,
+                    bottomButtonZoneY = buttonTop,
+                    statuses = statuses,
                 )
             }
             main.post {

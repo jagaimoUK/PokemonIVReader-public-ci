@@ -23,7 +23,8 @@ internal object OverlayIvProcessor {
                        val formCandidates: List<Pair<String,String>> = emptyList(),
                        val cpMissing: Boolean = false,
                        val speciesName: String? = null,
-                       val pendingTagVisible: Boolean = false)
+                       val pendingTagVisible: Boolean = false,
+                       val boxStatusReviewOnly: Boolean = false)
     internal var worker: java.util.concurrent.Executor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r,"IvReaderStorage").apply { isDaemon=true }
     }
@@ -41,7 +42,7 @@ internal object OverlayIvProcessor {
                 recordIdOverride: String? = null,
                 cpOverride: Int? = null,
                 detectPendingTag: Boolean = false,
-                boxStatus: Set<ShadowRecognizer.State> = emptySet(),
+                boxStatus: ShadowRecognizer.BoxEvidence? = null,
                 done: (Outcome) -> Unit) {
         var observedCp: Int? = cpOverride
         var cpFramesTransferred = false
@@ -177,7 +178,7 @@ internal object OverlayIvProcessor {
                 try {
                     val appraisal = if (scanModeOverride != null) ReaderShadowControls.decide(scanMode, ocr.purifyAction, shadowProvider())
                         else ShadowRecognizer.decide(scanMode, ocr.purifyAction, shadowProvider())
-                    val decision = ShadowRecognizer.withBoxStatus(appraisal, scanMode, boxStatus)
+                    val decision = ShadowRecognizer.withBoxStatus(appraisal, scanMode, boxStatus, ocr.purifyAction)
                     val shadow = decision.state
                     record.put("gender", genderReading.gender.name)
                     record.put("genderMethod", if (genderReading.gender == GenderRecognizer.Gender.UNKNOWN) "unknown" else "icon")
@@ -300,13 +301,23 @@ internal object OverlayIvProcessor {
                     if (!saved) {
                         return@recognize finish(Outcome("$ivText / 正式登録への更新に失敗", false, displayIvText, speciesName = resolvedSpeciesName))
                     }
+                    val boxStatusUnresolved = boxStatus != null && shadow == ShadowRecognizer.State.UNKNOWN
                     val eligible = evaluation.eligible.joinToString("、")
-                        .ifEmpty { catalog.rankingProblem.ifBlank { if (shadow == ShadowRecognizer.State.UNKNOWN) "判定が不一致のため再読取してください" else if (RankingEligibility.get(context).mode == RankingEligibility.Mode.ALL_SPECIES) "CP1500以下の候補なし" else "総合70以上・CP1500以下の候補なし" } }
+                        .ifEmpty {
+                            catalog.rankingProblem.ifBlank {
+                                when {
+                                    boxStatusUnresolved -> decision.diagnostic
+                                    shadow == ShadowRecognizer.State.UNKNOWN -> "判定が不一致のため再読取してください"
+                                    RankingEligibility.get(context).mode == RankingEligibility.Mode.ALL_SPECIES -> "CP1500以下の候補なし"
+                                    else -> "総合70以上・CP1500以下の候補なし"
+                                }
+                            }
+                        }
                     val uncertain = if (evaluation.borderline.isNotEmpty()) {
                         " / 判定保留:${evaluation.borderline.joinToString("、")}" 
                     } else ""
                     val sexNote = if (evaluation.genderPending.isNotEmpty()) " / 性別条件の未確認あり" else ""
-                    val shadowLabel = if (shadow == ShadowRecognizer.State.UNKNOWN) "再読取が必要" else shadow.label
+                    val shadowLabel = if (shadow == ShadowRecognizer.State.UNKNOWN && !boxStatusUnresolved) "再読取が必要" else shadow.label
                     finish(Outcome("$ivText | ${species.displayName} CP${effectiveCp} [$shadowLabel]$tallestLabel → $eligible$uncertain$sexNote", true,
                             OverlayEligibilityBadge.decorate(
                                 displayIvText,
@@ -324,7 +335,8 @@ internal object OverlayIvProcessor {
                             ), effectiveCp,
                         if(shadow==ShadowRecognizer.State.UNKNOWN || evaluation.genderPending.isNotEmpty() || !result.reliable) Phase.REVIEW else Phase.SAVED,
                         speciesName = resolvedSpeciesName,
-                        pendingTagVisible = ocr.pendingTagVisible))
+                        pendingTagVisible = ocr.pendingTagVisible,
+                        boxStatusReviewOnly = boxStatusUnresolved && evaluation.genderPending.isEmpty() && result.reliable))
                 } catch (e: Exception) {
                     record.put("status", "pending")
                     record.put("targets", JSONArray())

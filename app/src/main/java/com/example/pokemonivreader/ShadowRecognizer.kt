@@ -23,6 +23,7 @@ internal object ShadowRecognizer {
     data class Evidence(val suggestedShadow: Boolean, val diagnostic: String,
                         val normalEvidence: Boolean = false, val usable: Boolean = false)
     data class Decision(val state: State, val method: String, val diagnostic: String)
+    enum class BoxEvidence { SHADOW, PURIFIED, CONFLICT, AMBIGUOUS_SLOT }
 
     fun decide(mode: Mode, purify: Boolean, samples: List<Evidence>): Decision {
         if (purify && mode == Mode.NORMAL_ONLY)
@@ -41,20 +42,25 @@ internal object ShadowRecognizer {
         }
     }
 
-    /** Only on the existing stable reverse-scan path; no positive badge means no new classification. */
-    fun withBoxStatus(decision: Decision, mode: Mode, observed: Set<State>): Decision {
-        if (mode != Mode.AUTO) return decision
-        val markers = observed.intersect(setOf(State.SHADOW, State.PURIFIED))
-        if (markers.isEmpty()) return decision
-        if (markers.size != 1 ||
-            (State.PURIFIED in markers && decision.state == State.SHADOW) ||
-            (State.SHADOW in markers && decision.state == State.NORMAL)) {
-            return Decision(State.UNKNOWN, "box_status_conflict", "BOXと評価画面の区分が矛盾しています")
+    /** BOX badges can override a capture setting. Only observations can contradict a badge. */
+    fun withBoxStatus(decision: Decision, mode: Mode, observed: BoxEvidence?, purifyAction: Boolean): Decision {
+        if (observed == null) return decision
+        if (observed == BoxEvidence.AMBIGUOUS_SLOT) {
+            if (purifyAction) return decide(Mode.AUTO, true, emptyList())
+            return Decision(State.UNKNOWN, "box_slot_ambiguous", "同じCPのBOX枠が複数あるため区分を未確認として保存")
         }
-        return if (State.PURIFIED in markers) {
+        val appraisal = decision.state.takeIf { mode == Mode.AUTO }
+        if (observed == BoxEvidence.CONFLICT ||
+            (observed == BoxEvidence.PURIFIED && (purifyAction || appraisal == State.SHADOW)) ||
+            (observed == BoxEvidence.SHADOW && appraisal == State.NORMAL)
+        ) {
+            return Decision(State.UNKNOWN, "box_status_conflict", "BOXの区分証拠が矛盾しているため未確認として保存")
+        }
+        return if (observed == BoxEvidence.PURIFIED) {
             Decision(State.PURIFIED, "box_purified_badge", "同一スキャンのBOX枠でリトレーン済みマークを検出")
-        } else if (decision.state == State.SHADOW) decision else
+        } else {
             Decision(State.SHADOW, "box_shadow_badge", "同一スキャンのBOX枠でシャドウマークを検出")
+        }
     }
 
     fun targetName(name: String, state: State): String =
