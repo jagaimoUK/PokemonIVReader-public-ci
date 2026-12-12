@@ -1923,6 +1923,8 @@ class BoxReverseAutoScanTest {
         advance(50)
         assertEquals(initial, checkpoint?.collectedCps)
         assertTrue(lastReview!!.message!!.contains("含まれていません"))
+        assertTrue(lastReview!!.message!!.contains("保存計画の4行目"))
+        assertTrue(lastReview!!.message!!.contains("CP547"))
         assertEquals("TARGET_NOT_VISIBLE", attemptLogs.last().reason)
 
         // 3. Target is on screen but still unreadable -> NO_PROGRESS.

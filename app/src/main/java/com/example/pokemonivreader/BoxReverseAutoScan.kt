@@ -1554,6 +1554,32 @@ internal class BoxReverseAutoScan(
         schedule(0L)
     }
 
+    private fun missingTargetGuide(indices: List<Int>, offset: Int, rowCount: Int): String {
+        val last = offset + rowCount - 1
+        val target = indices.minByOrNull { index ->
+            val row = index / 3
+            when {
+                row < offset -> offset - row
+                row > last -> row - last
+                else -> 0
+            }
+        } ?: return "ミニマップの赤枠を目印にしてください。"
+        val row = target / 3
+        val rows = collectedCps.chunked(3)
+        fun anchor(above: Boolean): String? {
+            val candidates = if (above) (row - 1 downTo 0) else (row + 1 until rows.size)
+            val nearby = candidates.firstOrNull { i -> rows[i].any { it != null } } ?: return null
+            val cps = rows[nearby].mapIndexedNotNull { c, cp ->
+                cp?.let { "${listOf("左", "中", "右")[c]}CP$it" }
+            }
+            return "${nearby + 1}行目 ${cps.joinToString("／")}"
+        }
+        val anchors = listOfNotNull(anchor(true), anchor(false)).joinToString("、")
+        val direction = if (row < offset) "上側" else "下側"
+        return "保存計画の${row + 1}行目（表示範囲より$direction）が未認識です。目印: " +
+            anchors.ifEmpty { "周囲の既知CPなし" } + "（同じCPの並びがある場合は前後も照合してください）"
+    }
+
     private fun recollectCurrentPage() {
         stage = Stage.READING_BOX_PAGE
         busy = true
@@ -1574,11 +1600,17 @@ internal class BoxReverseAutoScan(
             val latest = page.frame ?: port.frame()
 
             fun finishManualPage(finalPage: BoxPageResult, offset: Int) {
+                val anyTargetOnScreen = missingBeforeIndices.any { idx ->
+                    val r = idx / 3 - offset
+                    r in finalPage.rows.indices
+                }
                 val corrections = collector.repairPageWithCorrections(
                     finalPage.rows,
                     offset,
                     allowOverrideOccupied = true,
-                    overwriteConflicts = true,
+                    // A page without the requested gap is not a reason to
+                    // rewrite already known CPs in a possibly damaged plan.
+                    overwriteConflicts = before == 0 || anyTargetOnScreen,
                 )
                 if (corrections.isNotEmpty()) {
                     addAttemptStep(
@@ -1591,10 +1623,6 @@ internal class BoxReverseAutoScan(
                 val remaining = unresolvedMissingCount()
                 val filled = (before - remaining).coerceAtLeast(0)
                 val correctedCount = corrections.size
-                val anyTargetOnScreen = missingBeforeIndices.any { idx ->
-                    val r = idx / 3 - offset
-                    r in finalPage.rows.indices
-                }
                 val resultReason = when {
                     (filled > 0 || correctedCount > 0) && remaining == 0 -> "OK"
                     filled > 0 || correctedCount > 0 -> "PARTIAL_OK"
@@ -1632,7 +1660,9 @@ internal class BoxReverseAutoScan(
                         filled > 0 || correctedCount > 0 ->
                             listOfNotNull(prefixMsg, if (remaining > 0) "残りの赤枠を表示して再読み取りできます。" else null).joinToString("\n")
                         !anyTargetOnScreen ->
-                            "表示中の範囲に対象の未認識枠が含まれていません。ミニマップの赤枠周辺の既知CPが見える位置へスクロールして再試行してください。"
+                            "表示中の範囲に対象の未認識枠が含まれていません。\n" +
+                                missingTargetGuide(missingBeforeIndices, offset, finalPage.rows.size) +
+                                "\nミニマップの目印周辺を表示して「この画面を再読み取り」を押してください。"
                         else ->
                             "対象枠のCPを読み取れませんでした（拡大・補正後も未認識）。通知や重なりを外すか少し動かして「この画面を再読み取り」、または「CP手入力」を行ってください。"
                     }
