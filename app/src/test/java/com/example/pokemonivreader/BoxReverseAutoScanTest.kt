@@ -97,6 +97,93 @@ class BoxReverseAutoScanTest {
         assertTrue(finishedSummary!!.verificationReport.contains("CP300"))
     }
 
+    @Test fun mixedBoxCarriesRecoveredBadgesAndContinuesPastAmbiguousSlotsWithoutRetryOrTagging() {
+        val top = BoxGridCpReader.BoxRow(listOf(500, 400, null), 100)
+        val bottom = BoxGridCpReader.BoxRow(listOf(250, 250), 300)
+        val rows = listOf(top, bottom)
+        val fullRows = listOf(top.fill(2, 300), bottom)
+        var sig = signature(0x11111111)
+        var appraisal = false
+        var recaptures = 0
+        var taps = 0
+        var swipes = 0
+        var completed = false
+        val seen = mutableListOf<Pair<Int?, ShadowRecognizer.BoxEvidence?>>()
+        val confirmed = mutableListOf<String>()
+        val port = object : BoxReverseAutoScan.Port {
+            override fun foreground() = true
+            override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), appraisal)
+            override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                val currentRows = if (recaptures == 0) rows else fullRows
+                val statuses = BoxSlotStatus.observe(currentRows) { slot ->
+                    when (slot) {
+                        BoxGridCpReader.Slot(0, 1), BoxGridCpReader.Slot(1, 0) -> setOf(BoxSlotStatus.SHADOW)
+                        else -> emptySet()
+                    }
+                }
+                // No reference JPEG is available. Only the already-read BOX pixels matter.
+                result(BoxReverseAutoScan.BoxPageResult(currentRows, 500f to 355f, statuses = statuses))
+            }
+            override fun recaptureBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                recaptures++
+                val statuses = BoxSlotStatus.observe(fullRows) { slot ->
+                    if (slot == BoxGridCpReader.Slot(0, 2)) setOf(BoxSlotStatus.PURIFIED) else emptySet()
+                }
+                result(BoxReverseAutoScan.BoxPageResult(fullRows, 500f to 355f, statuses = statuses))
+            }
+            override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+            override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                taps++
+                appraisal = true
+                sig = signature(0x33333333)
+                result(true)
+            }
+            override fun openAppraisal(result: (Boolean) -> Unit) = error("Appraisal is already open")
+            override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) =
+                error("BOX capture must carry the slot evidence")
+            override fun captureBoxDetail(
+                frame: ReaderAutoScan.Frame,
+                recordId: String,
+                cpOverride: Int?,
+                boxStatus: ShadowRecognizer.BoxEvidence?,
+                result: (OverlayIvProcessor.Outcome) -> Unit,
+            ) {
+                seen += cpOverride to boxStatus
+                val mode = ShadowRecognizer.Mode.NORMAL_ONLY
+                val original = ReaderShadowControls.decide(mode, false, emptyList())
+                val decision = ShadowRecognizer.withBoxStatus(original, mode, boxStatus, false)
+                val pending = decision.state == ShadowRecognizer.State.UNKNOWN
+                result(OverlayIvProcessor.Outcome(
+                    decision.state.label, true, "1,2,3", cpOverride,
+                    if (pending) OverlayIvProcessor.Phase.REVIEW else OverlayIvProcessor.Phase.SAVED,
+                    recordId, pendingTagVisible = pending, boxStatusReviewOnly = pending,
+                ))
+            }
+            override fun swipeRight(result: (Boolean) -> Unit) {
+                swipes++
+                sig = signature(if (swipes % 2 == 0) 0x33333333 else 0x77777777)
+                result(true)
+            }
+            override fun saved(recordId: String) { confirmed += recordId }
+            override fun hint(message: String) = Unit
+        }
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, done -> completed = done }
+        scan.start()
+        advance(22_000)
+        assertEquals(listOf(
+            250 to ShadowRecognizer.BoxEvidence.AMBIGUOUS_SLOT,
+            250 to ShadowRecognizer.BoxEvidence.AMBIGUOUS_SLOT,
+            300 to ShadowRecognizer.BoxEvidence.PURIFIED,
+            400 to ShadowRecognizer.BoxEvidence.SHADOW,
+            500 to null,
+        ), seen)
+        assertEquals(1, recaptures)
+        assertEquals(1, taps)
+        assertEquals(4, swipes)
+        assertEquals(3, confirmed.size)
+        assertTrue(completed)
+    }
+
     @Test fun selectedCardBackgroundMustBeFlatOnBothSidesOfAKnownGridCard() {
         val rows = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, null), 120))
         val grid = BoxGridSelection.grid(600, 1000, Rect(0, 100, 600, 850), rows)
@@ -782,12 +869,12 @@ class BoxReverseAutoScanTest {
             val refs = if (boxStatusEvidence.isEmpty()) null else {
                 val rects = value.indices.flatMap { row -> (0..2).map { row to it } }
                     .associateWith { floatArrayOf(0f, 0f, 1f, 1f) }
-                val statuses = BoxSlotStatus.observe(value) { boxStatusEvidence[it].orEmpty() }
-                BoxReverseAutoScan.BoxReferenceSnapshot("synthetic.jpg", 1234L, rects, rects, statuses)
+                BoxReverseAutoScan.BoxReferenceSnapshot("synthetic.jpg", 1234L, rects, rects)
             }
             return BoxReverseAutoScan.BoxPageResult(
                 value, 400f to 300f, cardTapPoint = { _, col -> (100f + 300f * col) to 300f },
                 referenceSnapshot = refs,
+                statuses = BoxSlotStatus.observe(value) { boxStatusEvidence[it].orEmpty() },
             )
         }
 

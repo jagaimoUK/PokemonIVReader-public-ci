@@ -7,6 +7,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -144,15 +145,21 @@ class BoxStatusBadgeTest {
         val width = 291
         val cpY = 100
         val grid = Rect(0, 0, width * 3, 800)
-        val rows = listOf(BoxGridCpReader.BoxRow(listOf(500, 500, 500), cpY))
+        val rows = listOf(
+            BoxGridCpReader.BoxRow(listOf(500, 500, 500), cpY),
+            BoxGridCpReader.BoxRow(listOf(600, 700), 400),
+        )
         val observations = BoxSlotStatus.observe(rows) { slot ->
             val left = slot.column * width
-            BoxStatusBadge.detect(left, left + width, cpY, grid, emptyList()) { x, y ->
+            val rowY = rows[slot.row].centerY
+            val overlay = Rect(width + 90, 525, width + 150, 550)
+            BoxStatusBadge.detect(left, left + width, rowY, grid, listOf(overlay)) { x, y ->
                 val nx = (x - left).toFloat() / width
-                val ny = (y - cpY).toFloat() / width
-                when (slot.column) {
-                    0 -> purifiedMarker(nx, ny)
-                    1 -> if (flame(nx, ny)) lavender else background
+                val ny = (y - rowY).toFloat() / width
+                when (slot) {
+                    BoxGridCpReader.Slot(0, 0), BoxGridCpReader.Slot(1, 1) -> purifiedMarker(nx, ny)
+                    BoxGridCpReader.Slot(0, 1) -> if (flame(nx, ny)) lavender else background
+                    BoxGridCpReader.Slot(1, 0) -> background
                     else -> {
                         val star = purifiedMarker(nx - .05f, ny)
                         if (star != background) star else if (flame(nx, ny)) lavender else background
@@ -165,6 +172,8 @@ class BoxStatusBadgeTest {
         val mixed = observations.getValue(BoxGridCpReader.Slot(0, 2))
         assertEquals(setOf(BoxSlotStatus.SHADOW, BoxSlotStatus.PURIFIED), mixed.evidence)
         assertEquals(BoxSlotStatus.UNKNOWN, mixed.hint)
+        assertNull(observations.getValue(BoxGridCpReader.Slot(1, 0)).badge())
+        assertNull(observations.getValue(BoxGridCpReader.Slot(1, 1)).badge())
     }
 
 }
