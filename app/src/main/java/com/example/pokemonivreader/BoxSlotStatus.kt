@@ -29,9 +29,13 @@ internal enum class BoxSlotStatus(val label: String) {
             cps: List<Int?>,
             index: Int,
             positionVerified: Boolean = true,
+            reopenedBadgeCps: Set<Int> = emptySet(),
+            freshBadgeSlots: Map<Int, Int> = emptyMap(),
         ): ShadowRecognizer.BoxEvidence? {
             val expected = cps.getOrNull(index) ?: return null
             if (observations.isEmpty()) return null
+            if (expected in reopenedBadgeCps && freshBadgeSlots[index] != expected)
+                return ShadowRecognizer.BoxEvidence.AMBIGUOUS_SLOT
             if (!positionVerified) {
                 // CP can flag that a fixed-mode guess is unsafe. It cannot identify a slot.
                 return ShadowRecognizer.BoxEvidence.AMBIGUOUS_SLOT.takeIf {
@@ -42,6 +46,14 @@ internal enum class BoxSlotStatus(val label: String) {
             }
             return observations[index]?.takeIf { it.cp == expected }?.badge()
         }
+        /** CP layout cannot distinguish swapped members of a reopened duplicate group. */
+        fun duplicateBadgeCps(cps: List<Int?>, slots: Map<Int, Observation>): Set<Int> {
+            val counts = cps.filterNotNull().groupingBy { it }.eachCount()
+            return checkpointEvidence(cps, slots).values.mapNotNullTo(mutableSetOf()) {
+                it.cp.takeIf { cp -> (counts[cp] ?: 0) > 1 }
+            }
+        }
+
         fun checkpointEvidence(cps: List<Int?>, slots: Map<Int, Observation>): Map<Int, Observation> =
             slots.filter { (index, observed) ->
                 cps.getOrNull(index) == observed.cp && observed.badge() != null

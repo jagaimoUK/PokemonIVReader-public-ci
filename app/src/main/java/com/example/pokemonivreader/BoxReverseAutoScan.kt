@@ -227,10 +227,18 @@ internal class BoxReverseAutoScan(
     private val slotStatusEvidence = mutableMapOf<Int, BoxSlotStatus.Observation>()
     // A stored plan preserves evidence, not proof that the currently open detail is its slot.
     private var boxPositionVerified = false
+    private var reopenedBadgeCps = emptySet<Int>()
+    private val freshBadgeSlots = mutableMapOf<Int, Int>()
+
+    private fun markReopenedBadges(cps: List<Int?>) {
+        reopenedBadgeCps = BoxSlotStatus.duplicateBadgeCps(cps, slotStatusEvidence)
+        freshBadgeSlots.clear()
+    }
 
     private fun restoreSlotEvidence(cps: List<Int?>, evidence: Map<Int, BoxSlotStatus.Observation>) {
         slotStatusEvidence.clear()
         slotStatusEvidence.putAll(BoxSlotStatus.checkpointEvidence(cps, evidence))
+        markReopenedBadges(cps)
         boxPositionVerified = false
     }
 
@@ -459,6 +467,8 @@ internal class BoxReverseAutoScan(
     }
 
     private fun returnToBox() {
+        markReopenedBadges(collectedCps)
+        boxPositionVerified = false
         returnRequested = false
         collectingCps = true
         currentPage = null
@@ -1125,6 +1135,7 @@ internal class BoxReverseAutoScan(
         }
 
     private fun clearSlotStatus(index: Int) {
+        freshBadgeSlots.remove(index)
         slotStatusEvidence.remove(index)
         slotReferences[index]?.let { slotReferences[index] = it.copy(observedStatus = null) }
     }
@@ -1153,7 +1164,10 @@ internal class BoxReverseAutoScan(
                     val observed = page.statuses[BoxGridCpReader.Slot(row, col)]
                         ?.takeIf { it.cp == cp && it.cp == page.rows[row].cps.getOrNull(col) }
                     val hint = observed?.takeIf { it.evidence.isNotEmpty() }?.let {
-                        it.withEarlier(slotStatusEvidence[idx]).also { combined ->
+                        val reopening = it.cp in reopenedBadgeCps && freshBadgeSlots[idx] != it.cp
+                        val earlier = slotStatusEvidence[idx].takeUnless { reopening && it?.badge() != ShadowRecognizer.BoxEvidence.CONFLICT }
+                        if (it.badge() != null) freshBadgeSlots[idx] = it.cp
+                        it.withEarlier(earlier).also { combined ->
                             slotStatusEvidence[idx] = combined
                         }
                     }
@@ -1483,6 +1497,7 @@ internal class BoxReverseAutoScan(
         collector.restore(emptyList())
         slotReferences.clear()
         slotStatusEvidence.clear()
+        markReopenedBadges(emptyList())
         excludedSlots.clear()
         readSlots.clear()
         attempted.clear()
@@ -1851,7 +1866,8 @@ internal class BoxReverseAutoScan(
         busy = true
         handler.postDelayed(captureTimeout, 30_000L)
         val status = if (collectionComplete && !uncollectedPage && !unplacedCurrentPage && expectedCp != null)
-            BoxSlotStatus.forReverseCapture(slotStatusEvidence, collectedCps, cpIndex, boxPositionVerified) else null
+            BoxSlotStatus.forReverseCapture(slotStatusEvidence, collectedCps, cpIndex,
+                boxPositionVerified, reopenedBadgeCps, freshBadgeSlots) else null
         port.captureBoxDetail(current, recordId, expectedCp, status) { outcome ->
             if (stage != Stage.CAPTURE_DETAIL) return@captureBoxDetail
             handler.removeCallbacks(captureTimeout)
