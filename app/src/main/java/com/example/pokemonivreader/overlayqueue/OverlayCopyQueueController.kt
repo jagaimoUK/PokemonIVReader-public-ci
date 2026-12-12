@@ -2182,8 +2182,13 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             holder.copy.contentDescription = "非厳選検索式 ${actualPosition + 1} をコピー"
             holder.input.setOnClickListener { inputCleanup(item.search) }
             holder.copy.setOnClickListener {
+                val query = ReaderTallest.protectCleanup(item.search, AutoIvRecords.tallestCps(app) + store.tallestCps())
+                if (query == null) {
+                    toast("未タグのTALLEST候補を除外できないためコピーを保留しました")
+                    return@setOnClickListener
+                }
                 try {
-                    com.example.pokemonivreader.ClipboardCopy.write(app, "非厳選検索式", item.search)
+                    com.example.pokemonivreader.ClipboardCopy.write(app, "非厳選検索式", query)
                     if (review) toast("要確認候補。博士送りはしないでください")
                 } catch (_: Exception) {
                     toast("検索式をコピーできませんでした")

@@ -92,7 +92,10 @@ internal class ReaderQuickMenuPopup(
     /** Copy the largest safe search, then show remaining searches as a list. */
     private fun copyCurrent(stale: Boolean = false) {
         val items = cleanup.items()
-        val item = items.firstOrNull() ?: return
+        val item = items.firstOrNull() ?: run {
+            toast("コピーできる非厳選検索式がありません")
+            return
+        }
         try {
             ClipboardCopy.write(context, "非厳選個体検索式", item.search)
             dismiss()

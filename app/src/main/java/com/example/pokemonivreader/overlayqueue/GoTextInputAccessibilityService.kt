@@ -186,7 +186,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 return true
             }
             val query = com.example.pokemonivreader.ReaderTallest.protectCleanup(
-                value, service.observedTallestCps(),
+                value, com.example.pokemonivreader.ReaderTallest.observedCps(service),
             )
             if (query == null) {
                 result(false, "未タグのTALLEST候補を除外できないため整理検索を保留しました")
@@ -985,7 +985,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
 
     private fun startSend(requested: GoSendWorkflow.Batch, current: (String) -> Boolean, result: (Boolean, String) -> Unit) {
         val protected = com.example.pokemonivreader.ReaderTallest.protectCleanup(
-            requested.query, observedTallestCps(),
+            requested.query, com.example.pokemonivreader.ReaderTallest.observedCps(this),
         )
         val batch = protected?.let { requested.copy(query = it) }
         if (batch == null || batch.protectedQuery == null) {
@@ -2191,15 +2191,6 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         // Do not repeat a delivered submit or invoke OS hide ('▽'), which leaves GO's bottom OK bar orphaned.
         if (submitted) proof.submittedAt = now
         traceEvent("SUBMIT_SEARCH", "dispatched=$submitted")
-    }
-
-    private fun observedTallestCps(): Set<Int> {
-        val store = OverlayQueueStore(this)
-        return try {
-            com.example.pokemonivreader.AutoIvRecords.tallestCps(this) + store.tallestCps()
-        } finally {
-            store.close()
-        }
     }
 
     private fun startIndividual(
