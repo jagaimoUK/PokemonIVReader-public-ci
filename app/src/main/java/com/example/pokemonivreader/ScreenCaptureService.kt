@@ -1717,9 +1717,22 @@ class ScreenCaptureService : Service() {
                 return ok
             }
             override fun savedHistoryStatuses(links: Map<Int, BoxReverseAutoScan.SavedSlotRecord>): Map<Int, BoxSlotStatus> =
-                AutoIvRecords.boxSavedStatuses(this@ScreenCaptureService, links)
+                AutoIvRecords.boxSavedStatuses(this@ScreenCaptureService, links.mapValues { (_, link) -> link.recordId to link.cp })
+                    .mapValues { (_, state) ->
+                        when (state) {
+                            ShadowRecognizer.State.NORMAL_CONFIRMED -> BoxSlotStatus.NORMAL
+                            ShadowRecognizer.State.SHADOW -> BoxSlotStatus.SHADOW
+                            ShadowRecognizer.State.PURIFIED -> BoxSlotStatus.PURIFIED
+                            else -> BoxSlotStatus.UNKNOWN
+                        }
+                    }
             override fun updateSavedStatus(record: BoxReverseAutoScan.SavedSlotRecord, status: BoxSlotStatus, manual: Boolean): Boolean =
-                AutoIvRecords.updateBoxStatus(this@ScreenCaptureService, record.recordId, record.cp, status, manual)
+                AutoIvRecords.updateBoxStatus(this@ScreenCaptureService, record.recordId, record.cp, when (status) {
+                    BoxSlotStatus.NORMAL -> ShadowRecognizer.State.NORMAL_CONFIRMED
+                    BoxSlotStatus.SHADOW -> ShadowRecognizer.State.SHADOW
+                    BoxSlotStatus.PURIFIED -> ShadowRecognizer.State.PURIFIED
+                    BoxSlotStatus.UNKNOWN -> ShadowRecognizer.State.UNKNOWN
+                }, manual)
             override fun clearCheckpoint() {
                 check(boxCheckpoint.clear()) { "BOX checkpoint clear failed" }
                 clearBoxReferenceCache()

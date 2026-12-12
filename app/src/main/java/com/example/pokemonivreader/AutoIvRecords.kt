@@ -259,25 +259,20 @@ internal object AutoIvRecords {
     }
 
     /** Snapshot the stored states in one read; ambiguous/deleted records are not displayed as confirmed. */
-    fun boxSavedStatuses(context: Context, links: Map<Int, BoxReverseAutoScan.SavedSlotRecord>): Map<Int, BoxSlotStatus> = synchronized(lock) {
+    fun boxSavedStatuses(context: Context, links: Map<Int, Pair<String, Int>>): Map<Int, ShadowRecognizer.State> = synchronized(lock) {
         runCatching {
             val entries = records(context)
             val byId = (0 until entries.length()).mapNotNull { entries.optJSONObject(it) }.groupBy { it.optString("recordId") }
             links.mapNotNull { (slot, link) ->
-                val item = byId[link.recordId]?.singleOrNull()?.takeIf { it.optInt("cp") == link.cp } ?: return@mapNotNull null
-                val state = when (ShadowRecognizer.State.fromStored(item.optString("shadowState"))) {
-                    ShadowRecognizer.State.NORMAL_CONFIRMED -> BoxSlotStatus.NORMAL
-                    ShadowRecognizer.State.SHADOW -> BoxSlotStatus.SHADOW
-                    ShadowRecognizer.State.PURIFIED -> BoxSlotStatus.PURIFIED
-                    else -> BoxSlotStatus.UNKNOWN
-                }
+                val item = byId[link.first]?.singleOrNull()?.takeIf { it.optInt("cp") == link.second } ?: return@mapNotNull null
+                val state = ShadowRecognizer.State.fromStored(item.optString("shadowState"))
                 slot to state
             }.toMap()
         }.getOrDefault(emptyMap())
     }
 
     /** Update a previously linked BOX record, not another history row with the same CP. */
-    fun updateBoxStatus(context: Context, recordId: String, cp: Int, status: BoxSlotStatus, manual: Boolean): Boolean = synchronized(lock) {
+    fun updateBoxStatus(context: Context, recordId: String, cp: Int, state: ShadowRecognizer.State, manual: Boolean): Boolean = synchronized(lock) {
         try {
             if (recordId.isBlank() || cp <= 0) return@synchronized false
             val entries = records(context)
@@ -286,13 +281,7 @@ internal object AutoIvRecords {
             val item = entries.getJSONObject(index)
             if (item.optInt("cp") != cp || !item.optBoolean("recognitionReady")) return@synchronized false
             val current = ShadowRecognizer.State.fromStored(item.optString("shadowState"))
-            val state = when (status) {
-                BoxSlotStatus.NORMAL -> ShadowRecognizer.State.NORMAL_CONFIRMED
-                BoxSlotStatus.SHADOW -> ShadowRecognizer.State.SHADOW
-                BoxSlotStatus.PURIFIED -> ShadowRecognizer.State.PURIFIED
-                BoxSlotStatus.UNKNOWN -> ShadowRecognizer.State.UNKNOWN
-            }
-            if (!manual && (status !in setOf(BoxSlotStatus.SHADOW, BoxSlotStatus.PURIFIED) ||
+            if (!manual && (state !in setOf(ShadowRecognizer.State.SHADOW, ShadowRecognizer.State.PURIFIED) ||
                 item.optString("shadowMethod") == "manual" ||
                 current !in setOf(ShadowRecognizer.State.UNKNOWN, ShadowRecognizer.State.NORMAL))) return@synchronized false
             item.put("shadowState", state.name)

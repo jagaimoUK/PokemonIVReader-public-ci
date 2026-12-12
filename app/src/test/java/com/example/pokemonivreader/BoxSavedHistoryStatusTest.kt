@@ -24,22 +24,22 @@ class BoxSavedHistoryStatusTest {
         val initial = JSONArray().put(record("first", 500)).put(record("second", 500, "manual"))
             .put(record("dup", 600)).put(record("dup", 700)).toString()
         assertTrue(prefs.edit().putString(key, initial).commit())
-        assertFalse(AutoIvRecords.updateBoxStatus(context, "first", 501, BoxSlotStatus.SHADOW, false))
-        assertFalse(AutoIvRecords.updateBoxStatus(context, "deleted", 500, BoxSlotStatus.SHADOW, true))
-        assertFalse(AutoIvRecords.updateBoxStatus(context, "dup", 600, BoxSlotStatus.SHADOW, true))
-        assertFalse(AutoIvRecords.updateBoxStatus(context, "second", 500, BoxSlotStatus.SHADOW, false))
+        assertFalse(AutoIvRecords.updateBoxStatus(context, "first", 501, ShadowRecognizer.State.SHADOW, false))
+        assertFalse(AutoIvRecords.updateBoxStatus(context, "deleted", 500, ShadowRecognizer.State.SHADOW, true))
+        assertFalse(AutoIvRecords.updateBoxStatus(context, "dup", 600, ShadowRecognizer.State.SHADOW, true))
+        assertFalse(AutoIvRecords.updateBoxStatus(context, "second", 500, ShadowRecognizer.State.SHADOW, false))
         assertEquals(initial, prefs.getString(key, null))
-        assertTrue(AutoIvRecords.updateBoxStatus(context, "first", 500, BoxSlotStatus.SHADOW, false))
+        assertTrue(AutoIvRecords.updateBoxStatus(context, "first", 500, ShadowRecognizer.State.SHADOW, false))
         val saved = JSONArray(prefs.getString(key, "[]"))
         assertEquals(4, saved.length())
         assertEquals("SHADOW", saved.getJSONObject(0).getString("shadowState"))
         assertEquals("UNKNOWN", saved.getJSONObject(1).getString("shadowState"))
         assertEquals(1, saved.getJSONObject(0).getInt("attack"))
         assertEquals(500, saved.getJSONObject(0).getInt("cp"))
-        assertEquals(mapOf(0 to BoxSlotStatus.SHADOW),
+        assertEquals(mapOf(0 to ShadowRecognizer.State.SHADOW),
             AutoIvRecords.boxSavedStatuses(context, mapOf(
-                0 to BoxReverseAutoScan.SavedSlotRecord(500, "first"),
-                1 to BoxReverseAutoScan.SavedSlotRecord(600, "dup"),
-                2 to BoxReverseAutoScan.SavedSlotRecord(501, "first"))))
+                0 to "first" to 500,
+                1 to "dup" to 600,
+                2 to "first" to 501)))
     }
 }

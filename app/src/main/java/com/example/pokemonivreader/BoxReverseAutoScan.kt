@@ -238,7 +238,7 @@ internal class BoxReverseAutoScan(
         fun saved(recordId: String) {}
         fun saveCheckpoint(state: ResumeState) {}
         fun archiveCheckpoint(state: ResumeState): Boolean = true
-        fun archiveCompletedCheckpoint(state: ResumeState): Boolean = archiveCheckpoint(state)
+        fun archiveCompletedCheckpoint(state: ResumeState): Boolean = true
         fun updateSavedStatus(record: SavedSlotRecord, status: BoxSlotStatus, manual: Boolean): Boolean = false
         fun savedHistoryStatuses(links: Map<Int, SavedSlotRecord>): Map<Int, BoxSlotStatus> = emptyMap()
         fun clearCheckpoint() {}
