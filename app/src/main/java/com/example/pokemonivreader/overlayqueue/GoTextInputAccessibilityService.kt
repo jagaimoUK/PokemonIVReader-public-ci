@@ -1113,6 +1113,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
 
             override fun resolveCleanupKeyboard(query: String): CleanupKeyboardStatus {
                 val expected = query
+                var confirmedThisFrame = false
                 val visibleNow = cleanupImeVisibility()
                 val nativeBottomOk = nativeGoBottomSearchOk(expected)
                 val bottomOk = nativeBottomOk ?: sendObservation?.bottomConfirm
@@ -1134,6 +1135,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         GoBottomSearchConfirm.State.CONFIRMED -> {
                             searchConfirmed = true
                             awaitingBottomOkResults = true
+                            confirmedThisFrame = true
                             sendCleanupConfirmed = true
                             keyboard?.confirmExternal()
                             cleanupPreferDisplayCapture = false
@@ -1158,7 +1160,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         return CleanupKeyboardStatus.Pending
                     }
                     val canAwaitRebind = GoCleanupScopePolicy.canAwaitWindowRebind(
-                        lastScene, awaitingBottomOkResults && visibleNow == false,
+                        lastScene, awaitingBottomOkResults && visibleNow == false, confirmedThisFrame,
                     )
                     if (!searchInvalidated && readback == (generation to expected) &&
                         lastScene?.detail != true && lastScene?.tagList != true && lastScene?.rename != true) {
@@ -1170,6 +1172,16 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                             return CleanupKeyboardStatus.Pending
                         }
                     }
+                    // Booleans only: never record the query, OCR text or window identifiers.
+                    val scene = lastScene
+                    traceEvent("CLEANUP_SEARCH_SCOPE",
+                        "method=stop after_ok=$awaitingBottomOkResults liveIme=$visibleNow " +
+                            "sameReadback=${readback == (generation to expected)} invalidated=$searchInvalidated " +
+                            "foreground=${gameInForeground()} frame=${scene != null} frameIme=${scene?.keyboard} " +
+                            "list=${scene?.list} suggestions=${scene?.searchSuggestions} rename=${scene?.rename} " +
+                            "detail=${scene?.detail} picker=${scene?.tagList} " +
+                            "selectAll=${scene?.selectAll != null} bulkTag=${scene?.bulkTag != null} " +
+                            "selectionKnown=${scene?.selectedCount != null} canAwait=$canAwaitRebind misses=$scopeRebindMisses")
                     return CleanupKeyboardStatus.Stopped(
                         if (awaitingBottomOkResults && canAwaitRebind && scopeRebindMisses > 3)
                             "検索確定後のGO一覧を確認できず、整理を停止しました"

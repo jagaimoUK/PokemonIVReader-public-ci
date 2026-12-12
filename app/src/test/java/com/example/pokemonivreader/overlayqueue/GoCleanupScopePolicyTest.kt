@@ -63,6 +63,25 @@ class GoCleanupScopePolicyTest {
             recentBottomOkConfirmed = confirmation.isConfirmed))
     }
 
+    @Test fun confirmedFrameMayStillShowSearchSuggestionsWithoutAllowingAnyAction() {
+        val ok = GoWorkflowPolicy.Box(270, 630, 310, 660)
+        val action = GoBottomSearchConfirm.Action(now = { 0L }, tap = { true })
+        val s = GoWorkflowPolicy.Scene(list = false, keyboard = false, searchSuggestions = true)
+        assertEquals(GoBottomSearchConfirm.State.PENDING, action.advance(ok, true, 1L))
+        // An unavailable observation does not advance the confirmer.
+        assertEquals(GoBottomSearchConfirm.State.PENDING, action.advance(null, true, 2L))
+        val confirmed = action.advance(null, true, 3L) == GoBottomSearchConfirm.State.CONFIRMED
+        assertTrue(confirmed)
+        assertTrue(GoCleanupScopePolicy.canAwaitWindowRebind(s, action.isConfirmed, confirmed))
+        assertFalse(GoCleanupScopePolicy.canRebind(false, true, false, false, false, false, confirmed))
+        assertFalse(GoCleanupScopePolicy.canAwaitWindowRebind(s, action.isConfirmed))
+        assertFalse(GoCleanupScopePolicy.canAwaitWindowRebind(s, false, confirmed))
+        assertFalse(GoCleanupScopePolicy.canAwaitWindowRebind(s.copy(keyboard = true), true, confirmed))
+        assertFalse(GoCleanupScopePolicy.canAwaitWindowRebind(s.copy(selectedCount = 1), true, confirmed))
+        assertFalse(GoCleanupScopePolicy.canAwaitWindowRebind(s.copy(rename = true), true, confirmed))
+        assertFalse(GoCleanupScopePolicy.canAwaitWindowRebind(s.copy(bulkTag = ok), true, confirmed))
+    }
+
     @Test fun confirmedBottomOkDoesNotTreatRecognizedDifferentScreensAsATransition() {
         val unclassified = GoWorkflowPolicy.Scene()
         for (scene in listOf(

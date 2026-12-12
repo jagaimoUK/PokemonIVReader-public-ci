@@ -17,9 +17,16 @@ internal object GoCleanupScopePolicy {
     }
 
     /** A frame between a confirmed submit and its results can show neither editor nor list. */
-    fun canAwaitWindowRebind(scene: GoWorkflowPolicy.Scene?, awaitingBottomOkResults: Boolean): Boolean {
+    fun canAwaitWindowRebind(
+        scene: GoWorkflowPolicy.Scene?,
+        awaitingBottomOkResults: Boolean,
+        confirmedThisFrame: Boolean = false,
+    ): Boolean {
         if (scene == null || scene.detail || scene.rename || scene.tagList) return false
-        return scene.list || (awaitingBottomOkResults && !scene.keyboard && !scene.searchSuggestions &&
+        // Search suggestions may still be painted in the first frame confirming
+        // the native OK. Only await; never rebind or act on that frame.
+        return scene.list || (awaitingBottomOkResults && !scene.keyboard &&
+            (!scene.searchSuggestions || confirmedThisFrame) &&
             scene.selectAll == null && scene.bulkTag == null && scene.selectedCount == null)
     }
 }
