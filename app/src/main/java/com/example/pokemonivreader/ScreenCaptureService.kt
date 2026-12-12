@@ -1982,13 +1982,23 @@ class ScreenCaptureService : Service() {
                 val gridWidth = r - l
                 val buttonTop = ((height * .84f).roundToInt() - ocrTop).coerceAtLeast(0)
                 val visibleGrid = Rect(0, t - ocrTop, gridWidth, minOf(b - ocrTop, buttonTop))
+                val badgeReasons = mutableMapOf<BoxGridCpReader.Slot, BoxStatusBadge.Reason>()
                 val statuses = BoxSlotStatus.observe(resultRows) { slot ->
-                    BoxStatusBadge.detect(
+                    val detected = BoxStatusBadge.detectWithReason(
                         BoxGridCpReader.columnEdge(slot.column, gridWidth),
                         BoxGridCpReader.columnEdge(slot.column + 1, gridWidth),
                         resultRows[slot.row].centerY, visibleGrid, obscured,
                     ) { x, y -> scanBitmap.getPixel(l + x, y) }
+                    badgeReasons[slot] = detected.reason
+                    detected.evidence
                 }
+                val badgeTrace = "box_badges slots=${statuses.size} " +
+                    "shadow=${statuses.values.count { it.badge() == ShadowRecognizer.BoxEvidence.SHADOW }} " +
+                    "purified=${statuses.values.count { it.badge() == ShadowRecognizer.BoxEvidence.PURIFIED }} " +
+                    "conflict=${statuses.values.count { it.badge() == ShadowRecognizer.BoxEvidence.CONFLICT }} " +
+                    "none=${statuses.values.count { it.badge() == null }}"
+                val badgeFailures = badgeReasons.entries.filter { it.value != BoxStatusBadge.Reason.DETECTED }
+                    .joinToString(" ") { (slot, reason) -> "${slot.row + 1}:${slot.column + 1}=${reason.name}" }
                 return BoxReverseAutoScan.BoxPageResult(
                     resultRows, clamp(BoxGridCpReader.lastCardTapPoint(resultRows, ocrBounds)), selection,
                     cardTapPoint = { row, column -> resultRows.getOrNull(row)?.let {
@@ -1996,10 +2006,7 @@ class ScreenCaptureService : Service() {
                     } },
                     rowTolerance = ((r - l) * .025f).roundToInt().coerceAtLeast(3),
                     frame = frame,
-                    diagnostics = details + "box_badges slots=${statuses.size} shadow=${statuses.values.count { it.badge() == ShadowRecognizer.BoxEvidence.SHADOW }} " +
-                        "purified=${statuses.values.count { it.badge() == ShadowRecognizer.BoxEvidence.PURIFIED }} " +
-                        "conflict=${statuses.values.count { it.badge() == ShadowRecognizer.BoxEvidence.CONFLICT }} " +
-                        "none=${statuses.values.count { it.badge() == null }}",
+                    diagnostics = details + badgeTrace + "box_badge_unobserved(pageRow:column)=$badgeFailures",
                     referenceSnapshot = refSnapshot,
                     bottomButtonZoneY = buttonTop,
                     statuses = statuses,
