@@ -1113,6 +1113,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
 
             override fun resolveCleanupKeyboard(query: String): CleanupKeyboardStatus {
                 val expected = query
+                var confirmedThisFrame = false
                 val visibleNow = cleanupImeVisibility()
                 val nativeBottomOk = nativeGoBottomSearchOk(expected)
                 val bottomOk = nativeBottomOk ?: sendObservation?.bottomConfirm
@@ -1134,6 +1135,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         GoBottomSearchConfirm.State.CONFIRMED -> {
                             searchConfirmed = true
                             awaitingBottomOkResults = true
+                            confirmedThisFrame = true
                             sendCleanupConfirmed = true
                             keyboard?.confirmExternal()
                             cleanupPreferDisplayCapture = false
@@ -1158,7 +1160,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         return CleanupKeyboardStatus.Pending
                     }
                     val canAwaitRebind = GoCleanupScopePolicy.canAwaitWindowRebind(
-                        lastScene, awaitingBottomOkResults && visibleNow == false,
+                        lastScene, awaitingBottomOkResults && visibleNow == false, confirmedThisFrame,
                     )
                     if (!searchInvalidated && readback == (generation to expected) &&
                         lastScene?.detail != true && lastScene?.tagList != true && lastScene?.rename != true) {
