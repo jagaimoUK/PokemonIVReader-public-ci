@@ -46,4 +46,36 @@ class GoCleanupScopePolicyTest {
             recentBottomOkConfirmed = true,
         ))
     }
+
+    @Test fun confirmedBottomOkAllowsAnUnclassifiedFrameButCannotAuthorizeRebindingByItself() {
+        val ok = GoWorkflowPolicy.Box(270, 630, 310, 660)
+        val confirmation = GoBottomSearchConfirm.Action(now = { 0L }, tap = { true })
+        val transition = GoWorkflowPolicy.Scene(list = false, keyboard = false)
+        assertEquals(GoBottomSearchConfirm.State.PENDING, confirmation.advance(ok, true, 1L))
+        assertEquals(GoBottomSearchConfirm.State.PENDING, confirmation.advance(null, true, 2L))
+        assertFalse(GoCleanupScopePolicy.canAwaitWindowRebind(transition, confirmation.isConfirmed))
+
+        assertEquals(GoBottomSearchConfirm.State.CONFIRMED, confirmation.advance(null, true, 3L))
+        assertTrue(GoCleanupScopePolicy.canAwaitWindowRebind(transition, confirmation.isConfirmed))
+        assertFalse(GoCleanupScopePolicy.canRebind(false, true, false, false, transition.list, false,
+            recentBottomOkConfirmed = confirmation.isConfirmed))
+        assertTrue(GoCleanupScopePolicy.canRebind(false, true, false, false, true, false,
+            recentBottomOkConfirmed = confirmation.isConfirmed))
+    }
+
+    @Test fun confirmedBottomOkDoesNotTreatRecognizedDifferentScreensAsATransition() {
+        val unclassified = GoWorkflowPolicy.Scene()
+        for (scene in listOf(
+            unclassified.copy(detail = true),
+            unclassified.copy(rename = true),
+            unclassified.copy(tagList = true),
+            unclassified.copy(searchSuggestions = true),
+            unclassified.copy(keyboard = true),
+            unclassified.copy(selectedCount = 1),
+        )) {
+            assertFalse(GoCleanupScopePolicy.canAwaitWindowRebind(scene, awaitingBottomOkResults = true))
+        }
+        assertFalse(GoCleanupScopePolicy.canAwaitWindowRebind(null, awaitingBottomOkResults = true))
+        assertTrue(GoCleanupScopePolicy.canAwaitWindowRebind(unclassified.copy(list = true), awaitingBottomOkResults = false))
+    }
 }

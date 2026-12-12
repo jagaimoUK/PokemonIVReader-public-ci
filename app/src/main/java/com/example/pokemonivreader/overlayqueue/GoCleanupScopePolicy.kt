@@ -15,6 +15,13 @@ internal object GoCleanupScopePolicy {
         if (imeVisible) return exactEditor || matchingInputConnection
         return exactEditor || (searchResults && (visualSearchHeader || recentBottomOkConfirmed))
     }
+
+    /** A frame between a confirmed submit and its results can show neither editor nor list. */
+    fun canAwaitWindowRebind(scene: GoWorkflowPolicy.Scene?, awaitingBottomOkResults: Boolean): Boolean {
+        if (scene == null || scene.detail || scene.rename || scene.tagList) return false
+        return scene.list || (awaitingBottomOkResults && !scene.keyboard && !scene.searchSuggestions &&
+            scene.selectAll == null && scene.bulkTag == null && scene.selectedCount == null)
+    }
 }
 
 /** The verified native OK can change the captured pixels while leaving the same results in view. */
