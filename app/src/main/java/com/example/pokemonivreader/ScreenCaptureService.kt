@@ -232,7 +232,15 @@ class ScreenCaptureService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        ReaderOverlayVisibility.registerWebHider(::hideOverlayForWebSelection)
         com.example.pokemonivreader.overlayqueue.SearchOverlayVisibility.observe(searchVisibilityListener)
+    }
+
+    private fun hideOverlayForWebSelection() {
+        main.post {
+            readerOverlayRequested = false
+            removeOverlay()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -894,7 +902,8 @@ class ScreenCaptureService : Service() {
             if (!restored) {
                 restored = true
                 params.flags = flags
-                if (shadowOverlayRoot === root && root.isAttachedToWindow && !autoReading && overlayVisible) {
+                if (shadowOverlayRoot === root && root.isAttachedToWindow && !autoReading &&
+                    overlayVisible && readerOverlayRequested) {
                     root.visibility = View.VISIBLE
                     runCatching { manager.updateViewLayout(root, params) }
                 }
@@ -1797,10 +1806,9 @@ class ScreenCaptureService : Service() {
                 if (automation) session.pauseReading()
                 if (hasStopped || !overlayVisible) return@BoxReverseAutoScan
                 showScanResult(message, false)
-                if (automation) {
-                    if (completed && session.records().isNotEmpty()) {
-                        ReaderWebTransfer.automate(this)
-                    }
+                val handedOffToWeb = automation && completed && session.records().isNotEmpty()
+                if (handedOffToWeb) {
+                    ReaderWebTransfer.automate(this)
                 }
                 val summary = port.lastSummary
                 val cpReport = summary?.verificationReport ?: boxCheckpoint.loadLastScanReport()
@@ -1810,29 +1818,31 @@ class ScreenCaptureService : Service() {
                     updateNotification(message)
                 } else if (completed) {
                     clearBoxReferenceCache()
-                    val isUnbounded = resumeState?.unboundedReverse == true
-                    popup.showBoxCompleted(
-                        savedCount = summary?.savedCount ?: port.lastSaved,
-                        collectedCount = summary?.collectedCount ?: port.lastCollected,
-                        reasonDetail = summary?.reasonDetail ?: message,
-                        cpReport = cpReport,
-                        showContinueButton = !isUnbounded,
-                        onReviewStatuses = port.completedReviewPlan?.let { plan ->
-                            { if (archiveAndClearBoxPlan(boxCheckpoint)) startBoxReverseReading(plan) }
-                        },
-                        onContinueRemaining = {
-                            startBoxReverseReading(
-                                BoxReverseAutoScan.ResumeState(
-                                    collectedCps = emptyList(),
-                                    cpIndex = -1,
-                                    saved = summary?.savedCount ?: port.lastSaved,
-                                    lastTapPoint = null,
-                                    unboundedReverse = true,
-                                ),
-                                appendToSession = true,
-                            )
-                        }
-                    )
+                    if (!handedOffToWeb) {
+                        val isUnbounded = resumeState?.unboundedReverse == true
+                        popup.showBoxCompleted(
+                            savedCount = summary?.savedCount ?: port.lastSaved,
+                            collectedCount = summary?.collectedCount ?: port.lastCollected,
+                            reasonDetail = summary?.reasonDetail ?: message,
+                            cpReport = cpReport,
+                            showContinueButton = !isUnbounded,
+                            onReviewStatuses = port.completedReviewPlan?.let { plan ->
+                                { if (archiveAndClearBoxPlan(boxCheckpoint)) startBoxReverseReading(plan) }
+                            },
+                            onContinueRemaining = {
+                                startBoxReverseReading(
+                                    BoxReverseAutoScan.ResumeState(
+                                        collectedCps = emptyList(),
+                                        cpIndex = -1,
+                                        saved = summary?.savedCount ?: port.lastSaved,
+                                        lastTapPoint = null,
+                                        unboundedReverse = true,
+                                    ),
+                                    appendToSession = true,
+                                )
+                            }
+                        )
+                    }
                 } else {
                     val savedBox = boxCheckpoint.load()
                     val bundleLog = runCatching { readerDiagnostics.latestRelatedBundleReport(cpReport) }.getOrNull()
@@ -2440,6 +2450,8 @@ class ScreenCaptureService : Service() {
         }
         dismissRunningStopOverlay()
         resumePopup?.dismiss()
+        boxDetailReviewHandle?.dismiss(); boxDetailReviewHandle = null
+        boxSuggestionDialog?.dismiss(); boxSuggestionDialog = null
         overlayLayout?.let { readerPosition = it.x to it.y }
         readerQuickMenu?.destroy()
         readerQuickMenu = null
@@ -2620,6 +2632,7 @@ class ScreenCaptureService : Service() {
         boxSuggestionDialog?.dismiss()
         boxSuggestionDialog = null
         boxPageRequest.set(null)
+        ReaderOverlayVisibility.registerWebHider(null)
         com.example.pokemonivreader.overlayqueue.SearchOverlayVisibility.remove(searchVisibilityListener)
         readerOverlayRequested = false
         super.onDestroy()

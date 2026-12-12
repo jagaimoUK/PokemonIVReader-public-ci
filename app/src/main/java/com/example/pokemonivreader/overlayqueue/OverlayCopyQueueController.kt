@@ -197,6 +197,10 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         GoTextInputAccessibilityService::activeForeignPipBounds
     internal var keyboardBoundsProvider: () -> List<Rect> =
         GoTextInputAccessibilityService::activeKeyboardBounds
+    internal var foregroundRevealScheduler: ((() -> Unit) -> Boolean) =
+        GoTextInputAccessibilityService::runWhenGameForeground
+    internal var clearForegroundReveal: () -> Unit =
+        GoTextInputAccessibilityService::clearPendingGameForegroundAction
 
     private val itemsById = mutableMapOf<Long, OverlayQueueStore.Item>()
     private val itemPositions = mutableMapOf<Long, Int>()
@@ -409,6 +413,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
      * the SQLite nickname/IV session so no history or check marks are lost.
      */
     fun showReaderCleanup(): Boolean {
+        clearForegroundReveal()
         if (controlsLocked) return false
         val latest = readerCleanupStore.items()
         if (latest.isEmpty()) {
@@ -1649,6 +1654,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
 
     /** Stop both windows; leave SQLite history and the independent OCR service intact. */
     fun hide() {
+        clearForegroundReveal()
         hidePipGuide(notifyStatus = false)
         hideDropTarget()
         closePanel()
@@ -1657,6 +1663,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     }
     fun destroy() { hide(); store.close(); instance = null }
     fun onImported(): Boolean {
+        clearForegroundReveal()
         stopContinuous()
         readerCleanupMode = false
         if (inputPending) GoTextInputAccessibilityService.cancel()
@@ -1669,6 +1676,25 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             openPanel()
         }
         return panel != null
+    }
+
+    /**
+     * When returning from Web selection to Pokémon GO, bind the search overlay reveal to
+     * Accessibility's actual GO-foreground event (when available) so it neither flashes
+     * over the browser nor relies on fixed sleeps/polling. Falls back immediately when
+     * Accessibility is disabled or GO cannot be launched.
+     */
+    fun showAfterGameForeground(cleanup: Boolean = false, launchGame: () -> Boolean): Boolean {
+        if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(app)) return false
+        clearForegroundReveal()
+        stopContinuous()
+        val launched = launchGame()
+        if (launched && foregroundRevealScheduler {
+                if (cleanup) showReaderCleanup() else onImported()
+            }) {
+            return true
+        }
+        return if (cleanup) showReaderCleanup() else onImported()
     }
     private fun refresh(reload: Boolean = true) {
         val position = list?.firstVisiblePosition ?: 0

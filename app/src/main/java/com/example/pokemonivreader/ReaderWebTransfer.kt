@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
+import com.example.pokemonivreader.overlayqueue.ReaderOverlayVisibility
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -50,6 +51,7 @@ internal object ReaderWebTransfer {
             Handler(Looper.getMainLooper()).post {
                 try {
                     val uri=attempt.getOrThrow()
+                    ReaderOverlayVisibility.hideForWebSelection()
                     app.startActivity(Intent(Intent.ACTION_VIEW,uri).addCategory(Intent.CATEGORY_BROWSABLE)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 } catch (_:Exception) {
@@ -70,7 +72,9 @@ internal object ReaderWebTransfer {
                     if (text.isBlank()) {
                         android.util.Log.i("ReaderWebTransfer", "no auto records ready to send")
                     } else {
-                        app.startActivity(Intent(Intent.ACTION_VIEW, uri(text))
+                        val target = uri(text)
+                        ReaderOverlayVisibility.hideForWebSelection()
+                        app.startActivity(Intent(Intent.ACTION_VIEW, target)
                             .addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }
                 } catch (error: IllegalArgumentException) {
