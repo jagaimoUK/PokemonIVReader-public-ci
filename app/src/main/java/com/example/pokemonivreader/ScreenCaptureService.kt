@@ -1996,7 +1996,10 @@ class ScreenCaptureService : Service() {
                     } },
                     rowTolerance = ((r - l) * .025f).roundToInt().coerceAtLeast(3),
                     frame = frame,
-                    diagnostics = details,
+                    diagnostics = details + "box_badges slots=${statuses.size} shadow=${statuses.values.count { it.badge() == ShadowRecognizer.BoxEvidence.SHADOW }} " +
+                        "purified=${statuses.values.count { it.badge() == ShadowRecognizer.BoxEvidence.PURIFIED }} " +
+                        "conflict=${statuses.values.count { it.badge() == ShadowRecognizer.BoxEvidence.CONFLICT }} " +
+                        "none=${statuses.values.count { it.badge() == null }}",
                     referenceSnapshot = refSnapshot,
                     bottomButtonZoneY = buttonTop,
                     statuses = statuses,
