@@ -916,12 +916,16 @@ internal class BoxReverseAutoScan(
         }
     }
 
-    private fun trimBottomButtonRow(page: BoxPageResult): BoxPageResult {
-        if (checkingBottom || page.rows.size < 3 || page.bottomButtonZoneY == Int.MAX_VALUE) return page
+    private fun hasBottomButtonRow(page: BoxPageResult): Boolean {
+        if (page.rows.size < 3 || page.bottomButtonZoneY == Int.MAX_VALUE) return false
         val last = page.rows.last()
-        val bottomOccluded = last.centerY >= page.bottomButtonZoneY &&
+        return last.centerY >= page.bottomButtonZoneY &&
             (last.cps.getOrNull(1) == null || last.cps.getOrNull(2) == null)
-        if (!bottomOccluded) return page
+    }
+
+    private fun trimBottomButtonRow(page: BoxPageResult): BoxPageResult {
+        if (checkingBottom || !hasBottomButtonRow(page)) return page
+        val last = page.rows.last()
         val trimmed = page.rows.dropLast(1)
         val trimmedLast = trimmed.last()
         val nextTap = page.cardTapPoint(trimmed.lastIndex, (trimmedLast.occupiedCount - 1).coerceAtLeast(0))
@@ -942,7 +946,7 @@ internal class BoxReverseAutoScan(
     // bottom-button row that auto collection deferred. Keep real known rows
     // and confirmed bottom pages eligible for the existing repair logic.
     private fun trimRecollectionPage(page: BoxPageResult): BoxPageResult {
-        if (collectionComplete || checkingBottom) return page
+        if (collectionComplete || checkingBottom || !hasBottomButtonRow(page)) return page
         if (collector.locatePage(page.rows, allowOverrideOccupied = true) != null ||
             collector.locatePageAllowingMinorConflicts(page.rows, allowOverrideOccupied = true) != null) {
             return page
