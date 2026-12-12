@@ -194,9 +194,13 @@ class OverlayUsabilityTest {
     }
 
     @Test fun parserPreservesTargetAndRejectsInvalidMetadataBeforeImport() {
-        val text = """{"format":"pokemoniv-overlay-v2","items":[{"search":"Wooper&cp500","nickname":"AQuag","ivs":"0/11/12","cp":500,"target_name":"ヌオー"}]}"""
+        val text = """{"format":"pokemoniv-overlay-v2","items":[{"search":"Wooper&cp500","nickname":"AQuag","ivs":"0/11/12","cp":500,"target_name":"ヌオー","tallest":true}]}"""
         store.importPairs(OverlayPairParser.parse(text))
         assertEquals("ヌオー", all().single().targetName)
+        assertTrue(all().single().tallest)
+        val reopened = OverlayQueueStore(context)
+        try { assertEquals(setOf(500), reopened.tallestCps()) }
+        finally { reopened.close() }
         assertThrows(OverlayPairFormatException::class.java) { OverlayPairParser.parse(text.replace("ヌオー", "")) }
         assertEquals(1, all().size)
         assertNull(OverlayPairParser.parse("Wooper\nAQuag").single().targetName)
@@ -218,6 +222,7 @@ class OverlayUsabilityTest {
         assertEquals(8L,item.id); assertEquals(4L,store.currentSessionId)
         assertEquals(7,item.searchCopyCount); assertEquals(3,item.nicknameCopyCount)
         assertTrue(item.searchCopied); assertFalse(item.nicknameCopied); assertNull(item.targetName)
+        assertFalse(item.tallest)
     }
 
     @Test fun tenThousandEntriesKeepAllIndependentIndividuals() {

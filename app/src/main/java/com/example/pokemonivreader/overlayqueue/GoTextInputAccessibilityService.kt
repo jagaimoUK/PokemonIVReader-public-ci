@@ -185,8 +185,15 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 result(false, "入力文字列が空、または長すぎます")
                 return true
             }
+            val query = com.example.pokemonivreader.ReaderTallest.protectCleanup(
+                value, service.observedTallestCps(),
+            )
+            if (query == null) {
+                result(false, "未タグのTALLEST候補を除外できないため整理検索を保留しました")
+                return true
+            }
             service.cancelRequest("整理検索へ切り替えました")
-            service.beginRequest(Target.SEARCH, value, null, verifyText = false,
+            service.beginRequest(Target.SEARCH, query, null, verifyText = false,
                 cleanupManual = true, result = result)
             return true
         }
@@ -976,9 +983,13 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         }.also { it.start() }
     }
 
-    private fun startSend(batch: GoSendWorkflow.Batch, current: (String) -> Boolean, result: (Boolean, String) -> Unit) {
-        if (batch.protectedQuery == null) {
-            metrics.recordCleanupPreSearch(batch.mode.name, "cleanup_protection_unavailable")
+    private fun startSend(requested: GoSendWorkflow.Batch, current: (String) -> Boolean, result: (Boolean, String) -> Unit) {
+        val protected = com.example.pokemonivreader.ReaderTallest.protectCleanup(
+            requested.query, observedTallestCps(),
+        )
+        val batch = protected?.let { requested.copy(query = it) }
+        if (batch == null || batch.protectedQuery == null) {
+            metrics.recordCleanupPreSearch(requested.mode.name, "cleanup_protection_unavailable")
             result(false, GoSendWorkflow.PROTECTION_UNAVAILABLE)
             return
         }
@@ -2182,14 +2193,33 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         traceEvent("SUBMIT_SEARCH", "dispatched=$submitted")
     }
 
+    private fun observedTallestCps(): Set<Int> {
+        val store = OverlayQueueStore(this)
+        return try {
+            com.example.pokemonivreader.AutoIvRecords.tallestCps(this) + store.tallestCps()
+        } finally {
+            store.close()
+        }
+    }
+
     private fun startIndividual(
         sourceItem: OverlayQueueStore.Item, target: Target, continuingSequence: Boolean, finishAfterName: Boolean,
         skipUnreadableCp: Boolean, windowPilot: Boolean, checks: GoIndividualChecks?,
         manualTagging: Boolean, resumeSavedName: Boolean, checkpointNameSaved: () -> Boolean, reserveKeepTag: () -> Boolean, onResult: (Boolean, String) -> Unit,
     ) {
+        val tallestTag = sourceItem.tallestTagSelected
+        val tallestTarget = SelectionTagPolicy.tagForTarget(sourceItem.targetName) == SelectionTagPolicy.TALLEST
+        if ((tallestTarget || tallestTag != null) &&
+            (!tallestTarget || tallestTag == null || target != Target.SEARCH || checks != GoIndividualChecks.STRICT ||
+                sourceItem.nickname.isNotEmpty() || sourceItem.search.substringBefore('&').toIntOrNull() == null)) {
+            onResult(false, "TALLEST は専用のタグ操作から取り扱ってください")
+            return
+        }
         // Defense in depth: reject a prev-reset expression at the service boundary,
         // even if a future UI accidentally calls the individual SEARCH route.
-        if (target == Target.SEARCH && !GoSearchIntent.isIndividualQuery(sourceItem.search)) {
+        val previousTallest = tallestTag == false &&
+            com.example.pokemonivreader.ReaderTallest.isPreviousSearch(sourceItem.search)
+        if (target == Target.SEARCH && !previousTallest && !GoSearchIntent.isIndividualQuery(sourceItem.search)) {
             onResult(false, "prev / subprev解除式を個体検索へ渡すことはできません")
             return
         }
@@ -2206,6 +2236,13 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         }
         stopOverlayCoordinator.beginAccessibilityOverlay()
         val normalized = OverlayGoSearch.normalize(sourceItem.search)
+        if (tallestTag != null) {
+            val trace = startTrace("TALLEST_TAG", GoWorkflowPolicy.expectedCp(sourceItem.search))
+            launchIndividualWorkflow(sourceItem, target, continuingSequence, finishAfterName, skipUnreadableCp,
+                checks, manualTagging, resumeSavedName, checkpointNameSaved, SystemClock.elapsedRealtime(),
+                trace, reserveKeepTag, ::result)
+            return
+        }
         if (target == Target.NICKNAME) {
             // The name button uses the open detail or name editor. The search is only metadata.
             val item = if (normalized == sourceItem.search) sourceItem else sourceItem.copy(search = normalized)
@@ -2426,7 +2463,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         fun newBottomConfirmation(): GoBottomSearchConfirm.Action {
             lateinit var action: GoBottomSearchConfirm.Action
             action = GoBottomSearchConfirm.Action(SystemClock::elapsedRealtime) { box ->
-                val expectedQuery = GoHoldSearch.exclude(item.search).takeIf { checks == null }
+                val expectedQuery = GoHoldSearch.exclude(item.search).takeIf { checks == null || item.tallestTagSelected != null }
                 val sent = activateGoBottomSearchOk(expectedQuery, box, preferNodeClick = action.attemptCount <= 1)
                 traceEvent("SEARCH_BOTTOM_OK", "source=ACCESSIBILITY_NODE_BOUNDS accepted=$sent")
                 sent
@@ -2464,7 +2501,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             override fun resumeSavedName() = resumeSavedName
             override fun checkpointNameSaved() = checkpointNameSaved.invoke()
             override fun searchStillActive(scene: GoWorkflowPolicy.Scene): Boolean {
-                if (checks != null) return false
+                if (item.tallestTagSelected != null && verifiedSearchGeneration != generation) return false
+                if (checks != null && item.tallestTagSelected == null) return false
                 val query = GoHoldSearch.exclude(item.search)
                 return cleanupSearchNode(query) != null || GoWorkflowPolicy.showsIndividualSearch(scene, query)
             }
@@ -2475,7 +2513,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             override fun observationIssue() = lastObservationIssue
             override fun observe(result: (GoWorkflowPolicy.Scene?) -> Unit) = observeScene(result)
             override fun enter(target: Target, text: String, result: (Boolean, String) -> Unit) =
-                beginRequest(target, text, null, verifyText = checks == null) { ok, message ->
+                beginRequest(target, text, null, verifyText = checks == null || item.tallestTagSelected != null) { ok, message ->
                     if (target == Target.SEARCH && ok) {
                         verifiedSearchGeneration = generation
                         bottomConfirm = newBottomConfirmation()
@@ -2492,7 +2530,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 if (ime == null || (pilot != null && snapshot?.game == null))
                     return "Pokémon GOとキーボードの状態を確認できません"
                 val ok = if (verifiedSearchGeneration == generation)
-                    nativeGoBottomSearchOk(GoHoldSearch.exclude(item.search).takeIf { checks == null }) else null
+                    nativeGoBottomSearchOk(GoHoldSearch.exclude(item.search).takeIf {
+                        checks == null || item.tallestTagSelected != null
+                    }) else null
                 if (ok != null || bottomConfirm.active) {
                     when (bottomConfirm.advance(ok, verifiedSearchGeneration == generation,
                         SystemClock.elapsedRealtime())) {
@@ -2511,7 +2551,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     traceEvent("SEARCH_CONFIRM_BLOCKED", "reason=unverified_go_dialog")
                     return "Pokémon GOの入力画面下部にある検索確定ボタンを確認できません"
                 }
-                if (!scene.list || (checks == null && !searchStillActive(scene))) {
+                if (!scene.list || ((checks == null || item.tallestTagSelected != null) && !searchStillActive(scene))) {
                     traceEvent("SEARCH_CONFIRM_BLOCKED", "reason=results_not_visible")
                     return "Pokémon GOの検索結果一覧を確認中"
                 }
@@ -4333,6 +4373,13 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     ?.takeIf { it.reliable }
                     ?.let { "${it.attack}/${it.defense}/${it.hp}" }
             } else null
+            val tallestHeight = if (workflow?.needsTallestHeight() == true && base.detail && !keyboard) {
+                val field = lines.filter { line ->
+                    line.box.cx in (bitmap.width * .665).toInt()..(bitmap.width * .985).toInt() &&
+                        line.box.cy in (bitmap.height * .455).toInt()..(bitmap.height * .635).toInt()
+                }.joinToString("\n") { it.text }
+                com.example.pokemonivreader.ReaderTallest.heightStatus(field)
+            } else null
             val needReaderMenu = holdStage == GoHoldWorkflow.Stage.DETAIL || (readerActive && appraisal == null)
             val allowMenuSearch = needsMenu && base.detail && !keyboard && !base.rename && !base.list &&
                 !tagged.tagList && (!readerActive || needReaderMenu)
@@ -4431,6 +4478,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                             ?: (base.ok ?: nameOkImage)?.let(::map),
                         width=resources.displayMetrics.widthPixels,height=resources.displayMetrics.heightPixels,
                         observedIvs=observedIvs,
+                        tallestHeight=tallestHeight,
                         appraisalDismiss=if (observedIvs != null && appraisalPanelExpected)
                             GoAppraisalNavigation.dismissBox(bitmap.width, bitmap.height)?.let(::map) else null,
                         diagnostic="画像:${bitmap.width}x${bitmap.height} / OCR:${lines.size} / 再読:$passes")

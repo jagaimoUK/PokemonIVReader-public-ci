@@ -13,6 +13,7 @@ data class OverlayPair(
     val charged3: String? = null,
     val targetSpecies: String? = null,
     val superMaxHypothesisStatus: String? = null,
+    val tallest: Boolean = false,
 )
 
 class OverlayPairFormatException(message: String) : IllegalArgumentException(message)
@@ -65,7 +66,8 @@ object OverlayPairParser {
                 val superMaxStatus = if (item.isNull("super_max_pl_hypothesis_status")) null else item.getString("super_max_pl_hypothesis_status").also {
                     require(it.length <= 50) { "スーパーMAXステータスが不正です" }
                 }
-                OverlayPair(search, nickname, ivs, target, megaLevel, charged3, targetSpecies, superMaxStatus)
+                OverlayPair(search, nickname, ivs, target, megaLevel, charged3, targetSpecies, superMaxStatus,
+                    tallest = item.opt("tallest") == true)
             }
         } catch (e: Exception) {
             throw OverlayPairFormatException("取り込み内容を確認してください: ${e.message}")

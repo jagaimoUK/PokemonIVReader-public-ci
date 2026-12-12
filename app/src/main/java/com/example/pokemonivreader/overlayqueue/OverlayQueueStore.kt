@@ -8,13 +8,15 @@ import android.database.sqlite.SQLiteOpenHelper
 
 /** SQLite lets us copy one item without rewriting a 1,000-item preference blob. */
 class OverlayQueueStore(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "overlay_copy_queue.db", null, 3) {
+    SQLiteOpenHelper(context.applicationContext, "overlay_copy_queue.db", null, 4) {
 
     data class Session(val id: Long, val createdAt: Long, val count: Int)
     data class Item(
         val id: Long, val sequence: Int, val search: String, val nickname: String,
         val searchCopied: Boolean, val nicknameCopied: Boolean,
-        val searchCopyCount: Int, val nicknameCopyCount: Int, val ivs: String? = null, val targetName: String? = null
+        val searchCopyCount: Int, val nicknameCopyCount: Int, val ivs: String? = null, val targetName: String? = null,
+        val tallestTagSelected: Boolean? = null,
+        val tallest: Boolean = false,
     ) {
         val complete: Boolean get() = searchCopied && nicknameCopied
         val speciesLabel: String get() = search.substringBefore('&').let { if (it == "669") "Flabébé" else it }.take(48)
@@ -116,6 +118,7 @@ class OverlayQueueStore(context: Context) :
            nickname TEXT NOT NULL,
            ivs TEXT,
            target_name TEXT,
+           tallest INTEGER NOT NULL DEFAULT 0,
            search_copied INTEGER NOT NULL DEFAULT 0,
            nickname_copied INTEGER NOT NULL DEFAULT 0,
            search_copied_at INTEGER,
@@ -131,6 +134,7 @@ class OverlayQueueStore(context: Context) :
         // Preserve existing data; future versions must use explicit migrations.
         if (oldVersion < 2) db.execSQL("ALTER TABLE items ADD COLUMN ivs TEXT")
         if (oldVersion < 3) db.execSQL("ALTER TABLE items ADD COLUMN target_name TEXT")
+        if (oldVersion < 4) db.execSQL("ALTER TABLE items ADD COLUMN tallest INTEGER NOT NULL DEFAULT 0")
     }
 
     @Synchronized fun importPairs(pairs: List<OverlayPair>): Long {
@@ -142,7 +146,8 @@ class OverlayQueueStore(context: Context) :
                 put("created_at", System.currentTimeMillis())
             })
             val statement = db.compileStatement("""INSERT INTO items
-                (session_id, sequence, search_text, nickname, ivs, nickname_copied, target_name) VALUES (?, ?, ?, ?, ?, ?, ?)""")
+                (session_id, sequence, search_text, nickname, ivs, nickname_copied, target_name, tallest)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""")
             pairs.forEachIndexed { i, pair ->
                 statement.clearBindings()
                 statement.bindLong(1, id)
@@ -153,6 +158,7 @@ class OverlayQueueStore(context: Context) :
                 // Search-only entries require only the search-copy check.
                 statement.bindLong(6, if (pair.nickname.isBlank()) 1L else 0L)
                 if (pair.targetName == null) statement.bindNull(7) else statement.bindString(7, pair.targetName)
+                statement.bindLong(8, if (pair.tallest) 1L else 0L)
                 statement.executeInsert()
             }
             db.setTransactionSuccessful()
@@ -185,11 +191,23 @@ class OverlayQueueStore(context: Context) :
         }
     }
 
-    private val itemColumns = "_id, sequence, search_text, nickname, search_copied, nickname_copied, search_copy_count, nickname_copy_count, ivs, target_name"
+    internal fun tallestCps(): Set<Int> {
+        val session = currentSessionId
+        if (session < 0) return emptySet()
+        return readableDatabase.rawQuery("SELECT search_text FROM items WHERE session_id=? AND tallest=1",
+            arrayOf(session.toString())).use { cursor ->
+            buildSet {
+                while (cursor.moveToNext()) add(GoWorkflowPolicy.expectedCp(cursor.getString(0)) ?: 0)
+            }
+        }
+    }
+
+    private val itemColumns = "_id, sequence, search_text, nickname, search_copied, nickname_copied, search_copy_count, nickname_copy_count, ivs, target_name, tallest"
     private fun readItem(c: Cursor) = Item(
         c.getLong(0), c.getInt(1), OverlayGoSearch.normalize(c.getString(2)), c.getString(3),
         c.getInt(4) != 0, c.getInt(5) != 0, c.getInt(6), c.getInt(7),
-        if (c.isNull(8)) null else c.getString(8), if (c.isNull(9)) null else c.getString(9)
+        if (c.isNull(8)) null else c.getString(8), if (c.isNull(9)) null else c.getString(9),
+        tallest = c.getInt(10) == 1,
     )
 
     /** Primary-key lookup scoped to the session, independent of queue size. */
