@@ -148,9 +148,14 @@ internal class BoxReverseCheckpoint(context: Context) {
                     "SHADOW" -> setOf(BoxSlotStatus.SHADOW)
                     "PURIFIED" -> setOf(BoxSlotStatus.PURIFIED)
                     "CONFLICT" -> setOf(BoxSlotStatus.SHADOW, BoxSlotStatus.PURIFIED)
+                    "MANUAL_NORMAL" -> emptySet()
                     else -> continue
                 }
-                statuses[index] = BoxSlotStatus.Observation(cp, evidence).withEarlier(statuses[index])
+                val manual = BoxSlotStatus.entries.firstOrNull { it.name == row.optString("manualStatus") && it != BoxSlotStatus.UNKNOWN }
+                val status = BoxSlotStatus.Observation(cp,
+                    if (manual != null) emptySet() else evidence, manual)
+                if (status.badge()?.name != row.optString("badge")) continue
+                statuses[index] = status.withEarlier(statuses[index])
             }
         }
         State(cps, cpIndex, saved, tap, lastSavedLabel, collectingCps,
@@ -251,7 +256,10 @@ internal class BoxReverseCheckpoint(context: Context) {
         if (statuses.isNotEmpty()) {
             val rows = JSONArray()
             for ((index, observation) in statuses.toSortedMap()) {
-                rows.put(JSONObject().put("index", index).put("cp", observation.cp).put("badge", observation.badge()?.name))
+                rows.put(JSONObject().put("index", index).put("cp", observation.cp)
+                    .put("badge", observation.badge()?.name).apply {
+                        observation.manualStatus?.let { put("manualStatus", it.name) }
+                    })
             }
             obj.put("slotStatusesV1", rows)
         }

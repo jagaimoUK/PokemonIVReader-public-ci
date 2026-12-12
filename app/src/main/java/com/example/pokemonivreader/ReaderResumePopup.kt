@@ -678,7 +678,7 @@ internal class ReaderResumePopup(private val context: Context) {
                     wrappedText(
                         sizeSp = 10.5f,
                         color = Color.rgb(196, 224, 210),
-                        initialText = "枠をタップで「CP入力・修正 / × 空き枠 / 画像確認」を選べます",
+                        initialText = "枠をタップでCP・区分の修正／画像確認",
                     ),
                     LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) },
                 )
@@ -815,6 +815,37 @@ internal class ReaderResumePopup(private val context: Context) {
             )
         }
 
+        if (!isExcluded && currentCp != null && index !in review.readSlots) {
+            val observed = review.slotStatuses[index]?.takeIf { it.cp == currentCp && index !in review.unverifiedStatusSlots }
+            body.addView(wrappedText(12f, Color.rgb(60, 74, 68),
+                initialText = "区分：${observed?.hint?.label ?: "未確認"}"))
+            body.addView(roundedButton(
+                label = "区分だけ再読み取り",
+                color = Color.rgb(66, 98, 128),
+                onClick = {
+                    dialog.dismiss()
+                    onDecision(BoxReverseAutoScan.BoxCpDecision.RecollectStatus(index))
+                },
+            ), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+            body.addView(roundedButton(
+                label = "区分を手動変更",
+                color = Color.rgb(66, 98, 128),
+                onClick = {
+                    dialog.dismiss()
+                    val choices = listOf(BoxSlotStatus.NORMAL, BoxSlotStatus.SHADOW, BoxSlotStatus.PURIFIED, BoxSlotStatus.UNKNOWN)
+                    val pick = AlertDialog.Builder(context)
+                        .setTitle("CP$currentCp の区分")
+                        .setItems(choices.map { it.label }.toTypedArray()) { _, which ->
+                            onDecision(BoxReverseAutoScan.BoxCpDecision.SetStatus(index, choices[which]))
+                        }
+                        .setNegativeButton("閉じる", null).create()
+                    pick.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                    slotActionDialog = pick
+                    pick.setOnDismissListener { if (slotActionDialog === pick) slotActionDialog = null }
+                    pick.show()
+                },
+            ), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6); bottomMargin = dp(8) })
+        }
         if (ref != null) {
             body.addView(
                 roundedButton(
@@ -832,7 +863,7 @@ internal class ReaderResumePopup(private val context: Context) {
         val cpSuffix = currentCp?.let { "・現在 CP$it" }.orEmpty()
         dialog = AlertDialog.Builder(context)
             .setTitle("${rowNum}行目 ${colName}（${index + 1}枠目$cpSuffix）")
-            .setView(body)
+            .setView(android.widget.ScrollView(context).apply { addView(body) })
             .setNegativeButton("閉じる", null)
             .create()
         dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)

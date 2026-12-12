@@ -128,6 +128,8 @@ internal class BoxReverseAutoScan(
         data class EnterCp(val index: Int, val cp: Int) : BoxCpDecision
         data class EditCp(val index: Int, val cp: Int) : BoxCpDecision
         data class ClearCp(val index: Int) : BoxCpDecision
+        data class RecollectStatus(val index: Int) : BoxCpDecision
+        data class SetStatus(val index: Int, val status: BoxSlotStatus) : BoxCpDecision
         data class ToggleExclude(val index: Int, val exclude: Boolean) : BoxCpDecision
     }
 
@@ -1462,6 +1464,8 @@ internal class BoxReverseAutoScan(
             when (decision) {
                 BoxCpDecision.Stop -> cancel()
                 BoxCpDecision.Recollect -> recollectCurrentPage()
+                is BoxCpDecision.RecollectStatus -> recollectSlotStatus(decision.index)
+                is BoxCpDecision.SetStatus -> setManualSlotStatus(decision.index, decision.status)
                 BoxCpDecision.ContinueCollection -> if (!collectionComplete) continueCollection(recoverPosition = true)
                 BoxCpDecision.StartIv -> startIvFromPage()
                 BoxCpDecision.Reset -> {
@@ -1609,6 +1613,84 @@ internal class BoxReverseAutoScan(
         val direction = if (row < offset) "上側" else "下側"
         return "保存計画の${row + 1}行目（表示範囲より$direction）が未認識です。目印: " +
             anchors.ifEmpty { "周囲の既知CPなし" } + "（同じCPの並びがある場合は前後も照合してください）"
+    }
+
+    // Explicit user action only. Never alter CPs, saved records or scan order.
+    private fun recollectSlotStatus(index: Int) {
+        val cp = collectedCps.getOrNull(index)
+        if (cp == null || index in excludedSlots || index in readSlots) {
+            reviewBoxCps("個体値未保存のCP確定枠を選択してください。保存済みの区分は履歴から変更できます。")
+            return
+        }
+        stage = Stage.READING_BOX_PAGE
+        busy = true
+        beginAttempt("manual_status_recollect")
+        handler.postDelayed(captureTimeout, 20_000L)
+        port.readManualBoxPage { raw ->
+            if (stage != Stage.READING_BOX_PAGE) return@readManualBoxPage
+            handler.removeCallbacks(captureTimeout)
+            busy = false
+            if (!port.foreground()) {
+                stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
+                return@readManualBoxPage
+            }
+            recordBoxOcr(raw.diagnostics)
+            val page = trimRecollectionPage(raw)
+            val frame = page.frame ?: port.frame()
+            val offset = collector.locatePage(page.rows)
+            val slot = offset?.let { BoxGridCpReader.Slot(index / 3 - it, index % 3) }
+            val observed = slot?.let { page.statuses[it] }
+            val matches = offset != null && slot != null && frame != null &&
+                page.rows.getOrNull(slot.row)?.cps?.getOrNull(slot.column) == cp &&
+                collectedCps.getOrNull(index) == cp
+            if (!matches || offset == null) {
+                reviewBoxCps("対象枠と周囲のCPが一意に一致しません。対象が見える同じBOXを表示してください。")
+                return@readManualBoxPage
+            }
+            // Refresh only the selected slot's status. The existing collector is unchanged.
+            val before = slotStatusEvidence[index]
+            val statuses = if (slot != null && observed?.cp == cp && observed.badge() != null)
+                mapOf(slot to observed) else emptyMap()
+            usePage(page.copy(statuses = statuses), frame, offset)
+            val confirmed = slotStatusEvidence[index]?.badge()
+            addAttemptStep("status_recollect slot=$index result=${confirmed?.name ?: "NONE"}")
+            emitAttempt("BOX_RECOLLECT", Stage.READING_BOX_PAGE, if (statuses.isEmpty()) "NO_PROGRESS" else "OK",
+                failed = statuses.isEmpty())
+            val note = when {
+                statuses.isEmpty() -> "区分マークを検出できませんでした。以前の証拠を保持しました。"
+                confirmed == ShadowRecognizer.BoxEvidence.CONFLICT -> "区分の証拠が矛盾しています。手動で指定できます。"
+                before?.manualStatus != null -> "手動指定を保持しました。"
+                else -> "区分マークを再確認しました。"
+            }
+            reviewBoxCps(note)
+        }
+        if (busy) schedule()
+    }
+
+    private fun setManualSlotStatus(index: Int, status: BoxSlotStatus) {
+        val cp = collectedCps.getOrNull(index)
+        if (cp == null || index in excludedSlots || index in readSlots) {
+            reviewBoxCps("個体値未保存のCP確定枠を選択してください。")
+            return
+        }
+        // A reopened duplicate is not identified by CP alone. Require the
+        // selected card to be on a uniquely aligned page before manual assignment.
+        val duplicate = collectedCps.count { it == cp } > 1
+        val page = currentPage
+        val offset = currentPageOffset
+        val onPlacedPage = !unplacedCurrentPage && page != null && offset != null &&
+            page.rows.getOrNull(index / 3 - offset)?.cps?.getOrNull(index % 3) == cp
+        if (unplacedCurrentPage || (duplicate && !onPlacedPage)) {
+            reviewBoxCps("対象枠の位置が未確認です。先に区分を再読み取りしてください。")
+            return
+        }
+        if (status == BoxSlotStatus.UNKNOWN) clearSlotStatus(index)
+        else {
+            slotStatusEvidence[index] = BoxSlotStatus.Observation(cp, emptySet(), status)
+            if (onPlacedPage) freshBadgeSlots[index] = cp
+            slotReferences[index]?.let { slotReferences[index] = it.copy(observedStatus = slotStatusEvidence[index]) }
+        }
+        reviewBoxCps("CP$cp の区分を${status.label}に変更しました。")
     }
 
     private fun recollectCurrentPage() {
@@ -1937,6 +2019,13 @@ internal class BoxReverseAutoScan(
         if (busy) schedule()
     }
 
+    private fun compactSavedLabel(label: String): String {
+        val parts = label.split("・")
+        val concise = parts.filter { it.endsWith("体目") || it.startsWith("CP") ||
+            it in setOf("シャドウ", "リトレーン", "区分未確認") }
+        return concise.joinToString("・").ifBlank { label }
+    }
+
     private fun captureCurrentDetail(current: ReaderAutoScan.Frame) {
         stage = Stage.CAPTURE_DETAIL
         if (!unboundedReverse && (cpIndex in readSlots || cpIndex in excludedSlots)) {
@@ -1955,7 +2044,8 @@ internal class BoxReverseAutoScan(
             ShadowRecognizer.BoxEvidence.PURIFIED -> "BOX：リトレーン"
             else -> null
         }
-        port.hint(listOfNotNull(currentLabel, boxLabel, lastSavedLabel?.let { "直前：$it" }).joinToString("\n"))
+        val compactCurrent = listOfNotNull(currentLabel, boxLabel).joinToString(" ")
+        port.hint(listOfNotNull(compactCurrent, lastSavedLabel?.let { "直前：${compactSavedLabel(it)}" }).joinToString("\n"))
         busy = true
         handler.postDelayed(captureTimeout, 30_000L)
         port.captureBoxDetail(current, recordId, expectedCp, status) { outcome ->
@@ -2034,7 +2124,8 @@ internal class BoxReverseAutoScan(
             }
             lastSavedLabel = listOfNotNull("${ordinal}体目", name, resolvedCp?.let { "CP$it" }, savedStatus).joinToString("・")
             if (!outcome.boxStatusReviewOnly) port.saved(recordId)
-            port.hint("$currentLabel\n" + if (outcome.boxStatusReviewOnly) "仮保存：$lastSavedLabel" else "保存済み：$lastSavedLabel")
+            port.hint("$currentLabel\n" + if (outcome.boxStatusReviewOnly)
+                "仮保存：${compactSavedLabel(lastSavedLabel.orEmpty())}" else "保存済み：${compactSavedLabel(lastSavedLabel.orEmpty())}")
             if (outcome.pendingTagVisible && !outcome.boxStatusReviewOnly) {
                 startUnholdCurrent(current, expectedCp, resolvedCp)
                 if (busy) schedule()

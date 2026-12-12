@@ -24,6 +24,9 @@ class ShadowRecognizerTest {
         assertEquals(ShadowRecognizer.State.UNKNOWN, resolve(ShadowRecognizer.BoxEvidence.PURIFIED, true).state)
         assertEquals(ShadowRecognizer.State.UNKNOWN, resolve(ShadowRecognizer.BoxEvidence.CONFLICT).state)
         assertEquals(ShadowRecognizer.State.UNKNOWN, resolve(ShadowRecognizer.BoxEvidence.AMBIGUOUS_SLOT, true).state)
+        assertEquals(ShadowRecognizer.State.NORMAL_CONFIRMED,
+            resolve(ShadowRecognizer.BoxEvidence.MANUAL_NORMAL).state)
+        assertEquals(ShadowRecognizer.State.UNKNOWN, resolve(ShadowRecognizer.BoxEvidence.MANUAL_NORMAL, true).state)
         assertEquals(ShadowRecognizer.State.UNKNOWN, resolve(null).state)
         assertEquals("box_no_badge", resolve(null).method)
         assertEquals(ShadowRecognizer.State.NORMAL,

@@ -35,6 +35,18 @@ class BoxReverseCheckpointTest {
         assertTrue(checkpoint.load()!!.slotStatuses.isEmpty())
     }
 
+    @Test fun manuallyConfirmedNormalAndShadowRoundTrip() {
+        val normal = BoxSlotStatus.Observation(500, emptySet(), BoxSlotStatus.NORMAL)
+        val shadow = BoxSlotStatus.Observation(400, emptySet(), BoxSlotStatus.SHADOW)
+        val state = BoxReverseCheckpoint.State(listOf(500, 400), 1, 0,
+            slotStatuses = mapOf(0 to normal, 1 to shadow))
+        assertTrue(checkpoint.save(state))
+        assertEquals(state.slotStatuses, checkpoint.load()!!.slotStatuses)
+        assertEquals(ShadowRecognizer.BoxEvidence.MANUAL_NORMAL, normal.badge())
+        assertEquals(ShadowRecognizer.BoxEvidence.SHADOW, shadow.badge())
+        assertNull(BoxSlotStatus.Observation(500, setOf(BoxSlotStatus.NORMAL)).badge())
+    }
+
     @Test fun roundTripsNullableCpsAndTapPoint() {
         val state = BoxReverseCheckpoint.State(
             collectedCps = listOf(1500, null, 400),
