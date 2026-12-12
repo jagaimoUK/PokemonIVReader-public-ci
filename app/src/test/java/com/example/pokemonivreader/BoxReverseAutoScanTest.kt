@@ -873,6 +873,13 @@ class BoxReverseAutoScanTest {
         var cachedReads = 0
         var resets = 0
         var boxStatusEvidence = emptyMap<BoxGridCpReader.Slot, Set<BoxSlotStatus>>()
+        val savedStatusEdits = mutableListOf<Triple<BoxReverseAutoScan.SavedSlotRecord, BoxSlotStatus, Boolean>>()
+        var statusUpdateAllowed = true
+        override fun updateSavedStatus(record: BoxReverseAutoScan.SavedSlotRecord, status: BoxSlotStatus, manual: Boolean): Boolean {
+            if (!statusUpdateAllowed) return false
+            savedStatusEdits += Triple(record, status, manual)
+            return true
+        }
 
         override fun foreground() = true
         override fun frame() = ReaderAutoScan.Frame(signature, SystemClock.elapsedRealtime(), false)
@@ -999,6 +1006,36 @@ class BoxReverseAutoScanTest {
         assertEquals(original, port.checkpoint!!.collectedCps)
         assertEquals(1, port.manualReads)
         assertEquals(0, port.taps)
+        scan.cancel()
+    }
+
+    @Test fun completedBoxStatusReviewUpdatesOnlyLinkedRecordAndRetainsAllReadSlots() {
+        val port = PartialBoxPort().apply {
+            rows = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, 300), 100))
+            manualRows = rows
+        }
+        val link = BoxReverseAutoScan.SavedSlotRecord(500, "history-500")
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        scan.start(BoxReverseAutoScan.ResumeState(listOf(500, 400, 300), -1, 3,
+            collectingCps = true, collectionComplete = true, readSlots = setOf(0, 1, 2),
+            savedRecords = mapOf(0 to link)))
+        assertEquals(setOf(0), port.review!!.savedRecordSlots)
+        port.boxStatusEvidence = mapOf(BoxGridCpReader.Slot(0, 0) to setOf(BoxSlotStatus.SHADOW))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.RecollectStatus(0))
+        assertEquals(listOf(Triple(link, BoxSlotStatus.SHADOW, false)), port.savedStatusEdits)
+        assertEquals("🔥", port.review!!.badgeLabel(0))
+        assertEquals(setOf(0, 1, 2), port.checkpoint!!.readSlots)
+        port.statusUpdateAllowed = false
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.SetStatus(0, BoxSlotStatus.NORMAL))
+        assertEquals("🔥", port.review!!.badgeLabel(0))
+        port.statusUpdateAllowed = true
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.SetStatus(0, BoxSlotStatus.PURIFIED))
+        assertEquals(Triple(link, BoxSlotStatus.PURIFIED, true), port.savedStatusEdits.last())
+        assertEquals("✦", port.review!!.badgeLabel(0))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.SetStatus(1, BoxSlotStatus.NORMAL))
+        assertEquals(2, port.savedStatusEdits.size)
+        assertEquals(0, port.taps)
+        assertEquals(1, port.manualReads)
         scan.cancel()
     }
 

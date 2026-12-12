@@ -299,6 +299,15 @@ internal class BoxReverseCheckpoint(context: Context) {
         return prefs.edit().putString(key, obj.toString()).commit()
     }
 
+    // Completed plans are separate from the two recovery archives.
+    fun saveCompletedReview(state: State): Boolean =
+        state.collectionComplete && state.collectingCps && state.remaining == 0 && state.savedRecords.isNotEmpty() &&
+            saveToKey(COMPLETED_REVIEW_KEY, state)
+
+    fun loadCompletedReview(): State? = loadFromKey(COMPLETED_REVIEW_KEY)?.takeIf {
+        it.collectionComplete && it.collectingCps && it.remaining == 0 && it.savedRecords.isNotEmpty()
+    }
+
     fun clear(): Boolean = prefs.edit().remove(KEY).commit()
 
     fun saveLastScanReport(report: String): Boolean =
@@ -338,6 +347,7 @@ internal class BoxReverseCheckpoint(context: Context) {
         private const val ARCHIVED_KEY = "box_reverse_checkpoint_archived_v1"
         private const val ARCHIVED_HISTORY_KEY = "box_reverse_checkpoint_history_v1"
         private const val LAST_REPORT_KEY = "box_reverse_last_report_v1"
+        private const val COMPLETED_REVIEW_KEY = "box_reverse_completed_review_v1"
         private const val MAX_ARCHIVE_HISTORY = 2
     }
 }

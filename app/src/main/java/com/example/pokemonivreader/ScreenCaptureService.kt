@@ -1051,9 +1051,9 @@ class ScreenCaptureService : Service() {
                 },
                 android.widget.LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) },
             )
-            if (history.isNotEmpty()) {
+            if (history.isNotEmpty() || checkpoint.loadCompletedReview() != null) {
                 addView(
-                    choiceButton("過去のCP履歴から復元（${history.size}件）", Color.rgb(58, 86, 112)) {
+                    choiceButton("過去のCP履歴・保存済み区分を確認", Color.rgb(58, 86, 112)) {
                         showBoxHistoryRestoreDialog()
                     },
                     android.widget.LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) },
@@ -1078,7 +1078,8 @@ class ScreenCaptureService : Service() {
     private fun showBoxHistoryRestoreDialog() {
         val checkpoint = BoxReverseCheckpoint(this)
         val history = checkpoint.loadArchivedHistory()
-        if (history.isEmpty()) {
+        val completedReview = checkpoint.loadCompletedReview()
+        if (history.isEmpty() && completedReview == null) {
             updateNotification("復元できるCP履歴がありません")
             return
         }
@@ -1097,6 +1098,23 @@ class ScreenCaptureService : Service() {
                 },
                 android.widget.LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) },
             )
+            if (completedReview != null) {
+                addView(TextView(this@ScreenCaptureService).apply {
+                    text = "直近の保存済み区分を確認・訂正（${completedReview.savedRecords.size}枠）"
+                    textSize = 12.5f
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    setTextColor(Color.WHITE)
+                    background = GradientDrawable().apply {
+                        setColor(Color.rgb(46, 92, 74))
+                        cornerRadius = dp(12).toFloat()
+                    }
+                    setOnClickListener {
+                        dialog.dismiss()
+                        // Preserve any active plan before opening the completed one.
+                        if (archiveAndClearBoxPlan(checkpoint)) startBoxReverseReading(completedReview.toResumeState())
+                    }
+                }, android.widget.LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+            }
             history.forEachIndexed { idx, entry ->
                 val btn = TextView(this@ScreenCaptureService).apply {
                     text = "履歴${idx + 1}: ${entry.historyLabel()}"
@@ -1690,7 +1708,11 @@ class ScreenCaptureService : Service() {
             }
             var completedReviewPlan: BoxReverseAutoScan.ResumeState? = null
             override fun archiveCompletedCheckpoint(state: BoxReverseAutoScan.ResumeState): Boolean {
-                val ok = archiveCheckpoint(state)
+                val ok = boxCheckpoint.saveCompletedReview(BoxReverseCheckpoint.State(
+                    state.collectedCps, state.cpIndex, state.saved, state.lastTapPoint, state.lastSavedLabel,
+                    state.collectingCps, state.collectionComplete, state.uncollectedPage, state.readSlots, state.pendingPage,
+                    state.excludedSlots, state.slotStatuses, state.savedRecords,
+                ))
                 if (ok) completedReviewPlan = state
                 return ok
             }
@@ -1781,7 +1803,7 @@ class ScreenCaptureService : Service() {
                         cpReport = cpReport,
                         showContinueButton = !isUnbounded,
                         onReviewStatuses = port.completedReviewPlan?.let { plan ->
-                            { startBoxReverseReading(plan) }
+                            { if (archiveAndClearBoxPlan(boxCheckpoint)) startBoxReverseReading(plan) }
                         },
                         onContinueRemaining = {
                             startBoxReverseReading(
