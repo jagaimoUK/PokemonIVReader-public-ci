@@ -38,8 +38,8 @@ class BoxSavedHistoryStatusTest {
         assertEquals(500, saved.getJSONObject(0).getInt("cp"))
         assertEquals(mapOf(0 to ShadowRecognizer.State.SHADOW),
             AutoIvRecords.boxSavedStatuses(context, mapOf(
-                0 to "first" to 500,
-                1 to "dup" to 600,
-                2 to "first" to 501)))
+                0 to ("first" to 500),
+                1 to ("dup" to 600),
+                2 to ("first" to 501))))
     }
 }
