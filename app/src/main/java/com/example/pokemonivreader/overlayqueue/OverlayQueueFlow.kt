@@ -138,9 +138,18 @@ object OverlayCleanupSearch {
         if (tagName !in SelectionTagPolicy.protectedTags) return null
         val original=base(search) ?: return null
         val parts=original.split('&')
-        val shadow=parts.any{it.equals("shadow",true)}
+        val statuses = parts.map { it.lowercase(java.util.Locale.ROOT) }.toSet()
+        val shadow = "shadow" in statuses
+        val purified = "purified" in statuses
+        if ((shadow && ("!shadow" in statuses || purified)) || (purified && "!purified" in statuses)) return null
         val identity=parts.filterNot{it.lowercase(java.util.Locale.ROOT) in setOf("shadow","!shadow","purified","!purified","!xxl")}
-        return (identity+"#$tagName"+if(shadow)"shadow" else "!shadow").joinToString("&")
+        val scope = when {
+            shadow -> listOf("shadow")
+            purified -> listOf("purified")
+            "!purified" in statuses -> listOf("!shadow", "!purified")
+            else -> listOf("!shadow")
+        }
+        return (identity + "#$tagName" + scope).joinToString("&")
     }
     /** Shared ordered plan for UI and unattended GO handoffs; one reset per form/status. */
     fun prevResetQueries(searches: List<String>): List<String> =

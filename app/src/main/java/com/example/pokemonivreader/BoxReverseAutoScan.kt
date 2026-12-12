@@ -161,6 +161,9 @@ internal class BoxReverseAutoScan(
         fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit)
         fun captureDetail(frame: ReaderAutoScan.Frame, recordId: String, cpOverride: Int?,
                           result: (OverlayIvProcessor.Outcome) -> Unit) = capture(recordId, cpOverride, result)
+        fun captureBoxDetail(frame: ReaderAutoScan.Frame, recordId: String, cpOverride: Int?,
+                             observation: BoxSlotStatus.Observation?, result: (OverlayIvProcessor.Outcome) -> Unit) =
+            captureDetail(frame, recordId, cpOverride, result)
         fun recaptureBoxPage(result: (BoxPageResult) -> Unit) = readBoxPage(result)
         fun readManualBoxPage(result: (BoxPageResult) -> Unit) = readBoxPage(result)
         fun readCachedBoxPage(result: (BoxPageResult?) -> Unit) = result(null)
@@ -1824,13 +1827,15 @@ internal class BoxReverseAutoScan(
         )
         busy = true
         handler.postDelayed(captureTimeout, 30_000L)
-        port.captureDetail(current, recordId, expectedCp) { outcome ->
-            if (stage != Stage.CAPTURE_DETAIL) return@captureDetail
+        val status = if (collectionComplete && !uncollectedPage && !unplacedCurrentPage && expectedCp != null)
+            BoxSlotStatus.forReverseCapture(slotStatusEvidence[cpIndex], collectedCps, cpIndex) else null
+        port.captureBoxDetail(current, recordId, expectedCp, status) { outcome ->
+            if (stage != Stage.CAPTURE_DETAIL) return@captureBoxDetail
             handler.removeCallbacks(captureTimeout)
             busy = false
             if (!port.foreground()) {
                 stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
-                return@captureDetail
+                return@captureBoxDetail
             }
             val resolvedCp = expectedCp ?: outcome.displayCp?.takeIf { outcome.cpCandidates.size <= 1 }
             if (!unboundedReverse && !uncollectedPage && expectedCp == null && resolvedCp != null &&
@@ -1851,7 +1856,7 @@ internal class BoxReverseAutoScan(
                         resolvedCp = resolvedCp,
                         ordinal = ordinal,
                     )
-                    return@captureDetail
+                    return@captureBoxDetail
                 }
                 detailRetries++
                 if (detailRetries < MAX_RETRIES) {
@@ -1860,7 +1865,7 @@ internal class BoxReverseAutoScan(
                     detailWaitSince = now()
                     candidate = null
                     schedule(700L)
-                    return@captureDetail
+                    return@captureBoxDetail
                 }
                 if (!autoPendingAfterReview && outcome.phase == OverlayIvProcessor.Phase.REVIEW &&
                     outcome.recordId.isNotBlank()
@@ -1872,11 +1877,11 @@ internal class BoxReverseAutoScan(
                         resolvedCp = resolvedCp,
                         ordinal = ordinal,
                     )
-                    return@captureDetail
+                    return@captureBoxDetail
                 }
                 startHoldCurrent(current, outcome, expectedCp, resolvedCp)
                 if (busy) schedule()
-                return@captureDetail
+                return@captureBoxDetail
             }
             captureHistory.add(
                 "#${captureHistory.size + 1} (idx=${if (unboundedReverse) "OCR" else cpIndex.toString()}): " +

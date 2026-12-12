@@ -8,6 +8,9 @@ class CleanupTagSearchTest {
         assertEquals("Teddiursa&#prev&shadow",OverlayCleanupSearch.prevReset("Teddiursa&cp500&shadow&0attack"))
         assertEquals("Teddiursa&#prev&!shadow",OverlayCleanupSearch.prevReset("Teddiursa&cp500&!shadow&!xxl"))
         assertEquals("Grimer&alola&#prev&shadow",OverlayCleanupSearch.prevReset("Grimer (Alolan) (Shadow)&cp717"))
+        assertEquals("Teddiursa&#prev&purified", OverlayCleanupSearch.prevReset("Teddiursa&cp500&purified"))
+        assertEquals("Teddiursa&#prev&!shadow&!purified", OverlayCleanupSearch.prevReset("Teddiursa&cp500&!shadow&!purified"))
+        assertNull(OverlayCleanupSearch.prevReset("Teddiursa&cp500&shadow&purified"))
         assertNull(OverlayCleanupSearch.prevReset("Mew,Quagsire&cp500"))
     }
     @Test fun automaticPrevPlanRemovesDuplicateSpeciesButKeepsShadowGroupsSeparate() {

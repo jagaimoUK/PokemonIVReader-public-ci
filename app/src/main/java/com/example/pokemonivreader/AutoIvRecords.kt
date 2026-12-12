@@ -502,7 +502,8 @@ internal object AutoIvRecords {
                 val source = if (row.sourceId.isNotBlank()) {
                     row.sourceId + if (row.shadow == ShadowRecognizer.State.SHADOW) "_shadow" else ""
                 } else name
-                IvSelectionText.individual(row.iv, row.cp, source)
+                IvSelectionText.individual(row.iv, row.cp, source,
+                    row.shadow.transferStatus?.takeUnless { it == "shadow" })
             })
         })
     }
