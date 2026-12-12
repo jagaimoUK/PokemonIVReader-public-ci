@@ -1983,6 +1983,7 @@ class ScreenCaptureService : Service() {
                 val buttonTop = ((height * .84f).roundToInt() - ocrTop).coerceAtLeast(0)
                 val visibleGrid = Rect(0, t - ocrTop, gridWidth, minOf(b - ocrTop, buttonTop))
                 val badgeReasons = mutableMapOf<BoxGridCpReader.Slot, BoxStatusBadge.Reason>()
+                val badgeScores = mutableListOf<String>()
                 val statuses = BoxSlotStatus.observe(resultRows) { slot ->
                     val detected = BoxStatusBadge.detectWithReason(
                         BoxGridCpReader.columnEdge(slot.column, gridWidth),
@@ -1990,6 +1991,9 @@ class ScreenCaptureService : Service() {
                         resultRows[slot.row].centerY, visibleGrid, obscured,
                     ) { x, y -> scanBitmap.getPixel(l + x, y) }
                     badgeReasons[slot] = detected.reason
+                    val shadowScore = detected.shadowScore?.let { (it * 100).roundToInt().toString() } ?: "-"
+                    val purifiedScore = detected.purifiedScore?.let { (it * 100).roundToInt().toString() } ?: "-"
+                    badgeScores += "${slot.row + 1}:${slot.column + 1}=$shadowScore/$purifiedScore:${detected.engine}"
                     detected.evidence
                 }
                 val badgeTrace = "box_badges slots=${statuses.size} " +
@@ -2006,7 +2010,8 @@ class ScreenCaptureService : Service() {
                     } },
                     rowTolerance = ((r - l) * .025f).roundToInt().coerceAtLeast(3),
                     frame = frame,
-                    diagnostics = details + badgeTrace + "box_badge_unobserved(pageRow:column)=$badgeFailures",
+                    diagnostics = details + badgeTrace + "box_badge_unobserved(pageRow:column)=$badgeFailures" +
+                        badgeScores.chunked(4).map { "box_badge_scores(S/R) " + it.joinToString(" ") },
                     referenceSnapshot = refSnapshot,
                     bottomButtonZoneY = buttonTop,
                     statuses = statuses,

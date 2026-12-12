@@ -20,9 +20,66 @@ internal object BoxStatusBadge {
         detectWithReason(slotLeft, slotRight, cpCenterY, visibleGrid, obscured, pixel).evidence
 
     enum class Reason { TOO_NARROW, CLIPPED, OBSCURED, NO_COLOR, SHAPE_REJECTED, DETECTED }
-    data class Detection(val evidence: Set<BoxSlotStatus>, val reason: Reason)
+    data class Detection(
+        val evidence: Set<BoxSlotStatus>,
+        val reason: Reason,
+        val shadowScore: Double? = null,
+        val purifiedScore: Double? = null,
+        val engine: String = "geometry",
+    )
 
+    // Prefer the real-shape matcher; preserve the former conservative path if the
+    // native library cannot load. No additional frame or individual action.
     fun detectWithReason(
+        slotLeft: Int,
+        slotRight: Int,
+        cpCenterY: Int,
+        visibleGrid: Rect,
+        obscured: List<Rect>,
+        pixel: (Int, Int) -> Int,
+    ): Detection {
+        val width = slotRight - slotLeft
+        if (width < 60) return Detection(emptySet(), Reason.TOO_NARROW)
+        // Preserve the old visibility/occlusion guard; the additional search
+        // margin is clipped to the visible grid, never to an adjacent slot.
+        val guarded = Rect(
+            slotLeft + (.14f * width).roundToInt(), cpCenterY + (.36f * width).roundToInt(),
+            slotLeft + (.43f * width).roundToInt(), cpCenterY + (.68f * width).roundToInt(),
+        )
+        if (!visibleGrid.contains(guarded)) return Detection(emptySet(), Reason.CLIPPED)
+        if (obscured.any { Rect.intersects(it, guarded) }) return Detection(emptySet(), Reason.OBSCURED)
+        val area = Rect(
+            slotLeft, cpCenterY + (.34f * width).roundToInt(),
+            slotLeft + (.53f * width).roundToInt(), cpCenterY + (.80f * width).roundToInt(),
+        )
+        if (!area.intersect(visibleGrid)) return Detection(emptySet(), Reason.CLIPPED)
+        val shadow = ByteArray(area.width() * area.height())
+        val purified = ByteArray(shadow.size)
+        for (i in shadow.indices) {
+            val color = pixel(area.left + i % area.width(), area.top + i / area.width())
+            if (isLavender(color)) shadow[i] = -1
+            if (isLightCyan(color)) purified[i] = -1
+        }
+        if (shadow.none { it != 0.toByte() } && purified.none { it != 0.toByte() })
+            return Detection(emptySet(), Reason.NO_COLOR)
+        val blocked = obscured.mapNotNull { overlay ->
+            val overlap = Rect(overlay)
+            if (!overlap.intersect(area)) null else overlap.apply { offset(-area.left, -area.top) }
+        }
+        val scores = BoxBadgeTemplateMatcher.score(shadow, purified, area.width(), area.height(), width, blocked)
+        if (scores == null) {
+            val legacy = detectLegacy(slotLeft, slotRight, cpCenterY, visibleGrid, obscured, pixel)
+            return legacy.copy(engine = "legacy_native_unavailable")
+        }
+        val evidence = buildSet {
+            if (scores.shadow >= BoxBadgeTemplateMatcher.MIN_SCORE) add(BoxSlotStatus.SHADOW)
+            if (scores.purified >= BoxBadgeTemplateMatcher.MIN_SCORE) add(BoxSlotStatus.PURIFIED)
+        }
+        return Detection(evidence, if (evidence.isEmpty()) Reason.SHAPE_REJECTED else Reason.DETECTED,
+            scores.shadow, scores.purified, "opencv")
+    }
+
+    internal fun detectLegacy(
         slotLeft: Int,
         slotRight: Int,
         cpCenterY: Int,
