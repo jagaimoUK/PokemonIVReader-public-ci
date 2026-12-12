@@ -17,6 +17,11 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = android.app.Application::class)
 class BoxStatusBadgeTest {
+    private fun legacyDetect(
+        left: Int, right: Int, cpY: Int, grid: Rect, obscured: List<Rect>,
+        pixel: (Int, Int) -> Int,
+    ) = BoxStatusBadge.detectLegacy(left, right, cpY, grid, obscured, pixel).evidence
+
     private val lavender = 0xffc999eb.toInt()
     private val background = 0xfff4faf6.toInt()
 
@@ -64,7 +69,7 @@ class BoxStatusBadgeTest {
         }
         fun inspect(visible: Rect = grid, overlay: List<Rect> = emptyList(),
                     ink: (Int, Int) -> Int = marker) =
-            BoxStatusBadge.detectWithReason(0, 291, 100, visible, overlay, ink)
+            BoxStatusBadge.detectLegacy(0, 291, 100, visible, overlay, ink)
         val hit = inspect()
         assertEquals(setOf(BoxSlotStatus.SHADOW), hit.evidence)
         assertEquals(BoxStatusBadge.Reason.DETECTED, hit.reason)
@@ -81,7 +86,7 @@ class BoxStatusBadgeTest {
             for (column in 0..2) {
                 val left = column * width
                 val cpY = 100 + column * 230
-                val result = BoxStatusBadge.detect(left, left + width, cpY,
+                val result = legacyDetect(left, left + width, cpY,
                     Rect(0, 0, width * 3, 950), emptyList()) { x, y ->
                     if (flame((x - left).toFloat() / width, (y - cpY).toFloat() / width)) lavender
                     else background
@@ -96,7 +101,7 @@ class BoxStatusBadgeTest {
         val cpY = 100
         fun detect(visible: Rect = grid, obscured: List<Rect> = emptyList(),
                    ink: (Float, Float) -> Int): Set<BoxSlotStatus> =
-            BoxStatusBadge.detect(0, 291, cpY, visible, obscured) { x, y ->
+            legacyDetect(0, 291, cpY, visible, obscured) { x, y ->
                 ink(x / 291f, (y - cpY) / 291f)
             }
         val marker: (Float, Float) -> Int = { x, y -> if (flame(x, y)) lavender else background }
@@ -114,7 +119,7 @@ class BoxStatusBadgeTest {
             for (column in 0..2) {
                 val left = column * width
                 val cpY = 250
-                val result = BoxStatusBadge.detect(left, left + width, cpY,
+                val result = legacyDetect(left, left + width, cpY,
                     Rect(0, 0, width * 3, 950), emptyList()) { x, y ->
                     purifiedMarker((x - left).toFloat() / width, (y - cpY).toFloat() / width)
                 }
@@ -130,7 +135,7 @@ class BoxStatusBadgeTest {
             visible: Rect = grid,
             overlays: List<Rect> = emptyList(),
             ink: (Float, Float) -> Int,
-        ) = BoxStatusBadge.detect(0, 291, cpY, visible, overlays) { x, y ->
+        ) = legacyDetect(0, 291, cpY, visible, overlays) { x, y ->
             ink(x / 291f, (y - cpY) / 291f)
         }
         // The shiny indicator is above the state-badge area.
@@ -172,7 +177,7 @@ class BoxStatusBadgeTest {
             val left = slot.column * width
             val rowY = rows[slot.row].centerY
             val overlay = Rect(width + 90, 525, width + 150, 550)
-            BoxStatusBadge.detect(left, left + width, rowY, grid, listOf(overlay)) { x, y ->
+            legacyDetect(left, left + width, rowY, grid, listOf(overlay)) { x, y ->
                 val nx = (x - left).toFloat() / width
                 val ny = (y - rowY).toFloat() / width
                 when (slot) {
