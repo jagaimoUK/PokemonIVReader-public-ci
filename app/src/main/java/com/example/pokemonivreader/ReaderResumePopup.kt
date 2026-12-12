@@ -669,7 +669,7 @@ internal class ReaderResumePopup(private val context: Context) {
                     wrappedText(
                         sizeSp = 10.5f,
                         color = Color.rgb(196, 224, 210),
-                        initialText = "BOXマーク: 炎 S シャドウ / ✦ R リトレーン / ? 対応未確認 / ! 矛盾\nマークなしは区分未確認（通常確定ではありません）\n枠をタップで「CP入力・修正 / × 空き枠 / 画像確認」を選べます",
+                        initialText = "枠をタップで「CP入力・修正 / × 空き枠 / 画像確認」を選べます",
                     ),
                     LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) },
                 )

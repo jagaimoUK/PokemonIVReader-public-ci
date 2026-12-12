@@ -154,13 +154,12 @@ internal class BoxReverseAutoScan(
             val cp = collectedCps.getOrNull(index) ?: return null
             if (index in excludedSlots) return null
             val badge = slotStatuses[index]?.takeIf { it.cp == cp }?.badge()
-            val mark = when (badge) {
-                ShadowRecognizer.BoxEvidence.SHADOW -> "炎 S"
-                ShadowRecognizer.BoxEvidence.PURIFIED -> "✦ R"
-                ShadowRecognizer.BoxEvidence.CONFLICT -> "区分 !"
-                else -> return null
+            if (index in unverifiedStatusSlots) return null
+            return when (badge) {
+                ShadowRecognizer.BoxEvidence.SHADOW -> "🔥"
+                ShadowRecognizer.BoxEvidence.PURIFIED -> "✦"
+                else -> null
             }
-            return if (index in unverifiedStatusSlots && badge != ShadowRecognizer.BoxEvidence.CONFLICT) "$mark ?" else mark
         }
     }
 
