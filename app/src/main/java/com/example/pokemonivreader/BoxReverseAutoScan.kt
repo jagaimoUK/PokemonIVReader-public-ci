@@ -1649,7 +1649,7 @@ internal class BoxReverseAutoScan(
             }
             // Refresh only the selected slot's status. The existing collector is unchanged.
             val before = slotStatusEvidence[index]
-            val statuses = if (slot != null && observed?.cp == cp && observed.badge() != null)
+            val statuses = if (slot != null && observed != null && observed.cp == cp && observed.badge() != null)
                 mapOf(slot to observed) else emptyMap()
             usePage(page.copy(statuses = statuses), frame, offset)
             val confirmed = slotStatusEvidence[index]?.badge()

@@ -970,6 +970,38 @@ class BoxReverseAutoScanTest {
         resumed.cancel()
     }
 
+    @Test fun explicitStatusRereadAndManualEditKeepCpPlanAndDoNotStartIv() {
+        val port = PartialBoxPort()
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        scan.start()
+        advance(50)
+        val original = port.checkpoint!!.collectedCps
+        val recaptures = port.recaptures
+        val selected = BoxGridCpReader.Slot(0, 0)
+        port.boxStatusEvidence = mapOf(
+            selected to setOf(BoxSlotStatus.SHADOW),
+            BoxGridCpReader.Slot(0, 2) to setOf(BoxSlotStatus.PURIFIED))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.RecollectStatus(0))
+        assertEquals(1, port.manualReads)
+        assertEquals(recaptures, port.recaptures)
+        assertEquals(original, port.checkpoint!!.collectedCps)
+        assertEquals("🔥", port.review!!.badgeLabel(0))
+        assertNull(port.review!!.badgeLabel(2))
+        assertEquals(0, port.taps)
+
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.SetStatus(0, BoxSlotStatus.NORMAL))
+        assertEquals(BoxSlotStatus.NORMAL, port.checkpoint!!.slotStatuses[0]?.manualStatus)
+        assertNull(port.review!!.badgeLabel(0))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.SetStatus(0, BoxSlotStatus.PURIFIED))
+        assertEquals("✦", port.review!!.badgeLabel(0))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.SetStatus(0, BoxSlotStatus.UNKNOWN))
+        assertNull(port.checkpoint!!.slotStatuses[0])
+        assertEquals(original, port.checkpoint!!.collectedCps)
+        assertEquals(1, port.manualReads)
+        assertEquals(0, port.taps)
+        scan.cancel()
+    }
+
     @Test fun stateEvidenceRequiresAPositiveAndUnambiguousObservationInTheCpFrame() {
         val rows = listOf(BoxGridCpReader.BoxRow(listOf(500, 500, null), 100),
             BoxGridCpReader.BoxRow(listOf(300, null, null), 200))

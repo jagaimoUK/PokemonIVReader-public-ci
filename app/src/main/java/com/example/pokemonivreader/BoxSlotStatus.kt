@@ -26,8 +26,12 @@ internal enum class BoxSlotStatus(val label: String) {
             }
 
         fun withEarlier(earlier: Observation?): Observation =
-            if (earlier?.cp == cp) copy(evidence = evidence + earlier.evidence,
-                manualStatus = manualStatus ?: earlier.manualStatus) else this
+            when {
+                earlier?.cp != cp -> this
+                manualStatus != null -> this
+                earlier.manualStatus != null -> earlier
+                else -> copy(evidence = evidence + earlier.evidence)
+            }
     }
 
     companion object {
