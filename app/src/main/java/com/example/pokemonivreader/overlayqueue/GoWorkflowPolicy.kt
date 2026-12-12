@@ -450,6 +450,8 @@ internal class GoIndividualWorkflow(
         fun nameKeyboardVisible(): Boolean?
         fun closeNameKeyboard(imeVisible: Boolean) {}
         fun verifiedNameEditor(): Boolean = false
+        fun verifiedNameWrite(): Boolean = false
+        fun nameOkBlocked(reason: String) {}
         fun canRecoverNameEdit(): Boolean = false
         fun hideInterruptedNameKeyboard(): Boolean = false
         fun recoverNameEdit(cancel: GoWorkflowPolicy.Box): Boolean = false
@@ -1283,11 +1285,12 @@ internal class GoIndividualWorkflow(
             (scene.keyboard && port.verifiedNameEditor()))
 
     private fun matchesSaveDialog(scene: GoWorkflowPolicy.Scene): Boolean {
-        if (!scene.rename || scene.keyboard) return false
+        if (!scene.rename || scene.keyboard || scene.list || scene.tagList) return false
         if (checks != null) return true
-        val maxNameBottom = scene.ok?.top ?: (scene.height * .55f).toInt()
+        val ok = scene.ok
+        val maxNameBottom = ok?.top ?: (scene.height * .55f).toInt()
         val titles = scene.lines.filter { GoInputLabels.isRenameDialog(it.text) }
-        return scene.lines.any { name ->
+        val textMatches = scene.lines.any { name ->
             val box = name.box
             name.text == item.nickname && box.bottom <= maxNameBottom &&
                 box.cx in scene.width / 8 until scene.width * 7 / 8 &&
@@ -1298,6 +1301,14 @@ internal class GoIndividualWorkflow(
                         other.box.right - other.box.left > box.right - box.left
                 }
         }
+        if (textMatches) return true
+        if (!port.verifiedNameWrite() || ok == null) return false
+        if (target == GoTextInputAccessibilityService.Target.SEARCH && !resultVerified) return false
+        if (cp != null && scene.cp != null && scene.cp != cp) return false
+        if (ok.left >= ok.right || ok.top >= ok.bottom) return false
+        if (scene.width > 0 && (ok.cx !in scene.width / 8 until scene.width * 7 / 8 || ok.right > scene.width)) return false
+        if (scene.height > 0 && (ok.cy !in (scene.height * .25f).toInt()..(scene.height * .85f).toInt() || ok.bottom > scene.height)) return false
+        return titles.isEmpty() || titles.any { it.box.bottom <= ok.top }
     }
 
     private fun recoverInterruptedName(scene: GoWorkflowPolicy.Scene) {
@@ -1413,6 +1424,7 @@ internal class GoIndividualWorkflow(
         if (!scene.rename) {
             blocked("名前変更ダイアログを確認中")
         } else if (!textMatches) {
+            if (ok != null) port.nameOkBlocked("dialog_text_mismatch")
             blocked("名前変更ダイアログの入力内容を確認中")
         } else blocked("名前変更ダイアログのOKを認識できません")
     }
