@@ -410,6 +410,37 @@ class GoSendWorkflowTest {
         assertEquals(GoSendWorkflow.Stage.DONE, workflow.stage)
     }
 
+    @Test fun favoritesDoesNotActUntilThePostOkTransitionHasVerifiedResults() {
+        val p = Port(cleanupList(null, empty = true))
+        p.onEnter = { query ->
+            if (query == favorites) {
+                p.o = GoSendWorkflow.Observation(GoWorkflowPolicy.Scene())
+                p.keyboardStatus = CleanupKeyboardStatus.Pending
+                p.searchVerified = false
+            }
+        }
+        val workflow = runOverlay(p)
+        tick(3)
+        assertEquals(listOf(untagged, favorites), p.queries)
+        assertEquals(GoSendWorkflow.Stage.FAVORITES, workflow.stage)
+        assertTrue(p.taps.isEmpty())
+        assertTrue(p.held.isEmpty())
+
+        p.keyboardStatus = CleanupKeyboardStatus.Ready
+        show(p, cleanupList(), ticks = 3)
+        assertEquals(GoSendWorkflow.Stage.FAVORITES, workflow.stage)
+        assertTrue(p.taps.isEmpty())
+        assertTrue(p.held.isEmpty())
+
+        p.searchVerified = true
+        workflow.wake()
+        tick(3)
+        assertEquals(GoSendWorkflow.Stage.DETAIL, workflow.stage)
+        assertEquals(listOf(card), p.taps)
+        assertTrue(p.held.isEmpty())
+        workflow.cancel()
+    }
+
     @Test fun noCardDoesNotImplyEmptyAndConflictingEmptyEvidenceCannotAdvance() {
         val p = Port(cleanupList(null))
         val workflow = runOverlay(p)

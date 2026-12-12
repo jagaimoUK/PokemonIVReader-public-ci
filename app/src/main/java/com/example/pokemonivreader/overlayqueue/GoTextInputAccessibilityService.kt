@@ -993,6 +993,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         var searchSignature: List<Int>? = null
         var searchInvalidated = false
         var searchConfirmed = false
+        var awaitingBottomOkResults = false
         var scopeRebindMisses = 0
         sendCleanupConfirmed = false
         var lastImeTrace: Boolean? = null
@@ -1044,6 +1045,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 searchSignature = null
                 searchInvalidated = false
                 searchConfirmed = false
+                awaitingBottomOkResults = false
                 sendCleanupConfirmed = false
                 scopeRebindMisses = 0
                 lastImeTrace = null
@@ -1131,6 +1133,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         GoBottomSearchConfirm.State.ABSENT -> if (visibleNow != false) return CleanupKeyboardStatus.Pending
                         GoBottomSearchConfirm.State.CONFIRMED -> {
                             searchConfirmed = true
+                            awaitingBottomOkResults = true
                             sendCleanupConfirmed = true
                             keyboard?.confirmExternal()
                             cleanupPreferDisplayCapture = false
@@ -1154,14 +1157,24 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         (exactNode(expected) || verifiedSearchConnection(expected) != null)) {
                         return CleanupKeyboardStatus.Pending
                     }
+                    val canAwaitRebind = GoCleanupScopePolicy.canAwaitWindowRebind(
+                        lastScene, awaitingBottomOkResults && visibleNow == false,
+                    )
                     if (!searchInvalidated && readback == (generation to expected) &&
-                        lastScene?.detail != true && lastScene?.tagList != true && lastScene?.rename != true &&
-                        (!gameInForeground() || (lastScene?.list == true && ++scopeRebindMisses <= 3))) {
-                        return CleanupKeyboardStatus.Pending
+                        lastScene?.detail != true && lastScene?.tagList != true && lastScene?.rename != true) {
+                        if (!gameInForeground()) return CleanupKeyboardStatus.Pending
+                        // Reuse the bounded rebind grace. Acting on results still needs its own proof.
+                        if (canAwaitRebind && ++scopeRebindMisses <= 3) {
+                            traceEvent("CLEANUP_SEARCH_SCOPE",
+                                "method=await_rebind after_ok=$awaitingBottomOkResults list=${lastScene?.list == true}")
+                            return CleanupKeyboardStatus.Pending
+                        }
                     }
                     return CleanupKeyboardStatus.Stopped(
-                        "検索入力を確認したGO画面から切り替わったため、整理を停止しました",
-                        if (hasRecentStoppedKeyboardFrame()) keyboard?.learningTarget else null)
+                        if (awaitingBottomOkResults && canAwaitRebind && scopeRebindMisses > 3)
+                            "検索確定後のGO一覧を確認できず、整理を停止しました"
+                        else "検索入力を確認したGO画面から切り替わったため、整理を停止しました",
+                        if (!bottomConfirmation.isConfirmed && hasRecentStoppedKeyboardFrame()) keyboard?.learningTarget else null)
                 }
                 scopeRebindMisses = 0
                 val scene = lastScene ?: return CleanupKeyboardStatus.Pending
@@ -1206,6 +1219,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     searchConfirmed = true
                     sendCleanupConfirmed = true
                 }
+                if (decision.active) awaitingBottomOkResults = false
                 return decision.active
             }
 
@@ -1222,10 +1236,10 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             override fun stopped(stage: String, reason: String, learningTarget: GoLearningTarget?) {
                 stopStage = "SEND_$stage"
-                recoveryTarget = learningTarget ?: if (stage in setOf("RESULTS", "FAVORITES", "VERIFY_TAG") &&
-                    hasRecentStoppedKeyboardFrame()) keyboard?.learningTarget else null
-                keyboardFailure = learningTarget?.keyboardControl == true ||
-                    (hasRecentStoppedKeyboardFrame() && stage in setOf("RESULTS", "FAVORITES", "VERIFY_TAG")) ||
+                val keyboardUnconfirmed = !bottomConfirmation.isConfirmed && hasRecentStoppedKeyboardFrame() &&
+                    stage in setOf("RESULTS", "FAVORITES", "VERIFY_TAG")
+                recoveryTarget = learningTarget ?: if (keyboardUnconfirmed) keyboard?.learningTarget else null
+                keyboardFailure = learningTarget?.keyboardControl == true || keyboardUnconfirmed ||
                     reason.contains("キーボード") ||
                     reason.contains("検索入力欄が切り替わった") || reason.contains("検索が確定する前に入力欄が閉じた")
                 traceEvent("SEND_STOP", "stage=$stage ime=${keyboardVisible()} teachable=${learningTarget != null}")
