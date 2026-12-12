@@ -1203,6 +1203,111 @@ class BoxReverseAutoScanTest {
         assertEquals(listOf(300, 400, 500), captures)
     }
 
+    @Test fun restartArchivesBeforeClearingAndKeepsPlanOnFalseOrException() {
+        for (archiveResult in listOf(true, false, null)) {
+            val main = Handler(Looper.getMainLooper())
+            val sig = signature(0x11111111)
+            val badge = BoxSlotStatus.Observation(500, setOf(BoxSlotStatus.SHADOW))
+            val initial = BoxReverseAutoScan.ResumeState(listOf(500, null, 500, 300, 200, 100), 5, 1,
+                collectingCps = true, collectionComplete = false, readSlots = setOf(2),
+                slotStatuses = mapOf(0 to badge))
+            var checkpoint: BoxReverseAutoScan.ResumeState? = initial
+            var decision: ((BoxReverseAutoScan.BoxCpDecision) -> Unit)? = null
+            var review: BoxReverseAutoScan.BoxCpReview? = null
+            val archived = mutableListOf<BoxReverseAutoScan.ResumeState>()
+            var clears = 0
+            var reads = 0
+            var saves = 0
+            val port = object : BoxReverseAutoScan.Port {
+                override fun foreground() = true
+                override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), false)
+                override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                    reads++
+                    result(BoxReverseAutoScan.BoxPageResult(listOf(BoxGridCpReader.BoxRow(listOf(900, 800, 700), 100)), null))
+                }
+                override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+                override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) = error("unexpected")
+                override fun openAppraisal(result: (Boolean) -> Unit) = error("unexpected")
+                override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) = error("unexpected")
+                override fun swipeRight(result: (Boolean) -> Unit) = error("unexpected")
+                override fun saveCheckpoint(state: BoxReverseAutoScan.ResumeState) { saves++; checkpoint = state }
+                override fun archiveCheckpoint(state: BoxReverseAutoScan.ResumeState): Boolean {
+                    archived += state
+                    return archiveResult ?: error("synthetic archive failure")
+                }
+                override fun clearCheckpoint() { clears++; checkpoint = null }
+                override fun reviewBoxCps(value: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
+                    review = value
+                    decision = result
+                }
+                override fun hint(message: String) {}
+            }
+            val scan = BoxReverseAutoScan(main, port) { _, _ -> }
+            scan.start(initial)
+            advance(50)
+            val before = checkpoint
+            val savesBefore = saves
+            decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.RestartFromBeginning)
+            advance(50)
+            assertEquals(initial.collectedCps, archived.single().collectedCps)
+            assertEquals(initial.readSlots, archived.single().readSlots)
+            assertEquals(initial.slotStatuses, archived.single().slotStatuses)
+            if (archiveResult == true) {
+                assertEquals(1, clears)
+                assertEquals(1, reads)
+                assertEquals(listOf(900, 800, 700), checkpoint?.collectedCps)
+                assertTrue(checkpoint!!.slotStatuses.isEmpty())
+            } else {
+                assertEquals(0, clears)
+                assertEquals(0, reads)
+                assertEquals(savesBefore, saves)
+                assertEquals(before, checkpoint)
+                assertEquals(initial.collectedCps, review?.collectedCps)
+                assertTrue(review!!.message!!.contains("退避できません"))
+            }
+            scan.cancel()
+        }
+    }
+
+    @Test fun mismatchedCandidateArchiveFailureNeverWritesNewPlan() {
+        for (archiveResult in listOf(false, null)) {
+            val main = Handler(Looper.getMainLooper())
+            val sig = signature(0x11111111)
+            val badge = BoxSlotStatus.Observation(500, setOf(BoxSlotStatus.PURIFIED))
+            val old = BoxReverseAutoScan.ResumeState(listOf(500, 400, 300), 1, 1,
+                collectingCps = true, readSlots = setOf(2), slotStatuses = mapOf(0 to badge))
+            var writes = 0
+            var clears = 0
+            var attempts = 0
+            var message = ""
+            val port = object : BoxReverseAutoScan.Port {
+                override fun foreground() = true
+                override fun frame() = ReaderAutoScan.Frame(sig, SystemClock.elapsedRealtime(), false)
+                override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) =
+                    result(BoxReverseAutoScan.BoxPageResult(listOf(BoxGridCpReader.BoxRow(listOf(900, 800, 700), 100)), null))
+                override fun scrollBoxDown(result: (Boolean) -> Unit) = error("unexpected")
+                override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) = error("unexpected")
+                override fun openAppraisal(result: (Boolean) -> Unit) = error("unexpected")
+                override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) = error("unexpected")
+                override fun swipeRight(result: (Boolean) -> Unit) = error("unexpected")
+                override fun archiveCheckpoint(state: BoxReverseAutoScan.ResumeState): Boolean {
+                    attempts++
+                    assertEquals(old, state)
+                    return archiveResult ?: error("synthetic archive failure")
+                }
+                override fun saveCheckpoint(state: BoxReverseAutoScan.ResumeState) { writes++ }
+                override fun clearCheckpoint() { clears++ }
+                override fun hint(message: String) {}
+            }
+            BoxReverseAutoScan(main, port) { text, _ -> message = text }.start(candidatePlan = old)
+            advance(4_000)
+            assertEquals(1, attempts)
+            assertEquals(0, writes)
+            assertEquals(0, clears)
+            assertTrue(message.contains("退避できません"))
+        }
+    }
+
     @Test fun candidatePlanArchivesMismatchedOldBoxAndMergesMatchingCurrentBox() {
         val main = Handler(Looper.getMainLooper())
         val rows = listOf(BoxGridCpReader.BoxRow(listOf(500, 400, 300), 120))

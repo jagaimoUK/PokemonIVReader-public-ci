@@ -975,6 +975,12 @@ internal class BoxReverseAutoScan(
                 }
                 return
             }
+            // A mismatching plan is still the active persisted plan until its
+            // archive succeeds. Do not let the new collection overwrite it.
+            if (!runCatching { port.archiveCheckpoint(candidatePlan) }.getOrDefault(false)) {
+                stop("以前のCP計画を履歴に退避できませんでした。現在の計画を保持して停止します。", StopReason.BOX_INCOMPLETE)
+                return
+            }
         }
         val prevRowCount = collector.rowCount()
         val prevOffset = currentPageOffset
@@ -1021,19 +1027,13 @@ internal class BoxReverseAutoScan(
         }
 
     private fun tryRestoreCandidate(candidate: ResumeState, page: BoxPageResult): Int? {
-        if (page.rows.isEmpty()) {
-            port.archiveCheckpoint(candidate)
-            return null
-        }
+        if (page.rows.isEmpty()) return null
         val oldSuffix = (candidate.cpIndex + 1 until candidate.collectedCps.size).toSet()
         val savedSlots = candidate.readSlots ?: oldSuffix.takeIf { it.size == candidate.saved }.orEmpty()
         val probe = BoxGridCpReader.Collector()
         probe.restore(candidate.collectedCps, savedSlots)
         val offset = probe.locatePage(page.rows, allowExtend = !candidate.collectionComplete)
-        if (offset == null) {
-            port.archiveCheckpoint(candidate)
-            return null
-        }
+        if (offset == null) return null
         collector.restore(candidate.collectedCps, savedSlots)
         collector.repairPage(page.rows, offset)
         saved = candidate.saved
@@ -1380,11 +1380,11 @@ internal class BoxReverseAutoScan(
         if (busy) schedule()
     }
 
-    private fun reviewBoxCps(message: String? = null, title: String? = null) {
+    private fun reviewBoxCps(message: String? = null, title: String? = null, persist: Boolean = true) {
         stage = Stage.REVIEW_BOX_CPS
         collectingCps = true
         port.showReturnToBox(false)
-        runCatching { saveProgress() }
+        if (persist) runCatching { saveProgress() }
         val generation = ++reviewGeneration
         val missing = collectedCps.indices.filter { collectedCps[it] == null && it !in excludedSlots }.map {
             MissingCp(it, BoxReverseCheckpoint.missingCpPosition(collectedCps, it))
@@ -1497,7 +1497,7 @@ internal class BoxReverseAutoScan(
 
     private fun restartFromBeginning() {
         if (collectedCps.isNotEmpty()) {
-            runCatching {
+            val archived = runCatching {
                 port.archiveCheckpoint(
                     ResumeState(
                         collectedCps, cpIndex, saved, lastTapPoint,
@@ -1508,9 +1508,16 @@ internal class BoxReverseAutoScan(
                         slotStatuses = BoxSlotStatus.checkpointEvidence(collectedCps, slotStatusEvidence),
                     )
                 )
+            }.getOrDefault(false)
+            if (!archived) {
+                reviewBoxCps("CP計画を履歴に退避できませんでした。現在の計画を保持しました。", persist = false)
+                return
             }
         }
-        runCatching { port.clearCheckpoint() }
+        if (runCatching { port.clearCheckpoint() }.isFailure) {
+            reviewBoxCps("CP計画をリセットできませんでした。現在の計画を保持しました。", persist = false)
+            return
+        }
         collector.restore(emptyList())
         slotReferences.clear()
         slotStatusEvidence.clear()

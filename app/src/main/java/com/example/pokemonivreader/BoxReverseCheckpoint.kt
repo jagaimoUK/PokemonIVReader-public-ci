@@ -160,6 +160,15 @@ internal class BoxReverseCheckpoint(context: Context) {
 
     fun save(state: State): Boolean = saveToKey(KEY, state)
 
+    // Never clear the active key if its archive was rejected (or the active
+    // JSON could not be read). Existing history and reader records are separate.
+    fun archiveActiveAndClear(): Boolean = runCatching {
+        val active = load()
+        if (active == null && prefs.contains(KEY)) return false
+        if (active != null && !archive(active)) return false
+        clear()
+    }.getOrDefault(false)
+
     fun archive(state: State): Boolean {
         if (state.collectedCps.isEmpty()) return false
         val stateJson = serializeState(state) ?: return false
@@ -187,32 +196,39 @@ internal class BoxReverseCheckpoint(context: Context) {
             .commit()
     }
 
-    fun restoreArchived(index: Int): State? {
+    fun restoreArchived(index: Int): State? = runCatching {
         val history = loadArchivedHistory()
         val target = history.getOrNull(index) ?: return null
-        if (!save(target.state)) return null
+        val active = load()
+        if (active == null && prefs.contains(KEY)) return null
+        val targetJson = serializeState(target.state) ?: return null
+        // Swap the active plan and archive together; never overwrite active
+        // before its replacement archive is included in the same edit.
         val remaining = history.filterIndexed { i, _ -> i != index }
-        val editor = prefs.edit()
+            .filterNot { active != null && it.state == active }.let { others ->
+                if (active != null && active != target.state) {
+                    listOf(ArchivedEntry(active, System.currentTimeMillis())) + others
+                } else others
+            }.take(MAX_ARCHIVE_HISTORY)
+        val editor = prefs.edit().putString(KEY, targetJson.toString())
         if (remaining.isEmpty()) {
             editor.remove(ARCHIVED_KEY).remove(ARCHIVED_HISTORY_KEY)
         } else {
             val historyJson = JSONArray()
             for (entry in remaining) {
-                val encoded = serializeState(entry.state) ?: continue
+                val encoded = serializeState(entry.state) ?: return null
                 historyJson.put(
                     JSONObject()
                         .put("archivedAtMs", entry.archivedAtMs)
                         .put("state", encoded)
                 )
             }
-            serializeState(remaining.first().state)?.let { firstJson ->
-                editor.putString(ARCHIVED_KEY, firstJson.toString())
-            }
+            val firstJson = serializeState(remaining.first().state) ?: return null
+            editor.putString(ARCHIVED_KEY, firstJson.toString())
             editor.putString(ARCHIVED_HISTORY_KEY, historyJson.toString())
         }
-        editor.commit()
-        return target.state
-    }
+        if (editor.commit()) target.state else null
+    }.getOrNull()
 
     private fun serializeState(state: State): JSONObject? {
         if (state.cpIndex !in state.collectedCps.indices && !(state.collectingCps && state.cpIndex == -1)) return null

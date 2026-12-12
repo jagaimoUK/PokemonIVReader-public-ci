@@ -114,6 +114,34 @@ class BoxReverseCheckpointTest {
         assertNull(old.readSlots)
     }
 
+    @Test fun archiveActiveAndClearKeepsInvalidActivePlanAndArchivesValidPlan() {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("reader_box_reverse_v1", android.content.Context.MODE_PRIVATE)
+        val key = "box_reverse_checkpoint_v1"
+        assertTrue(prefs.edit().putString(key, "invalid").commit())
+        assertFalse(checkpoint.archiveActiveAndClear())
+        assertEquals("invalid", prefs.getString(key, null))
+        val badge = BoxSlotStatus.Observation(500, setOf(BoxSlotStatus.PURIFIED))
+        val active = BoxReverseCheckpoint.State(listOf(500, null, 300), 1, 1,
+            collectingCps = true, readSlots = setOf(2), slotStatuses = mapOf(0 to badge))
+        assertTrue(checkpoint.save(active))
+        assertTrue(checkpoint.archiveActiveAndClear())
+        assertNull(checkpoint.load())
+        assertEquals(active, checkpoint.loadArchived())
+    }
+
+    @Test fun restoringArchivedPlanPreservesPreviousActivePlanAndItsStatus() {
+        val badge = BoxSlotStatus.Observation(500, setOf(BoxSlotStatus.SHADOW))
+        val active = BoxReverseCheckpoint.State(listOf(500, null, 300), 1, 1,
+            collectingCps = true, readSlots = setOf(2), slotStatuses = mapOf(0 to badge))
+        val older = BoxReverseCheckpoint.State(listOf(800, 700, 600), 2, 0)
+        assertTrue(checkpoint.archive(older))
+        assertTrue(checkpoint.save(active))
+        assertEquals(older, checkpoint.restoreArchived(0))
+        assertEquals(older, checkpoint.load())
+        assertEquals(active, checkpoint.loadArchived())
+    }
+
     @Test fun archivePreservesPreviousPlanIndependentlyFromClear() {
         val state = BoxReverseCheckpoint.State(
             collectedCps = listOf(1500, 1200, 900),
