@@ -128,7 +128,11 @@ class BoxReverseAutoScanTest {
             override fun recaptureBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
                 recaptures++
                 val statuses = BoxSlotStatus.observe(fullRows) { slot ->
-                    if (slot == BoxGridCpReader.Slot(0, 2)) setOf(BoxSlotStatus.PURIFIED) else emptySet()
+                    when (slot) {
+                        BoxGridCpReader.Slot(0, 2) -> setOf(BoxSlotStatus.PURIFIED)
+                        BoxGridCpReader.Slot(0, 0) -> setOf(BoxSlotStatus.SHADOW)
+                        else -> emptySet()
+                    }
                 }
                 result(BoxReverseAutoScan.BoxPageResult(fullRows, 500f to 355f, statuses = statuses))
             }
@@ -177,7 +181,7 @@ class BoxReverseAutoScanTest {
             250 to ShadowRecognizer.BoxEvidence.SHADOW,
             300 to ShadowRecognizer.BoxEvidence.PURIFIED,
             400 to ShadowRecognizer.BoxEvidence.SHADOW,
-            500 to null,
+            500 to ShadowRecognizer.BoxEvidence.SHADOW,
         ), seen)
         assertEquals(1, recaptures)
         assertEquals(1, taps)
@@ -187,6 +191,7 @@ class BoxReverseAutoScanTest {
         assertTrue(progress.any { it.contains("保存済み：2体目・CP250・シャドウ") })
         assertTrue(progress.any { it.contains("直前：2体目・CP250・シャドウ") })
         assertTrue(progress.any { it.contains("保存済み：3体目・CP300・リトレーン") })
+        assertTrue(progress.any { it.contains("保存済み：5体目・CP500・シャドウ") })
         assertTrue(completed)
     }
 

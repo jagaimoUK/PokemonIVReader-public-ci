@@ -179,13 +179,13 @@ internal object OverlayIvProcessor {
                     onProgress(Outcome(if(cp==null) "CPを複数フレームで確認中" else "CPを認識しました",false,displayIvText,cp,Phase.CP_READY))
                 }) { ocr ->
                 try {
-                    val samples = shadowProvider()
-                    val appraisal = if (scanModeOverride != null) ReaderShadowControls.decide(scanMode, ocr.purifyAction, samples)
-                        else ShadowRecognizer.decide(scanMode, ocr.purifyAction, samples)
                     val decision = if (boxReverseCapture)
-                        ShadowRecognizer.decideBoxCapture(scanMode, appraisal, boxStatus, ocr.purifyAction,
-                            samples + aura)
-                        else ShadowRecognizer.withBoxStatus(appraisal, boxStatus, ocr.purifyAction)
+                        ShadowRecognizer.decideBoxCapture(scanMode, boxStatus, ocr.purifyAction)
+                    else {
+                        val appraisal = if (scanModeOverride != null) ReaderShadowControls.decide(scanMode, ocr.purifyAction, shadowProvider())
+                            else ShadowRecognizer.decide(scanMode, ocr.purifyAction, shadowProvider())
+                        ShadowRecognizer.withBoxStatus(appraisal, boxStatus, ocr.purifyAction)
+                    }
                     val shadow = decision.state
                     record.put("gender", genderReading.gender.name)
                     record.put("genderMethod", if (genderReading.gender == GenderRecognizer.Gender.UNKNOWN) "unknown" else "icon")
@@ -308,7 +308,7 @@ internal object OverlayIvProcessor {
                     if (!saved) {
                         return@recognize finish(Outcome("$ivText / 正式登録への更新に失敗", false, displayIvText, speciesName = resolvedSpeciesName))
                     }
-                    val boxStatusUnresolved = boxStatus != null && shadow == ShadowRecognizer.State.UNKNOWN
+                    val boxStatusUnresolved = (boxReverseCapture || boxStatus != null) && shadow == ShadowRecognizer.State.UNKNOWN
                     val eligible = evaluation.eligible.joinToString("、")
                         .ifEmpty {
                             catalog.rankingProblem.ifBlank {

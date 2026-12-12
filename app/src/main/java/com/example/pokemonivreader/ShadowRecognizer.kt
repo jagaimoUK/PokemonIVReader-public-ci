@@ -62,22 +62,23 @@ internal object ShadowRecognizer {
     }
 
     /**
-     * BOX auto-read only: an already verified BOX badge wins. If no BOX badge
-     * exists, a usable positive aura sample without opposing normal evidence
-     * is sufficient; keep manual modes, explicit conflicts and ambiguous slots intact.
+     * BOX classification needs only the verified badge, not an aura vote.
+     * Absence of a badge is not positive evidence of a normal individual.
+     * Retain explicit fixed mode choices when no badge exists.
      */
-    fun decideBoxCapture(
-        mode: Mode, appraisal: Decision, observed: BoxEvidence?, purifyAction: Boolean,
-        samples: List<Evidence>,
-    ): Decision {
-        val resolved = withBoxStatus(appraisal, observed, purifyAction)
-        if (observed != null || mode != Mode.AUTO || resolved.state != State.UNKNOWN ||
-            purifyAction || samples.any { it.usable && it.normalEvidence }) return resolved
-        if (samples.any { it.usable && it.suggestedShadow }) {
-            return Decision(State.SHADOW, "box_aura_candidate",
-                "BOX自動読み取り：オーラのシャドウ候補を採用（推定）")
+    fun decideBoxCapture(mode: Mode, observed: BoxEvidence?, purifyAction: Boolean): Decision {
+        val unknown = Decision(State.UNKNOWN, "box_no_badge",
+            "BOXの区分マーク未検出：区分未確認として保存")
+        if (observed != null) {
+            // Do not use the detail aura or action to promote an ambiguous slot.
+            // Preserve a positive contradictory action for a purified badge.
+            return withBoxStatus(unknown, observed, observed == BoxEvidence.PURIFIED && purifyAction)
         }
-        return resolved
+        return when (mode) {
+            Mode.NORMAL_ONLY -> Decision(State.NORMAL, "manual", "手動で通常に指定")
+            Mode.SHADOW_ONLY -> Decision(State.SHADOW, "manual", "手動でシャドウに指定")
+            Mode.AUTO -> unknown
+        }
     }
 
     fun targetName(name: String, state: State): String =

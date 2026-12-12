@@ -1239,11 +1239,22 @@ internal class BoxReverseAutoScan(
                         val cp = fresh.rows[row].cps.getOrNull(column) ?: continue
                         mergedRows[row] = mergedRows[row].fill(column, cp)
                     }
+                    // The existing recapture has passed viewport/row/CP identity checks.
+                    // Preserve new positive badge evidence for all matching CPs, not
+                    // only the CP-missing slots. Absence on a fresh frame is not a veto.
+                    val mergedStatuses = page.statuses.toMutableMap()
+                    fresh.statuses.forEach { (slot, observed) ->
+                        if (mergedRows.getOrNull(slot.row)?.cps?.getOrNull(slot.column) == observed.cp &&
+                            fresh.rows.getOrNull(slot.row)?.cps?.getOrNull(slot.column) == observed.cp &&
+                            observed.badge() != null) {
+                            mergedStatuses[slot] = observed.withEarlier(mergedStatuses[slot])
+                        }
+                    }
                     usePage(page.copy(
                         rows = mergedRows,
                         selection = fresh.selection,
                         cardTapPoint = { row, column -> page.cardTapPoint(row, column) ?: fresh.cardTapPoint(row, column) },
-                        statuses = page.statuses + fresh.statuses.filterKeys { it in missing },
+                        statuses = mergedStatuses,
                     ), latest, offset)
                     recordBoxOcr(listOf("recapture_applied=$applied"))
                 } else {
