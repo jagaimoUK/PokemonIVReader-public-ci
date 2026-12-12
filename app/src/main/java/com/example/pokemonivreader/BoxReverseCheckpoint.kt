@@ -21,6 +21,7 @@ internal class BoxReverseCheckpoint(context: Context) {
         val pendingPage: Boolean = false,
         val excludedSlots: Set<Int> = emptySet(),
         val slotStatuses: Map<Int, BoxSlotStatus.Observation> = emptyMap(),
+        val savedRecords: Map<Int, BoxReverseAutoScan.SavedSlotRecord> = emptyMap(),
     ) {
         val total: Int get() = collectedCps.size
         val remaining: Int get() = readSlots?.let { slots ->
@@ -33,7 +34,7 @@ internal class BoxReverseCheckpoint(context: Context) {
             BoxReverseAutoScan.ResumeState(collectedCps, cpIndex, saved, lastTapPoint,
                 lastSavedLabel = lastSavedLabel, collectingCps = collectingCps, collectionComplete = collectionComplete,
                 uncollectedPage = uncollectedPage, readSlots = readSlots, pendingPage = pendingPage,
-                excludedSlots = excludedSlots, slotStatuses = slotStatuses)
+                excludedSlots = excludedSlots, slotStatuses = slotStatuses, savedRecords = savedRecords)
 
         fun progressSummary(): String = buildString {
             if (collectingCps) {
@@ -158,9 +159,21 @@ internal class BoxReverseCheckpoint(context: Context) {
                 statuses[index] = status.withEarlier(statuses[index])
             }
         }
+        val links = mutableMapOf<Int, BoxReverseAutoScan.SavedSlotRecord>()
+        obj.optJSONArray("savedRecordsV1")?.let { rows ->
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val index = row.optInt("index", -1)
+                val cp = row.optInt("cp", -1)
+                val id = row.optString("recordId")
+                if (index in links) { links[index] = BoxReverseAutoScan.SavedSlotRecord(-1, ""); continue }
+                links[index] = BoxReverseAutoScan.SavedSlotRecord(cp, id)
+            }
+        }
+        val validated = BoxReverseAutoScan.validateSavedRecords(cps, slots.orEmpty(), links)
         State(cps, cpIndex, saved, tap, lastSavedLabel, collectingCps,
             obj.optBoolean("collectionComplete", true), obj.optBoolean("uncollectedPage", false), slots,
-            obj.optBoolean("pendingPage", false), excluded, statuses)
+            obj.optBoolean("pendingPage", false), excluded, statuses, validated)
     }.getOrNull()
 
     fun save(state: State): Boolean = saveToKey(KEY, state)
@@ -183,7 +196,7 @@ internal class BoxReverseCheckpoint(context: Context) {
                 it.state.cpIndex == state.cpIndex &&
                 it.state.saved == state.saved &&
                 it.state.collectingCps == state.collectingCps &&
-                it.state.slotStatuses == state.slotStatuses
+                it.state.slotStatuses == state.slotStatuses && it.state.savedRecords == state.savedRecords
         }
         val updated = (listOf(ArchivedEntry(state, now)) + existing).take(MAX_ARCHIVE_HISTORY)
         val historyJson = JSONArray()
@@ -262,6 +275,14 @@ internal class BoxReverseCheckpoint(context: Context) {
                     })
             }
             obj.put("slotStatusesV1", rows)
+        }
+        val links = BoxReverseAutoScan.validateSavedRecords(state.collectedCps, state.readSlots.orEmpty(), state.savedRecords)
+        if (links.isNotEmpty()) {
+            val rows = JSONArray()
+            for ((index, link) in links.toSortedMap()) {
+                rows.put(JSONObject().put("index", index).put("cp", link.cp).put("recordId", link.recordId))
+            }
+            obj.put("savedRecordsV1", rows)
         }
         obj.put("pendingPage", state.pendingPage)
         state.lastTapPoint?.let { (x, y) ->

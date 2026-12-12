@@ -635,7 +635,7 @@ internal class ReaderResumePopup(private val context: Context) {
                             )
                             if (isMissing || cp != null) setTypeface(typeface, android.graphics.Typeface.BOLD)
                             background = bg
-                            if (inRange && !isRead) {
+                            if (inRange && (!isRead || idx in review.savedRecordSlots)) {
                                 setOnClickListener {
                                     showSlotActionDialog(idx, review, onDecision)
                                 }
@@ -740,6 +740,7 @@ internal class ReaderResumePopup(private val context: Context) {
                 color = Color.rgb(60, 74, 68),
                 initialText = when {
                     isExcluded -> "この枠は「× 空き枠（個体なし）」に設定されています。"
+                    index in review.readSlots -> "保存済みのCP$currentCp。個体値・CPは変更せず区分だけを訂正します。"
                     currentCp != null -> "現在 CP$currentCp が記録されています。誤認識がある場合は「CPを修正する」から正しい値に変更できます。"
                     else -> "この位置にポケモンがいない場合は「× 空き枠」に、CPが読める場合は「CPを手入力」を選んでください。"
                 },
@@ -748,6 +749,7 @@ internal class ReaderResumePopup(private val context: Context) {
         )
 
         lateinit var dialog: AlertDialog
+        if (index !in review.readSlots) {
         if (isExcluded) {
             body.addView(
                 roundedButton(
@@ -815,7 +817,8 @@ internal class ReaderResumePopup(private val context: Context) {
             )
         }
 
-        if (!isExcluded && currentCp != null && index !in review.readSlots) {
+        }
+        if (!isExcluded && currentCp != null && (index !in review.readSlots || index in review.savedRecordSlots)) {
             val observed = review.slotStatuses[index]?.takeIf { it.cp == currentCp && index !in review.unverifiedStatusSlots }
             body.addView(wrappedText(12f, Color.rgb(60, 74, 68),
                 initialText = "区分：${observed?.hint?.label ?: "未確認"}"))
@@ -1007,6 +1010,7 @@ internal class ReaderResumePopup(private val context: Context) {
         cpReport: String? = null,
         showContinueButton: Boolean = true,
         onContinueRemaining: (() -> Unit)? = null,
+        onReviewStatuses: (() -> Unit)? = null,
     ) {
         if (!Settings.canDrawOverlays(context)) return
         dismiss()
@@ -1042,6 +1046,11 @@ internal class ReaderResumePopup(private val context: Context) {
                 }
             }
             container.addView(continueBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        }
+        if (onReviewStatuses != null) {
+            container.addView(roundedButton(label = "保存済み区分を確認・訂正", color = Color.rgb(66, 98, 128),
+                onClick = { dismiss(); onReviewStatuses() }),
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         }
 
         val actions = LinearLayout(context).apply {

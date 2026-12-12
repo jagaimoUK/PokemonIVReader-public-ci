@@ -1678,16 +1678,24 @@ class ScreenCaptureService : Service() {
                 boxCheckpoint.save(BoxReverseCheckpoint.State(
                     state.collectedCps, state.cpIndex, state.saved, state.lastTapPoint, state.lastSavedLabel,
                     state.collectingCps, state.collectionComplete, state.uncollectedPage, state.readSlots, state.pendingPage,
-                    state.excludedSlots, state.slotStatuses,
+                    state.excludedSlots, state.slotStatuses, state.savedRecords,
                 ))
             }
             override fun archiveCheckpoint(state: BoxReverseAutoScan.ResumeState): Boolean {
                 return boxCheckpoint.archive(BoxReverseCheckpoint.State(
                     state.collectedCps, state.cpIndex, state.saved, state.lastTapPoint, state.lastSavedLabel,
                     state.collectingCps, state.collectionComplete, state.uncollectedPage, state.readSlots, state.pendingPage,
-                    state.excludedSlots, state.slotStatuses,
+                    state.excludedSlots, state.slotStatuses, state.savedRecords,
                 ))
             }
+            var completedReviewPlan: BoxReverseAutoScan.ResumeState? = null
+            override fun archiveCompletedCheckpoint(state: BoxReverseAutoScan.ResumeState): Boolean {
+                val ok = archiveCheckpoint(state)
+                if (ok) completedReviewPlan = state
+                return ok
+            }
+            override fun updateSavedStatus(record: BoxReverseAutoScan.SavedSlotRecord, status: BoxSlotStatus, manual: Boolean): Boolean =
+                AutoIvRecords.updateBoxStatus(this@ScreenCaptureService, record.recordId, record.cp, status, manual)
             override fun clearCheckpoint() {
                 check(boxCheckpoint.clear()) { "BOX checkpoint clear failed" }
                 clearBoxReferenceCache()
@@ -1772,6 +1780,9 @@ class ScreenCaptureService : Service() {
                         reasonDetail = summary?.reasonDetail ?: message,
                         cpReport = cpReport,
                         showContinueButton = !isUnbounded,
+                        onReviewStatuses = port.completedReviewPlan?.let { plan ->
+                            { startBoxReverseReading(plan) }
+                        },
                         onContinueRemaining = {
                             startBoxReverseReading(
                                 BoxReverseAutoScan.ResumeState(

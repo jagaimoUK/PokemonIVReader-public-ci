@@ -62,6 +62,8 @@ internal class BoxReverseAutoScan(
         val bottomButtonZoneY: Int = Int.MAX_VALUE,
         val statuses: Map<BoxGridCpReader.Slot, BoxSlotStatus.Observation> = emptyMap(),
     )
+    data class SavedSlotRecord(val cp: Int, val recordId: String)
+
     data class ResumeState(
         val collectedCps: List<Int?>,
         val cpIndex: Int,
@@ -76,6 +78,7 @@ internal class BoxReverseAutoScan(
         val pendingPage: Boolean = false,
         val excludedSlots: Set<Int> = emptySet(),
         val slotStatuses: Map<Int, BoxSlotStatus.Observation> = emptyMap(),
+        val savedRecords: Map<Int, SavedSlotRecord> = emptyMap(),
     )
 
     data class ScanSummary(
@@ -151,6 +154,7 @@ internal class BoxReverseAutoScan(
         // Independent of optional reference JPEGs; this is saved-plan evidence, not final IV classification.
         val slotStatuses: Map<Int, BoxSlotStatus.Observation> = emptyMap(),
         val unverifiedStatusSlots: Set<Int> = emptySet(),
+        val savedRecordSlots: Set<Int> = emptySet(),
     ) {
         fun badgeLabel(index: Int): String? {
             val cp = collectedCps.getOrNull(index) ?: return null
@@ -228,6 +232,8 @@ internal class BoxReverseAutoScan(
         fun saved(recordId: String) {}
         fun saveCheckpoint(state: ResumeState) {}
         fun archiveCheckpoint(state: ResumeState): Boolean = true
+        fun archiveCompletedCheckpoint(state: ResumeState): Boolean = archiveCheckpoint(state)
+        fun updateSavedStatus(record: SavedSlotRecord, status: BoxSlotStatus, manual: Boolean): Boolean = false
         fun clearCheckpoint() {}
         fun hint(message: String)
         fun stopped(stage: Stage, reason: StopReason, saved: Int, collectedCps: Int) {}
@@ -242,6 +248,17 @@ internal class BoxReverseAutoScan(
     private val attemptSteps = ArrayDeque<String>()
     private val slotReferences = mutableMapOf<Int, BoxSlotReference>()
     private val slotStatusEvidence = mutableMapOf<Int, BoxSlotStatus.Observation>()
+    private val savedRecords = mutableMapOf<Int, SavedSlotRecord>()
+
+    private fun validSavedRecords(cps: List<Int?> = collectedCps): Map<Int, SavedSlotRecord> =
+        validateSavedRecords(cps, readSlots, savedRecords)
+
+    private fun rememberSavedRecord(cp: Int?, id: String) {
+        if (!unboundedReverse && !uncollectedPage && boxPositionVerified && cp != null &&
+            collectedCps.getOrNull(cpIndex) == cp && collectedCps.count { it == cp } == 1 && id.isNotBlank()) {
+            savedRecords[cpIndex] = SavedSlotRecord(cp, id)
+        }
+    }
     // A stored plan preserves evidence, not proof that the currently open detail is its slot.
     private var boxPositionVerified = false
     private var reopenedBadgeCps = emptySet<Int>()
@@ -432,6 +449,8 @@ internal class BoxReverseAutoScan(
             })
             collector.restore(collectedCps, readSlots)
             restoreSlotEvidence(collectedCps, resumeState.slotStatuses)
+            savedRecords.clear()
+            savedRecords.putAll(validateSavedRecords(collectedCps, readSlots, resumeState.savedRecords))
             // Saved gaps have already reached the user or were interrupted during recovery.
             attempted.addAll(collectedCps.indices.filter { collectedCps[it] == null && it !in excludedSlots })
             collectingCps = resumeState.collectingCps || collectedCps.getOrNull(cpIndex).let { cp ->
@@ -441,6 +460,10 @@ internal class BoxReverseAutoScan(
                 val hasMissing = hasUnresolvedMissingCps()
                 if (!hasMissing && !uncollectedPage && !reviewAfterUnplacedPage) {
                     if (collectionComplete && nextPendingIndex() < 0) {
+                        if (savedRecords.isNotEmpty()) {
+                            reviewBoxCps("保存済みの区分を訂正できます。同じBOX一覧を表示してください。", "保存済み区分の確認・訂正")
+                            return
+                        }
                         stop("ボックスCP逆順読み取りを完了しました", StopReason.COMPLETED)
                         return
                     }
@@ -547,7 +570,8 @@ internal class BoxReverseAutoScan(
             collectionComplete = collectionComplete, uncollectedPage = uncollectedPage,
             readSlots = readSlots.toSet(), pendingPage = reviewAfterUnplacedPage || unplacedCurrentPage,
             excludedSlots = validExcluded,
-            slotStatuses = BoxSlotStatus.checkpointEvidence(collectedCps, slotStatusEvidence)))
+            slotStatuses = BoxSlotStatus.checkpointEvidence(collectedCps, slotStatusEvidence),
+            savedRecords = validSavedRecords()))
     }
 
     fun cancel() {
@@ -630,7 +654,18 @@ internal class BoxReverseAutoScan(
             runCatching { port.dismissDetailReview() }
         }
         if (reason == StopReason.COMPLETED) {
-            runCatching { port.clearCheckpoint() }
+            val links = validSavedRecords()
+            if (links.isNotEmpty()) {
+                val completedPlan = ResumeState(collectedCps, -1, saved, lastTapPoint,
+                    lastSavedLabel = lastSavedLabel, collectingCps = true, collectionComplete = true,
+                    readSlots = readSlots.toSet(), excludedSlots = excludedSlots.toSet(),
+                    slotStatuses = BoxSlotStatus.checkpointEvidence(collectedCps, slotStatusEvidence), savedRecords = links)
+                if (runCatching { port.archiveCompletedCheckpoint(completedPlan) }.getOrDefault(false)) {
+                    runCatching { port.clearCheckpoint() }
+                } else {
+                    runCatching { port.saveCheckpoint(completedPlan) }
+                }
+            } else runCatching { port.clearCheckpoint() }
         } else if (reason != StopReason.CP_RESET &&
             (collectedCps.isNotEmpty() || uncollectedPage || unplacedCurrentPage)) {
             runCatching { saveProgress() }
@@ -1062,6 +1097,8 @@ internal class BoxReverseAutoScan(
         readSlots.addAll(savedSlots)
         val restored = collector.flattenedCps()
         restoreSlotEvidence(restored, candidate.slotStatuses)
+        savedRecords.clear()
+        savedRecords.putAll(validateSavedRecords(restored, readSlots, candidate.savedRecords))
         excludedSlots.clear()
         excludedSlots.addAll(candidate.excludedSlots.filter {
             it in restored.indices && restored[it] == null && it !in savedSlots
@@ -1187,6 +1224,7 @@ internal class BoxReverseAutoScan(
         slotReferences.keys.retainAll(collectedCps.indices)
         slotStatusEvidence.keys.retainAll(collectedCps.indices)
         slotStatusEvidence.entries.removeAll { (index, observation) -> collectedCps[index] != observation.cp }
+        savedRecords.keys.retainAll(validSavedRecords().keys)
         val snap = page.referenceSnapshot
         if (offset != null) {
             for (row in page.rows.indices) {
@@ -1448,6 +1486,7 @@ internal class BoxReverseAutoScan(
                 excludedSlots = excludedSlots.toSet(),
                 readSlots = readSlots.toSet(),
                 slotStatuses = BoxSlotStatus.checkpointEvidence(collectedCps, slotStatusEvidence),
+                savedRecordSlots = validSavedRecords().keys,
                 unverifiedStatusSlots = slotStatusEvidence.filter { (index, observation) ->
                     unplacedCurrentPage ||
                         (observation.cp in reopenedBadgeCps && freshBadgeSlots[index] != observation.cp)
@@ -1472,6 +1511,7 @@ internal class BoxReverseAutoScan(
                     if (runCatching { port.resetCpList() }.getOrDefault(false)) {
                         slotReferences.clear()
                         slotStatusEvidence.clear()
+                        savedRecords.clear()
                         excludedSlots.clear()
                         collectedCps = emptyList()
                         cpIndex = -1
@@ -1541,6 +1581,7 @@ internal class BoxReverseAutoScan(
                         readSlots = readSlots.toSet(), pendingPage = reviewAfterUnplacedPage || unplacedCurrentPage,
                         excludedSlots = excludedSlots.toSet(),
                         slotStatuses = BoxSlotStatus.checkpointEvidence(collectedCps, slotStatusEvidence),
+                        savedRecords = validSavedRecords(),
                     )
                 )
             }.getOrDefault(false)
@@ -1556,6 +1597,7 @@ internal class BoxReverseAutoScan(
         collector.restore(emptyList())
         slotReferences.clear()
         slotStatusEvidence.clear()
+        savedRecords.clear()
         markReopenedBadges(emptyList())
         excludedSlots.clear()
         readSlots.clear()
@@ -1618,8 +1660,9 @@ internal class BoxReverseAutoScan(
     // Explicit user action only. Never alter CPs, saved records or scan order.
     private fun recollectSlotStatus(index: Int) {
         val cp = collectedCps.getOrNull(index)
-        if (cp == null || index in excludedSlots || index in readSlots) {
-            reviewBoxCps("個体値未保存のCP確定枠を選択してください。保存済みの区分は履歴から変更できます。")
+        val linked = validSavedRecords()[index]
+        if (cp == null || index in excludedSlots || (index in readSlots && linked == null)) {
+            reviewBoxCps("履歴と一意に対応する枠を選択してください。対応不明の保存済み個体は履歴から訂正できます。")
             return
         }
         stage = Stage.READING_BOX_PAGE
@@ -1649,6 +1692,17 @@ internal class BoxReverseAutoScan(
             }
             // Refresh only the selected slot's status. The existing collector is unchanged.
             val before = slotStatusEvidence[index]
+            if (linked != null) {
+                val status = observed?.takeIf { it.cp == cp }?.hint
+                val earlier = before?.hint
+                if (status !in setOf(BoxSlotStatus.SHADOW, BoxSlotStatus.PURIFIED) ||
+                    before?.manualStatus != null ||
+                    (earlier in setOf(BoxSlotStatus.SHADOW, BoxSlotStatus.PURIFIED) && earlier != status) ||
+                    !port.updateSavedStatus(linked, checkNotNull(status), manual = false)) {
+                    reviewBoxCps("保存済み区分は変更しませんでした。未検出・矛盾・手動指定・履歴の状態を確認してください。")
+                    return@readManualBoxPage
+                }
+            }
             val statuses = if (slot != null && observed != null && observed.cp == cp && observed.badge() != null)
                 mapOf(slot to observed) else emptyMap()
             usePage(page.copy(statuses = statuses), frame, offset)
@@ -1660,6 +1714,7 @@ internal class BoxReverseAutoScan(
                 statuses.isEmpty() -> "区分マークを検出できませんでした。以前の証拠を保持しました。"
                 confirmed == ShadowRecognizer.BoxEvidence.CONFLICT -> "区分の証拠が矛盾しています。手動で指定できます。"
                 before?.manualStatus != null -> "手動指定を保持しました。"
+                linked != null -> "保存済み履歴の区分を更新しました。"
                 else -> "区分マークを再確認しました。"
             }
             reviewBoxCps(note)
@@ -1669,8 +1724,9 @@ internal class BoxReverseAutoScan(
 
     private fun setManualSlotStatus(index: Int, status: BoxSlotStatus) {
         val cp = collectedCps.getOrNull(index)
-        if (cp == null || index in excludedSlots || index in readSlots) {
-            reviewBoxCps("個体値未保存のCP確定枠を選択してください。")
+        val linked = validSavedRecords()[index]
+        if (cp == null || index in excludedSlots || (index in readSlots && linked == null)) {
+            reviewBoxCps("履歴と一意に対応する枠を選択してください。")
             return
         }
         // A reopened duplicate is not identified by CP alone. Require the
@@ -1682,6 +1738,10 @@ internal class BoxReverseAutoScan(
             page.rows.getOrNull(index / 3 - offset)?.cps?.getOrNull(index % 3) == cp
         if (unplacedCurrentPage || (duplicate && !onPlacedPage)) {
             reviewBoxCps("対象枠の位置が未確認です。先に区分を再読み取りしてください。")
+            return
+        }
+        if (linked != null && !port.updateSavedStatus(linked, status, manual = true)) {
+            reviewBoxCps("履歴の区分を更新できませんでした。以前の状態を保持しました。")
             return
         }
         if (status == BoxSlotStatus.UNKNOWN) clearSlotStatus(index)
@@ -2115,6 +2175,7 @@ internal class BoxReverseAutoScan(
             )
             saved++
             if (!unboundedReverse && !uncollectedPage) readSlots.add(cpIndex)
+            if (outcome.recordId.isBlank() || outcome.recordId == recordId) rememberSavedRecord(resolvedCp, recordId)
             val name = outcome.speciesName?.takeIf { it.isNotBlank() && it != "要確認" }
             val savedStatus = when {
                 outcome.boxStatusReviewOnly -> "区分未確認"
@@ -2190,6 +2251,7 @@ internal class BoxReverseAutoScan(
                         detailRetries = 0
                         saved++
                         if (!unboundedReverse && !uncollectedPage) readSlots.add(cpIndex)
+                        rememberSavedRecord(finalCp, request.recordId)
                         lastSavedLabel = listOfNotNull("${ordinal}体目", name, finalCp?.let { "CP$it" }).joinToString("・")
                         port.saved(request.recordId)
                         if (outcome.pendingTagVisible) {
@@ -2357,6 +2419,14 @@ internal class BoxReverseAutoScan(
     }
 
     companion object {
+        internal fun validateSavedRecords(cps: List<Int?>, read: Set<Int>, records: Map<Int, SavedSlotRecord>): Map<Int, SavedSlotRecord> {
+            val cpCounts = cps.filterNotNull().groupingBy { it }.eachCount()
+            val ids = records.values.groupingBy { it.recordId }.eachCount()
+            return records.filter { (index, link) ->
+                index in read && cps.getOrNull(index) == link.cp && cpCounts[link.cp] == 1 &&
+                    link.recordId.isNotBlank() && ids[link.recordId] == 1
+            }
+        }
         private const val MAX_RETRIES = 3
         private const val MAX_SWIPE_RETRIES = 2
         private const val MAX_APPRAISAL_OPENS = 7

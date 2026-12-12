@@ -258,6 +258,34 @@ internal object AutoIvRecords {
         } catch (_: Exception) { emptyList() }
     }
 
+    /** Update a previously linked BOX record, not another history row with the same CP. */
+    fun updateBoxStatus(context: Context, recordId: String, cp: Int, status: BoxSlotStatus, manual: Boolean): Boolean = synchronized(lock) {
+        try {
+            if (recordId.isBlank() || cp <= 0) return@synchronized false
+            val entries = records(context)
+            val matches = (0 until entries.length()).filter { entries.optJSONObject(it)?.optString("recordId") == recordId }
+            val index = matches.singleOrNull() ?: return@synchronized false
+            val item = entries.getJSONObject(index)
+            if (item.optInt("cp") != cp || !item.optBoolean("recognitionReady")) return@synchronized false
+            val current = ShadowRecognizer.State.fromStored(item.optString("shadowState"))
+            val state = when (status) {
+                BoxSlotStatus.NORMAL -> ShadowRecognizer.State.NORMAL_CONFIRMED
+                BoxSlotStatus.SHADOW -> ShadowRecognizer.State.SHADOW
+                BoxSlotStatus.PURIFIED -> ShadowRecognizer.State.PURIFIED
+                BoxSlotStatus.UNKNOWN -> ShadowRecognizer.State.UNKNOWN
+            }
+            if (!manual && (status !in setOf(BoxSlotStatus.SHADOW, BoxSlotStatus.PURIFIED) ||
+                item.optString("shadowMethod") == "manual" ||
+                current !in setOf(ShadowRecognizer.State.UNKNOWN, ShadowRecognizer.State.NORMAL))) return@synchronized false
+            item.put("shadowState", state.name)
+            item.put("shadowMethod", if (manual) "manual" else "box_status_reread")
+            item.put("shadowDecision", if (manual) "BOXから手動で${state.label}に変更" else "BOX再読み取りで${state.label}を確認")
+            refresh(context, item)
+            entries.put(index, item)
+            prefs(context).edit().putString(KEY, entries.toString()).commit()
+        } catch (_: Exception) { false }
+    }
+
     /** Index fallback is for old records lacking UUIDs; verify identity before mutation. */
     fun setShadow(context: Context, index: Int, row: Row, state: ShadowRecognizer.State): Boolean = synchronized(lock) {
         try {
