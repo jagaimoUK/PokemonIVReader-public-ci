@@ -186,7 +186,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 return true
             }
             val query = com.example.pokemonivreader.ReaderTallest.protectCleanup(
-                value, com.example.pokemonivreader.ReaderTallest.observedCps(service),
+                value, observedTallestCps(service),
             )
             if (query == null) {
                 result(false, "未タグのTALLEST候補を除外できないため整理検索を保留しました")
@@ -985,7 +985,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
 
     private fun startSend(requested: GoSendWorkflow.Batch, current: (String) -> Boolean, result: (Boolean, String) -> Unit) {
         val protected = com.example.pokemonivreader.ReaderTallest.protectCleanup(
-            requested.query, com.example.pokemonivreader.ReaderTallest.observedCps(this),
+            requested.query, observedTallestCps(this),
         )
         val batch = protected?.let { requested.copy(query = it) }
         if (batch == null || batch.protectedQuery == null) {

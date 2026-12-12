@@ -5,6 +5,16 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.example.pokemonivreader.AutoIvRecords
+
+internal fun observedTallestCps(context: Context): Set<Int> {
+    val queue = OverlayQueueStore(context)
+    return try {
+        AutoIvRecords.tallestCps(context) + queue.tallestCps()
+    } finally {
+        queue.close()
+    }
+}
 
 /** SQLite lets us copy one item without rewriting a 1,000-item preference blob. */
 class OverlayQueueStore(context: Context) :

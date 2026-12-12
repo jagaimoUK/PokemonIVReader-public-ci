@@ -3,6 +3,7 @@ package com.example.pokemonivreader.readerquickmenu
 import android.content.Context
 import com.example.pokemonivreader.ReaderTallest
 import com.example.pokemonivreader.overlayqueue.SelectionTagPolicy
+import com.example.pokemonivreader.overlayqueue.observedTallestCps
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -19,7 +20,7 @@ class ReaderCleanupStore(context: Context) {
     fun items(): List<SearchItem> {
         val raw = prefs.getString("payload", null) ?: return emptyList()
         return try {
-            val observed = ReaderTallest.observedCps(context)
+            val observed = observedTallestCps(context)
             parseItems(raw).mapNotNull { item ->
                 ReaderTallest.protectCleanup(item.search, observed)?.let { item.copy(search = it) }
             }

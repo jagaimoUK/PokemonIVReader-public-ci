@@ -1,7 +1,5 @@
 package com.example.pokemonivreader
 
-import android.content.Context
-import com.example.pokemonivreader.overlayqueue.OverlayQueueStore
 import java.text.Normalizer
 
 /** Height-field evidence is not a live Pokémon GO inventory or identity check. */
@@ -28,15 +26,6 @@ internal object ReaderTallest {
             tallest && !height -> true
             height && !marker.containsMatchIn(normalized) && !ja.containsMatchIn(normalized) -> false
             else -> null
-        }
-    }
-
-    fun observedCps(context: Context): Set<Int> {
-        val store = OverlayQueueStore(context)
-        return try {
-            AutoIvRecords.tallestCps(context) + store.tallestCps()
-        } finally {
-            store.close()
         }
     }
 
