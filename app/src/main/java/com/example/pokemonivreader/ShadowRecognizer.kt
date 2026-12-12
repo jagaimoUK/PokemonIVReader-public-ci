@@ -43,17 +43,15 @@ internal object ShadowRecognizer {
     }
 
     /** BOX badges can override a capture setting. Only observations can contradict a badge. */
-    fun withBoxStatus(decision: Decision, mode: Mode, observed: BoxEvidence?, purifyAction: Boolean): Decision {
+    fun withBoxStatus(decision: Decision, observed: BoxEvidence?, purifyAction: Boolean): Decision {
         if (observed == null) return decision
         if (observed == BoxEvidence.AMBIGUOUS_SLOT) {
             if (purifyAction) return decide(Mode.AUTO, true, emptyList())
-            return Decision(State.UNKNOWN, "box_slot_ambiguous", "同じCPのBOX枠が複数あるため区分を未確認として保存")
+            return Decision(State.UNKNOWN, "box_slot_ambiguous", "表示中の個体とBOX枠の対応を確認できないため区分を未確認として保存")
         }
-        val appraisal = decision.state.takeIf { mode == Mode.AUTO }
-        if (observed == BoxEvidence.CONFLICT ||
-            (observed == BoxEvidence.PURIFIED && (purifyAction || appraisal == State.SHADOW)) ||
-            (observed == BoxEvidence.SHADOW && appraisal == State.NORMAL)
-        ) {
+        // Aura votes are estimates: only a positive action label or conflicting BOX
+        // badges can contradict a verified BOX classification.
+        if (observed == BoxEvidence.CONFLICT || (observed == BoxEvidence.PURIFIED && purifyAction)) {
             return Decision(State.UNKNOWN, "box_status_conflict", "BOXの区分証拠が矛盾しているため未確認として保存")
         }
         return if (observed == BoxEvidence.PURIFIED) {

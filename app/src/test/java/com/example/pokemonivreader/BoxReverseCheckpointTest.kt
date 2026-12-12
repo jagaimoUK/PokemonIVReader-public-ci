@@ -20,6 +20,21 @@ class BoxReverseCheckpointTest {
         checkpoint = BoxReverseCheckpoint(context)
     }
 
+    @Test fun sameCpBadgeEvidenceRoundTripsWithoutBorrowingAcrossSlotsOrPlans() {
+        val shadow = BoxSlotStatus.Observation(500, setOf(BoxSlotStatus.SHADOW))
+        val purified = BoxSlotStatus.Observation(500, setOf(BoxSlotStatus.PURIFIED))
+        val conflict = shadow.withEarlier(purified)
+        val state = BoxReverseCheckpoint.State(listOf(500, 500, 500, 150), 2, 0,
+            slotStatuses = mapOf(0 to shadow, 1 to purified, 2 to conflict, 3 to shadow, 100 to purified))
+        assertTrue(checkpoint.save(state))
+        val restored = checkpoint.load()!!.toResumeState()
+        assertEquals(mapOf(0 to shadow, 1 to purified, 2 to conflict), restored.slotStatuses)
+        assertTrue(checkpoint.archive(state))
+        assertEquals(restored.slotStatuses, checkpoint.restoreArchived(0)!!.slotStatuses)
+        assertTrue(checkpoint.save(state.copy(slotStatuses = emptyMap())))
+        assertTrue(checkpoint.load()!!.slotStatuses.isEmpty())
+    }
+
     @Test fun roundTripsNullableCpsAndTapPoint() {
         val state = BoxReverseCheckpoint.State(
             collectedCps = listOf(1500, null, 400),

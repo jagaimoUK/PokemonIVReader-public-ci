@@ -1674,14 +1674,14 @@ class ScreenCaptureService : Service() {
                 boxCheckpoint.save(BoxReverseCheckpoint.State(
                     state.collectedCps, state.cpIndex, state.saved, state.lastTapPoint, state.lastSavedLabel,
                     state.collectingCps, state.collectionComplete, state.uncollectedPage, state.readSlots, state.pendingPage,
-                    state.excludedSlots,
+                    state.excludedSlots, state.slotStatuses,
                 ))
             }
             override fun archiveCheckpoint(state: BoxReverseAutoScan.ResumeState): Boolean {
                 return boxCheckpoint.archive(BoxReverseCheckpoint.State(
                     state.collectedCps, state.cpIndex, state.saved, state.lastTapPoint, state.lastSavedLabel,
                     state.collectingCps, state.collectionComplete, state.uncollectedPage, state.readSlots, state.pendingPage,
-                    state.excludedSlots,
+                    state.excludedSlots, state.slotStatuses,
                 ))
             }
             override fun clearCheckpoint() {

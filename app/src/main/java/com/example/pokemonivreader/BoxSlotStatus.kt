@@ -28,12 +28,12 @@ internal enum class BoxSlotStatus(val label: String) {
             observations: Map<Int, Observation>,
             cps: List<Int?>,
             index: Int,
+            positionVerified: Boolean = true,
         ): ShadowRecognizer.BoxEvidence? {
             val expected = cps.getOrNull(index) ?: return null
             if (observations.isEmpty()) return null
-            if (cps.indexOf(expected) != cps.lastIndexOf(expected)) {
-                // A badge in this group makes a fixed-mode guess unsafe for either slot.
-                // The CP can veto a classification, but cannot supply one from another slot.
+            if (!positionVerified) {
+                // CP can flag that a fixed-mode guess is unsafe. It cannot identify a slot.
                 return ShadowRecognizer.BoxEvidence.AMBIGUOUS_SLOT.takeIf {
                     observations.any { (slot, observed) ->
                         observed.cp == expected && cps.getOrNull(slot) == expected && observed.badge() != null
@@ -42,6 +42,11 @@ internal enum class BoxSlotStatus(val label: String) {
             }
             return observations[index]?.takeIf { it.cp == expected }?.badge()
         }
+        fun checkpointEvidence(cps: List<Int?>, slots: Map<Int, Observation>): Map<Int, Observation> =
+            slots.filter { (index, observed) ->
+                cps.getOrNull(index) == observed.cp && observed.badge() != null
+            }
+
         // A detector supplies positive evidence for this card only. A missing
         // marker is insufficient evidence for NORMAL.
         fun observe(

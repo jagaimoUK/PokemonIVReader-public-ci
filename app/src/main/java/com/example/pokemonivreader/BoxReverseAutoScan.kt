@@ -75,6 +75,7 @@ internal class BoxReverseAutoScan(
         val readSlots: Set<Int>? = null,
         val pendingPage: Boolean = false,
         val excludedSlots: Set<Int> = emptySet(),
+        val slotStatuses: Map<Int, BoxSlotStatus.Observation> = emptyMap(),
     )
 
     data class ScanSummary(
@@ -224,6 +225,14 @@ internal class BoxReverseAutoScan(
     private val attemptSteps = ArrayDeque<String>()
     private val slotReferences = mutableMapOf<Int, BoxSlotReference>()
     private val slotStatusEvidence = mutableMapOf<Int, BoxSlotStatus.Observation>()
+    // A stored plan preserves evidence, not proof that the currently open detail is its slot.
+    private var boxPositionVerified = false
+
+    private fun restoreSlotEvidence(cps: List<Int?>, evidence: Map<Int, BoxSlotStatus.Observation>) {
+        slotStatusEvidence.clear()
+        slotStatusEvidence.putAll(BoxSlotStatus.checkpointEvidence(cps, evidence))
+        boxPositionVerified = false
+    }
 
     private fun newAttemptId(): String = java.util.UUID.randomUUID().toString().take(8)
 
@@ -397,6 +406,7 @@ internal class BoxReverseAutoScan(
                 it in collectedCps.indices && collectedCps[it] == null && it !in readSlots
             })
             collector.restore(collectedCps, readSlots)
+            restoreSlotEvidence(collectedCps, resumeState.slotStatuses)
             // Saved gaps have already reached the user or were interrupted during recovery.
             attempted.addAll(collectedCps.indices.filter { collectedCps[it] == null && it !in excludedSlots })
             collectingCps = resumeState.collectingCps || collectedCps.getOrNull(cpIndex).let { cp ->
@@ -509,7 +519,8 @@ internal class BoxReverseAutoScan(
             lastSavedLabel = lastSavedLabel, collectingCps = collectingCps,
             collectionComplete = collectionComplete, uncollectedPage = uncollectedPage,
             readSlots = readSlots.toSet(), pendingPage = reviewAfterUnplacedPage || unplacedCurrentPage,
-            excludedSlots = validExcluded))
+            excludedSlots = validExcluded,
+            slotStatuses = BoxSlotStatus.checkpointEvidence(collectedCps, slotStatusEvidence)))
     }
 
     fun cancel() {
@@ -862,6 +873,8 @@ internal class BoxReverseAutoScan(
                             stop("先頭まで逆順読み取りを完了しました", StopReason.COMPLETED)
                         } else if (swipeRetries < MAX_SWIPE_RETRIES) {
                             swipeRetries++
+                            // A visually identical same-CP detail may already have advanced.
+                            boxPositionVerified = false
                             stage = Stage.SWIPE_PREV
                             busy = true
                             port.hint("右スワイプを再試行中 ($swipeRetries/$MAX_SWIPE_RETRIES)")
@@ -1005,6 +1018,7 @@ internal class BoxReverseAutoScan(
         readSlots.clear()
         readSlots.addAll(savedSlots)
         val restored = collector.flattenedCps()
+        restoreSlotEvidence(restored, candidate.slotStatuses)
         excludedSlots.clear()
         excludedSlots.addAll(candidate.excludedSlots.filter {
             it in restored.indices && restored[it] == null && it !in savedSlots
@@ -1460,6 +1474,7 @@ internal class BoxReverseAutoScan(
                         collectionComplete = collectionComplete, uncollectedPage = uncollectedPage,
                         readSlots = readSlots.toSet(), pendingPage = reviewAfterUnplacedPage || unplacedCurrentPage,
                         excludedSlots = excludedSlots.toSet(),
+                        slotStatuses = BoxSlotStatus.checkpointEvidence(collectedCps, slotStatusEvidence),
                     )
                 )
             }
@@ -1802,6 +1817,7 @@ internal class BoxReverseAutoScan(
         stage = Stage.TAP_LAST
         port.hint("個体値読み取りを開始します（一覧 ${collectedCps.size}体）")
         busy = true
+        boxPositionVerified = false
         port.tapPoint(tap.first, tap.second) { ok ->
             if (stage != Stage.TAP_LAST) return@tapPoint
             busy = false
@@ -1809,6 +1825,8 @@ internal class BoxReverseAutoScan(
                 stop("最後の個体をタップできませんでした", StopReason.TAP_FAILED)
                 return@tapPoint
             }
+            // The tap was on a placed BOX slot; WAIT_DETAIL still requires a stable detail.
+            boxPositionVerified = true
             detailWaitSince = now()
             appraisalOpens = 0
             candidate = null
@@ -1833,7 +1851,7 @@ internal class BoxReverseAutoScan(
         busy = true
         handler.postDelayed(captureTimeout, 30_000L)
         val status = if (collectionComplete && !uncollectedPage && !unplacedCurrentPage && expectedCp != null)
-            BoxSlotStatus.forReverseCapture(slotStatusEvidence, collectedCps, cpIndex) else null
+            BoxSlotStatus.forReverseCapture(slotStatusEvidence, collectedCps, cpIndex, boxPositionVerified) else null
         port.captureBoxDetail(current, recordId, expectedCp, status) { outcome ->
             if (stage != Stage.CAPTURE_DETAIL) return@captureBoxDetail
             handler.removeCallbacks(captureTimeout)
@@ -2073,9 +2091,11 @@ internal class BoxReverseAutoScan(
         holdRemoved: Boolean = false,
     ) {
         if (!unboundedReverse) {
+            val previousIndex = cpIndex
             do {
                 cpIndex--
             } while (cpIndex >= 0 && cpIndex in excludedSlots)
+            if (cpIndex != previousIndex - 1) boxPositionVerified = false
             if (cpIndex < 0) {
                 if (collectionComplete && !uncollectedPage && !hasUnresolvedMissingCps() &&
                     collectedCps.indices.all { it in readSlots || it in excludedSlots }) {
