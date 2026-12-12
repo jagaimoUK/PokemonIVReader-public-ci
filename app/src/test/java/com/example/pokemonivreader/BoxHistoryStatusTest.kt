@@ -21,7 +21,7 @@ class BoxHistoryStatusTest {
         samples: List<ShadowRecognizer.Evidence> = emptyList(),
     ): ShadowRecognizer.Decision {
         val existing = ReaderShadowControls.decide(mode, purifyAction, samples)
-        return ShadowRecognizer.withBoxStatus(existing, mode, badge, purifyAction)
+        return ShadowRecognizer.withBoxStatus(existing, badge, purifyAction)
     }
 
     @Test fun positiveBadgesOverrideFixedModesButAbsenceDoesNotDeclareNormal() {
@@ -44,17 +44,40 @@ class BoxHistoryStatusTest {
                 classify(ShadowRecognizer.BoxEvidence.AMBIGUOUS_SLOT, mode, purifyAction = true).state)
         }
         val observedNormal = List(3) { ShadowRecognizer.Evidence(false, "", normalEvidence = true, usable = true) }
-        assertEquals(ShadowRecognizer.State.UNKNOWN,
+        assertEquals(ShadowRecognizer.State.SHADOW,
             classify(ShadowRecognizer.BoxEvidence.SHADOW, ShadowRecognizer.Mode.AUTO, samples = observedNormal).state)
         val proof = mapOf(0 to BoxSlotStatus.Observation(500, setOf(BoxSlotStatus.PURIFIED)))
         assertEquals(ShadowRecognizer.BoxEvidence.PURIFIED, BoxSlotStatus.forReverseCapture(proof, listOf(500, 501, 502), 0))
         for (index in 0..1) {
             assertEquals(ShadowRecognizer.BoxEvidence.AMBIGUOUS_SLOT,
-                BoxSlotStatus.forReverseCapture(proof, listOf(500, 500, 502), index))
+                BoxSlotStatus.forReverseCapture(proof, listOf(500, 500, 502), index, positionVerified = false))
         }
+        val mixed = proof + (1 to BoxSlotStatus.Observation(500, setOf(BoxSlotStatus.SHADOW)))
+        assertEquals(ShadowRecognizer.BoxEvidence.PURIFIED,
+            BoxSlotStatus.forReverseCapture(mixed, listOf(500, 500, 500), 0, true))
+        assertEquals(ShadowRecognizer.BoxEvidence.SHADOW,
+            BoxSlotStatus.forReverseCapture(mixed, listOf(500, 500, 500), 1, true))
+        assertNull(BoxSlotStatus.forReverseCapture(mixed, listOf(500, 500, 500), 2, true))
         assertNull(BoxSlotStatus.forReverseCapture(proof, listOf(500, 501, 502), 1))
         assertNull(BoxSlotStatus.forReverseCapture(proof, listOf(502, 500, 500), 1))
         assertNull(BoxSlotStatus.forReverseCapture(proof, listOf(null, 501, 502), 0))
+    }
+
+    @Test fun reopenedDuplicateCpNeedsFreshEvidenceForThatSlot() {
+        val cps = listOf(500, 500, 900)
+        val old = mapOf(0 to BoxSlotStatus.Observation(500, setOf(BoxSlotStatus.SHADOW)),
+            2 to BoxSlotStatus.Observation(900, setOf(BoxSlotStatus.PURIFIED)))
+        val reopened = BoxSlotStatus.duplicateBadgeCps(cps, old)
+        assertEquals(setOf(500), reopened)
+        for (index in 0..1) assertEquals(ShadowRecognizer.BoxEvidence.AMBIGUOUS_SLOT,
+            BoxSlotStatus.forReverseCapture(old, cps, index, true, reopened))
+        val moved = old + (1 to BoxSlotStatus.Observation(500, setOf(BoxSlotStatus.SHADOW)))
+        assertEquals(ShadowRecognizer.BoxEvidence.SHADOW,
+            BoxSlotStatus.forReverseCapture(moved, cps, 1, true, reopened, mapOf(1 to 500)))
+        assertEquals(ShadowRecognizer.BoxEvidence.AMBIGUOUS_SLOT,
+            BoxSlotStatus.forReverseCapture(moved, cps, 0, true, reopened, mapOf(1 to 500)))
+        assertEquals(ShadowRecognizer.BoxEvidence.PURIFIED,
+            BoxSlotStatus.forReverseCapture(old, cps, 2, true, reopened))
     }
 
     @Test fun mixedBoxDecisionsSurviveHistoryReloadAndUseExistingTransferAndSearchContracts() {

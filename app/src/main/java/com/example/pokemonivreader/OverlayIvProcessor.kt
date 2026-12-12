@@ -178,7 +178,7 @@ internal object OverlayIvProcessor {
                 try {
                     val appraisal = if (scanModeOverride != null) ReaderShadowControls.decide(scanMode, ocr.purifyAction, shadowProvider())
                         else ShadowRecognizer.decide(scanMode, ocr.purifyAction, shadowProvider())
-                    val decision = ShadowRecognizer.withBoxStatus(appraisal, scanMode, boxStatus, ocr.purifyAction)
+                    val decision = ShadowRecognizer.withBoxStatus(appraisal, boxStatus, ocr.purifyAction)
                     val shadow = decision.state
                     record.put("gender", genderReading.gender.name)
                     record.put("genderMethod", if (genderReading.gender == GenderRecognizer.Gender.UNKNOWN) "unknown" else "icon")

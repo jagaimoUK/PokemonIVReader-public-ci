@@ -151,7 +151,7 @@ class BoxReverseAutoScanTest {
                 seen += cpOverride to boxStatus
                 val mode = ShadowRecognizer.Mode.NORMAL_ONLY
                 val original = ReaderShadowControls.decide(mode, false, emptyList())
-                val decision = ShadowRecognizer.withBoxStatus(original, mode, boxStatus, false)
+                val decision = ShadowRecognizer.withBoxStatus(original, boxStatus, false)
                 val pending = decision.state == ShadowRecognizer.State.UNKNOWN
                 result(OverlayIvProcessor.Outcome(
                     decision.state.label, true, "1,2,3", cpOverride,
@@ -171,8 +171,8 @@ class BoxReverseAutoScanTest {
         scan.start()
         advance(22_000)
         assertEquals(listOf(
-            250 to ShadowRecognizer.BoxEvidence.AMBIGUOUS_SLOT,
-            250 to ShadowRecognizer.BoxEvidence.AMBIGUOUS_SLOT,
+            250 to null,
+            250 to ShadowRecognizer.BoxEvidence.SHADOW,
             300 to ShadowRecognizer.BoxEvidence.PURIFIED,
             400 to ShadowRecognizer.BoxEvidence.SHADOW,
             500 to null,
@@ -180,7 +180,7 @@ class BoxReverseAutoScanTest {
         assertEquals(1, recaptures)
         assertEquals(1, taps)
         assertEquals(4, swipes)
-        assertEquals(3, confirmed.size)
+        assertEquals(5, confirmed.size)
         assertTrue(completed)
     }
 
