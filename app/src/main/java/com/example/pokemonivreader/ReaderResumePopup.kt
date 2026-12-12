@@ -821,7 +821,7 @@ internal class ReaderResumePopup(private val context: Context) {
         if (!isExcluded && currentCp != null && (index !in review.readSlots || index in review.savedRecordSlots)) {
             val observed = review.slotStatuses[index]?.takeIf { it.cp == currentCp && index !in review.unverifiedStatusSlots }
             body.addView(wrappedText(12f, Color.rgb(60, 74, 68),
-                initialText = "区分：${observed?.hint?.label ?: "未確認"}"))
+                initialText = "区分：${if (index in review.readSlots) review.savedHistoryStatuses[index]?.label ?: "履歴を確認できません" else observed?.hint?.label ?: "未確認"}"))
             body.addView(roundedButton(
                 label = "区分だけ再読み取り",
                 color = Color.rgb(66, 98, 128),

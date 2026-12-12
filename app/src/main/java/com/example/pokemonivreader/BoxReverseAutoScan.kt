@@ -155,10 +155,16 @@ internal class BoxReverseAutoScan(
         val slotStatuses: Map<Int, BoxSlotStatus.Observation> = emptyMap(),
         val unverifiedStatusSlots: Set<Int> = emptySet(),
         val savedRecordSlots: Set<Int> = emptySet(),
+        val savedHistoryStatuses: Map<Int, BoxSlotStatus> = emptyMap(),
     ) {
         fun badgeLabel(index: Int): String? {
             val cp = collectedCps.getOrNull(index) ?: return null
             if (index in excludedSlots) return null
+            if (index in savedHistoryStatuses) return when (savedHistoryStatuses[index]) {
+                BoxSlotStatus.SHADOW -> "🔥"
+                BoxSlotStatus.PURIFIED -> "✦"
+                else -> null
+            }
             val badge = slotStatuses[index]?.takeIf { it.cp == cp }?.badge()
             if (index in unverifiedStatusSlots) return null
             return when (badge) {
@@ -234,6 +240,7 @@ internal class BoxReverseAutoScan(
         fun archiveCheckpoint(state: ResumeState): Boolean = true
         fun archiveCompletedCheckpoint(state: ResumeState): Boolean = archiveCheckpoint(state)
         fun updateSavedStatus(record: SavedSlotRecord, status: BoxSlotStatus, manual: Boolean): Boolean = false
+        fun savedHistoryStatuses(links: Map<Int, SavedSlotRecord>): Map<Int, BoxSlotStatus> = emptyMap()
         fun clearCheckpoint() {}
         fun hint(message: String)
         fun stopped(stage: Stage, reason: StopReason, saved: Int, collectedCps: Int) {}
@@ -1487,6 +1494,7 @@ internal class BoxReverseAutoScan(
                 readSlots = readSlots.toSet(),
                 slotStatuses = BoxSlotStatus.checkpointEvidence(collectedCps, slotStatusEvidence),
                 savedRecordSlots = validSavedRecords().keys,
+                savedHistoryStatuses = port.savedHistoryStatuses(validSavedRecords()),
                 unverifiedStatusSlots = slotStatusEvidence.filter { (index, observation) ->
                     unplacedCurrentPage ||
                         (observation.cp in reopenedBadgeCps && freshBadgeSlots[index] != observation.cp)

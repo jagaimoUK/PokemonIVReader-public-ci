@@ -1716,6 +1716,8 @@ class ScreenCaptureService : Service() {
                 if (ok) completedReviewPlan = state
                 return ok
             }
+            override fun savedHistoryStatuses(links: Map<Int, BoxReverseAutoScan.SavedSlotRecord>): Map<Int, BoxSlotStatus> =
+                AutoIvRecords.boxSavedStatuses(this@ScreenCaptureService, links)
             override fun updateSavedStatus(record: BoxReverseAutoScan.SavedSlotRecord, status: BoxSlotStatus, manual: Boolean): Boolean =
                 AutoIvRecords.updateBoxStatus(this@ScreenCaptureService, record.recordId, record.cp, status, manual)
             override fun clearCheckpoint() {

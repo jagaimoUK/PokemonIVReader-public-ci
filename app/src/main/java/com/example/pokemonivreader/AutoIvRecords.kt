@@ -258,6 +258,24 @@ internal object AutoIvRecords {
         } catch (_: Exception) { emptyList() }
     }
 
+    /** Snapshot the stored states in one read; ambiguous/deleted records are not displayed as confirmed. */
+    fun boxSavedStatuses(context: Context, links: Map<Int, BoxReverseAutoScan.SavedSlotRecord>): Map<Int, BoxSlotStatus> = synchronized(lock) {
+        runCatching {
+            val entries = records(context)
+            val byId = (0 until entries.length()).mapNotNull { entries.optJSONObject(it) }.groupBy { it.optString("recordId") }
+            links.mapNotNull { (slot, link) ->
+                val item = byId[link.recordId]?.singleOrNull()?.takeIf { it.optInt("cp") == link.cp } ?: return@mapNotNull null
+                val state = when (ShadowRecognizer.State.fromStored(item.optString("shadowState"))) {
+                    ShadowRecognizer.State.NORMAL_CONFIRMED -> BoxSlotStatus.NORMAL
+                    ShadowRecognizer.State.SHADOW -> BoxSlotStatus.SHADOW
+                    ShadowRecognizer.State.PURIFIED -> BoxSlotStatus.PURIFIED
+                    else -> BoxSlotStatus.UNKNOWN
+                }
+                slot to state
+            }.toMap()
+        }.getOrDefault(emptyMap())
+    }
+
     /** Update a previously linked BOX record, not another history row with the same CP. */
     fun updateBoxStatus(context: Context, recordId: String, cp: Int, status: BoxSlotStatus, manual: Boolean): Boolean = synchronized(lock) {
         try {
