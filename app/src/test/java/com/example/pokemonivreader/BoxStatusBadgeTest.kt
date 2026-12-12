@@ -57,6 +57,25 @@ class BoxStatusBadgeTest {
         }
     }
 
+    @Test fun reportsWhyExistingMarkerDetectionDidNotProduceEvidence() {
+        val grid = Rect(0, 0, 873, 800)
+        val marker: (Int, Int) -> Int = { x, y ->
+            if (flame(x / 291f, (y - 100) / 291f)) lavender else background
+        }
+        fun inspect(visible: Rect = grid, overlay: List<Rect> = emptyList(),
+                    ink: (Int, Int) -> Int = marker) =
+            BoxStatusBadge.detectWithReason(0, 291, 100, visible, overlay, ink)
+        val hit = inspect()
+        assertEquals(setOf(BoxSlotStatus.SHADOW), hit.evidence)
+        assertEquals(BoxStatusBadge.Reason.DETECTED, hit.reason)
+        assertEquals(BoxStatusBadge.Reason.CLIPPED, inspect(Rect(0, 0, 873, 260)).reason)
+        assertEquals(BoxStatusBadge.Reason.OBSCURED, inspect(overlay = listOf(Rect(70, 220, 90, 270))).reason)
+        assertEquals(BoxStatusBadge.Reason.NO_COLOR, inspect(ink = { _, _ -> background }).reason)
+        val rejected = inspect(ink = { _, _ -> lavender })
+        assertEquals(BoxStatusBadge.Reason.SHAPE_REJECTED, rejected.reason)
+        assertTrue(rejected.evidence.isEmpty())
+    }
+
     @Test fun detectsPositiveMarkerInAllColumnsAtDifferentScales() {
         for (width in listOf(160, 291, 360)) {
             for (column in 0..2) {

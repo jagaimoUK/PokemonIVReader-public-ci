@@ -146,7 +146,22 @@ internal class BoxReverseAutoScan(
         val onOpenLogs: (() -> Unit)? = null,
         val excludedSlots: Set<Int> = emptySet(),
         val readSlots: Set<Int> = emptySet(),
-    )
+        // Independent of optional reference JPEGs; this is saved-plan evidence, not final IV classification.
+        val slotStatuses: Map<Int, BoxSlotStatus.Observation> = emptyMap(),
+        val unverifiedStatusSlots: Set<Int> = emptySet(),
+    ) {
+        fun badgeLabel(index: Int): String? {
+            val cp = collectedCps.getOrNull(index) ?: return null
+            if (index in excludedSlots) return null
+            val badge = slotStatuses[index]?.takeIf { it.cp == cp }?.badge()
+            if (index in unverifiedStatusSlots) return null
+            return when (badge) {
+                ShadowRecognizer.BoxEvidence.SHADOW -> "🔥"
+                ShadowRecognizer.BoxEvidence.PURIFIED -> "✦"
+                else -> null
+            }
+        }
+    }
 
     interface Port {
         fun foreground(): Boolean
@@ -1419,6 +1434,11 @@ internal class BoxReverseAutoScan(
                 onOpenLogs = { port.openBoxLogs() },
                 excludedSlots = excludedSlots.toSet(),
                 readSlots = readSlots.toSet(),
+                slotStatuses = BoxSlotStatus.checkpointEvidence(collectedCps, slotStatusEvidence),
+                unverifiedStatusSlots = slotStatusEvidence.filter { (index, observation) ->
+                    unplacedCurrentPage ||
+                        (observation.cp in reopenedBadgeCps && freshBadgeSlots[index] != observation.cp)
+                }.keys.toSet(),
             )
         ) { decision ->
             if (stage != Stage.REVIEW_BOX_CPS || reviewGeneration != generation) return@reviewBoxCps
@@ -1925,6 +1945,12 @@ internal class BoxReverseAutoScan(
                 boxPositionVerified, reopenedBadgeCps, freshBadgeSlots) else null
         port.captureBoxDetail(current, recordId, expectedCp, status) { outcome ->
             if (stage != Stage.CAPTURE_DETAIL) return@captureBoxDetail
+            val planBadge = slotStatusEvidence[cpIndex]?.badge()
+            val statusTrace = "box_status slot=${if (unboundedReverse) "unbounded" else cpIndex.toString()} " +
+                "plan=${planBadge?.name ?: "NONE"} verified=$boxPositionVerified " +
+                "complete=$collectionComplete uncollected=$uncollectedPage unplaced=$unplacedCurrentPage " +
+                "passed=${status?.name ?: "NONE"} method=${outcome.shadowMethod ?: "UNAVAILABLE"}"
+            addAttemptStep(statusTrace)
             handler.removeCallbacks(captureTimeout)
             busy = false
             if (!port.foreground()) {
@@ -1980,7 +2006,7 @@ internal class BoxReverseAutoScan(
             val resultLabel = if (outcome.boxStatusReviewOnly) "BOX_STATUS_PENDING" else "SAVED"
             captureHistory.add(
                 "#${captureHistory.size + 1} (idx=${if (unboundedReverse) "OCR" else cpIndex.toString()}): " +
-                    "割当=${expectedCp?.let { "CP$it" } ?: "OCR"} -> $resultLabel(結果=${outcome.displayCp?.let { "CP$it" } ?: "未認識"})"
+                    "割当=${expectedCp?.let { "CP$it" } ?: "OCR"} -> $resultLabel(結果=${outcome.displayCp?.let { "CP$it" } ?: "未認識"}) / $statusTrace"
             )
             saved++
             if (!unboundedReverse && !uncollectedPage) readSlots.add(cpIndex)

@@ -24,7 +24,8 @@ internal object OverlayIvProcessor {
                        val cpMissing: Boolean = false,
                        val speciesName: String? = null,
                        val pendingTagVisible: Boolean = false,
-                       val boxStatusReviewOnly: Boolean = false)
+                       val boxStatusReviewOnly: Boolean = false,
+                       val shadowMethod: String? = null)
     internal var worker: java.util.concurrent.Executor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r,"IvReaderStorage").apply { isDaemon=true }
     }
@@ -336,7 +337,8 @@ internal object OverlayIvProcessor {
                         if(shadow==ShadowRecognizer.State.UNKNOWN || evaluation.genderPending.isNotEmpty() || !result.reliable) Phase.REVIEW else Phase.SAVED,
                         speciesName = resolvedSpeciesName,
                         pendingTagVisible = ocr.pendingTagVisible,
-                        boxStatusReviewOnly = boxStatusUnresolved && evaluation.genderPending.isEmpty() && result.reliable))
+                        boxStatusReviewOnly = boxStatusUnresolved && evaluation.genderPending.isEmpty() && result.reliable,
+                        shadowMethod = decision.method))
                 } catch (e: Exception) {
                     record.put("status", "pending")
                     record.put("targets", JSONArray())

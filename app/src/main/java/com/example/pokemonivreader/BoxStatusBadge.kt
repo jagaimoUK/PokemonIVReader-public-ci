@@ -16,14 +16,28 @@ internal object BoxStatusBadge {
         visibleGrid: Rect,
         obscured: List<Rect>,
         pixel: (Int, Int) -> Int,
-    ): Set<BoxSlotStatus> {
+    ): Set<BoxSlotStatus> =
+        detectWithReason(slotLeft, slotRight, cpCenterY, visibleGrid, obscured, pixel).evidence
+
+    enum class Reason { TOO_NARROW, CLIPPED, OBSCURED, NO_COLOR, SHAPE_REJECTED, DETECTED }
+    data class Detection(val evidence: Set<BoxSlotStatus>, val reason: Reason)
+
+    fun detectWithReason(
+        slotLeft: Int,
+        slotRight: Int,
+        cpCenterY: Int,
+        visibleGrid: Rect,
+        obscured: List<Rect>,
+        pixel: (Int, Int) -> Int,
+    ): Detection {
         val width = slotRight - slotLeft
-        if (width < 60) return emptySet()
+        if (width < 60) return Detection(emptySet(), Reason.TOO_NARROW)
         val area = Rect(
             slotLeft + (.14f * width).roundToInt(), cpCenterY + (.36f * width).roundToInt(),
             slotLeft + (.43f * width).roundToInt(), cpCenterY + (.68f * width).roundToInt(),
         )
-        if (!visibleGrid.contains(area) || obscured.any { Rect.intersects(it, area) }) return emptySet()
+        if (!visibleGrid.contains(area)) return Detection(emptySet(), Reason.CLIPPED)
+        if (obscured.any { Rect.intersects(it, area) }) return Detection(emptySet(), Reason.OBSCURED)
 
         val areaWidth = area.width()
         val pixels = IntArray(areaWidth * area.height()) { index ->
@@ -33,7 +47,7 @@ internal object BoxStatusBadge {
         val cyan = colorMask(pixels, areaWidth, ::isLightCyan)
         val localSlotLeft = slotLeft - area.left
         val localCpCenterY = cpCenterY - area.top
-        return buildSet {
+        val evidence = buildSet {
             if (lavender != null && isFlame(lavender, width, localSlotLeft, localCpCenterY)) {
                 add(BoxSlotStatus.SHADOW)
             }
@@ -41,6 +55,12 @@ internal object BoxStatusBadge {
                 add(BoxSlotStatus.PURIFIED)
             }
         }
+        val reason = when {
+            evidence.isNotEmpty() -> Reason.DETECTED
+            lavender == null && cyan == null -> Reason.NO_COLOR
+            else -> Reason.SHAPE_REJECTED
+        }
+        return Detection(evidence, reason)
     }
 
     private data class ColorMask(

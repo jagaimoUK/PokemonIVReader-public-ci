@@ -941,6 +941,9 @@ class BoxReverseAutoScanTest {
         assertEquals(BoxSlotStatus.SHADOW, hint(0))
         assertEquals(BoxSlotStatus.UNKNOWN, hint(1))
         assertEquals(BoxSlotStatus.PURIFIED, hint(2))
+        assertEquals("🔥", port.review!!.badgeLabel(0))
+        assertNull(port.review!!.badgeLabel(1))
+        assertEquals("✦", port.review!!.badgeLabel(2))
 
         port.boxStatusEvidence = mapOf(left to setOf(BoxSlotStatus.PURIFIED), right to emptySet())
         port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
@@ -951,6 +954,8 @@ class BoxReverseAutoScanTest {
         val resumed = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
         resumed.start(port.checkpoint!!)
         assertNull(port.review!!.referenceForIndex!!.invoke(0))
+        assertNull(port.review!!.badgeLabel(0))
+        assertNull(port.review!!.badgeLabel(2))
         resumed.cancel()
     }
 
@@ -1683,6 +1688,11 @@ class BoxReverseAutoScanTest {
         assertEquals(listOf(4), review?.missing?.map { it.index })
         assertEquals(savedSlots, checkpoint?.readSlots)
         assertEquals(mapOf(0 to shadow, 2 to purified), checkpoint?.slotStatuses)
+        // These pages intentionally have no reference JPEG.
+        assertNull(review?.referenceForIndex?.invoke(0))
+        assertEquals("🔥", review?.badgeLabel(0))
+        assertEquals("✦", review?.badgeLabel(2))
+        assertNull(review?.badgeLabel(4))
         val first = logs.last { it.kind == "BOX_RECOLLECT" }
         assertEquals("NO_PROGRESS", first.reason)
         assertTrue(first.trace.contains("trim_bottom_button_row"))

@@ -596,11 +596,12 @@ internal class ReaderResumePopup(private val context: Context) {
                         val isMissing = inRange && cp == null && !isExcluded
                         val isRead = inRange && idx in review.readSlots
                         val isFocus = idx == selectedFocus
-                        val status = if (cp == null) null else review.referenceForIndex?.invoke(idx)?.statusHint
+                        val badge = review.badgeLabel(idx)
+                        val shadowBadge = badge == "🔥"
                         val cellText = when {
                             !inRange -> "—"
                             isExcluded -> "× 空き"
-                            cp != null && status != null && status != BoxSlotStatus.UNKNOWN -> "$cp\n${status.label}候補"
+                            cp != null && badge != null && !shadowBadge -> "$cp\n$badge"
                             cp != null -> "$cp"
                             else -> "🔴 ?"
                         }
@@ -613,6 +614,14 @@ internal class ReaderResumePopup(private val context: Context) {
                         }
                         val cell = TextView(context).apply {
                             text = cellText
+                            if (shadowBadge) {
+                                val size = dp(if (floatingSize == FloatingSize.EXPANDED) 16 else 14)
+                                val flame = context.getDrawable(R.drawable.ic_box_shadow_badge)?.mutate()
+                                flame?.setBounds(0, 0, size, size)
+                                setCompoundDrawables(null, null, null, flame)
+                                compoundDrawablePadding = dp(1)
+                                contentDescription = "$cp シャドウ"
+                            }
                             textSize = if (floatingSize == FloatingSize.EXPANDED) 13f else 11.5f
                             gravity = Gravity.CENTER
                             minHeight = dp(if (floatingSize == FloatingSize.EXPANDED) 36 else 28)
