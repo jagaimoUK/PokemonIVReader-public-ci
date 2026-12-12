@@ -100,21 +100,36 @@ internal object AutoIvRecords {
         }.getOrDefault(false)
     }
 
+    private fun observedTypes(item: JSONObject): Set<String> =
+        item.optJSONArray("observedTypes")?.let { array -> (0 until array.length()).map(array::optString).toSet() }
+            ?: emptySet()
+
+    private fun observedGenderForImage(item: JSONObject): GenderRecognizer.Gender =
+        if (item.optString("genderMethod") == "species") GenderRecognizer.Gender.UNKNOWN
+        else GenderRecognizer.Gender.fromStored(item.optString("gender"))
+
     /** Always recompute with current CP/ranking and the SAME shadow status at every evolution. */
     private fun refresh(context: Context, item: JSONObject) {
         val catalog = PokemonCatalog.get(context)
         val state = ShadowRecognizer.State.fromStored(item.optString("shadowState"))
-        var gender = GenderRecognizer.Gender.fromStored(item.optString("gender"))
+        val visualModel = item.optString("visualModel")
+        val genderInferredFromVisualSpecies = visualModel.isNotBlank() && item.optString("genderMethod") == "species"
+        var gender = if (genderInferredFromVisualSpecies) GenderRecognizer.Gender.UNKNOWN
+            else GenderRecognizer.Gender.fromStored(item.optString("gender"))
+        if (genderInferredFromVisualSpecies) {
+            item.put("gender", gender.name).put("genderMethod", "unknown")
+        }
         val oldSpecies = catalog.findById(item.optString("sourceId"))
         var species = oldSpecies ?: catalog.recognize(item.optString("source"), observedGender=gender).species
-        val types = item.optJSONArray("observedTypes")?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() } ?: emptySet()
+        val types = observedTypes(item)
         val name = item.optString("nameCandidate").ifBlank { item.optString("source") }
         val typeMethod = item.optString("formMethod") in setOf("catalog_types_v2", "catalog_types_v3")
         val badgeCount = if (item.optString("formMethod") == "catalog_types_v3")
             item.optInt("typeBadgeCount").takeIf { it in 1..2 } else null
         // Keep original OCR/name text separate from the sex-labelled display name.
         if (item.optString("nameCandidate").isBlank() && name.isNotBlank()) item.put("nameCandidate", name)
-        if (species == null || typeMethod || oldSpecies?.let { catalog.hasGenderForms(it.japanese) } == true) {
+        if (species == null || typeMethod || visualModel.isNotBlank() ||
+            oldSpecies?.let { catalog.hasGenderForms(it.japanese) } == true) {
             val resolution = catalog.recognize(name, types, gender, item.optBoolean("observedTypesComplete",false), badgeCount)
             species = resolution.species
             if (typeMethod) {
@@ -131,17 +146,19 @@ internal object AutoIvRecords {
         if (manualId.isNotBlank()) {
             species = if(item.optBoolean("manualSpeciesCorrection"))catalog.findById(manualId)else candidates.firstOrNull { it.id==manualId }
             item.put("diagnostic",if(species==null) "手動指定した姿を図鑑で確認できません" else catalog.rankingProblem)
-        } else if (species==null && item.optString("visualModel")==VisualMemoryIndex.MODEL) {
+        } else if (visualModel == VisualMemoryIndex.MODEL) {
             val savedCandidates=item.optJSONArray("visualCandidateIds")?.let { a -> (0 until a.length()).map { a.optString(it) }.toSet() }
-            val candidate=candidates.firstOrNull { it.id==item.optString("visualSpeciesId") }
-            val observedCount=item.optInt("typeBadgeCount").takeIf { it in 1..2 }
-            if(savedCandidates==candidates.map { it.id }.toSet() && candidate!=null &&
-                VisualFormMemory.accepts(candidate,types,item.optBoolean("observedTypesComplete"),observedCount,gender)) {
-                species=candidate
-                item.put("diagnostic",catalog.rankingProblem)
+            if (savedCandidates == candidates.map { it.id }.toSet()) {
+                val imageSpecies = VisualFormMemory.confirmedSpecies(
+                    catalog, name, item.optString("visualSpeciesId"), candidates, types, gender, species,
+                )
+                if (imageSpecies != null) {
+                    species = imageSpecies
+                    item.put("diagnostic", catalog.rankingProblem)
+                }
             }
         }
-        if (species==null && (typeMethod || manualId.isNotBlank() || item.optString("visualModel").isNotBlank())) {
+        if (species==null && (typeMethod || manualId.isNotBlank() || visualModel.isNotBlank())) {
             item.put("sourceId","");item.put("source","要確認")
         }
         if (species != null) {
@@ -367,16 +384,18 @@ internal object AutoIvRecords {
             val catalog=PokemonCatalog.get(context)
             val candidates=VisualFormMemory.candidates(context,catalog,item.optString("nameCandidate"))
             val match=VisualFormMemory.match(context,item.optString("nameCandidate"),vector,candidates)
-            val species=candidates.firstOrNull { it.id==match.speciesId } ?: return@synchronized match.message
-            val array=item.optJSONArray("observedTypes") ?: JSONArray()
-            val types=(0 until array.length()).map { array.optString(it) }.toSet()
-            if(!VisualFormMemory.accepts(species,types,item.optBoolean("observedTypesComplete"),
-                item.optInt("typeBadgeCount").takeIf { it in 1..2 },GenderRecognizer.Gender.fromStored(item.optString("gender"))))
-                return@synchronized "画像とタイプ・性別の判定が一致しません。姿を確認してください"
+            val matchedId = match.speciesId ?: return@synchronized match.message
+            val species = VisualFormMemory.confirmedSpecies(
+                catalog, item.optString("nameCandidate"), matchedId, candidates, observedTypes(item),
+                observedGenderForImage(item),
+            ) ?: return@synchronized "画像とタイプ・性別・サイズの判定が一致しません。姿を確認してください"
             item.put("visualSpeciesId",species.id).put("visualModel",VisualMemoryIndex.MODEL)
                 .put("visualCandidateIds",JSONArray(candidates.map { it.id }.sorted()))
                 .put("visualNote","保存した見本で再判定しました")
             refresh(context,item)
+            if (item.optString("sourceId") != species.id) {
+                return@synchronized "見本の判定を履歴に反映できませんでした"
+            }
             if(!prefs(context).edit().putString(KEY,entries.toString()).commit()) return@synchronized "再判定を保存できませんでした"
             "${item.optString("source")}：${match.message}"
         } catch (_:Exception) { "見本との比較に失敗しました" }

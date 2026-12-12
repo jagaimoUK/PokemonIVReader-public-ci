@@ -236,9 +236,12 @@ internal object OverlayIvProcessor {
                     var visualNote = visual?.message.orEmpty()
                     if (match != null) {
                         visualNote = match.message
-                        if (typeResolution.species == null && match.speciesId != null) {
-                            val found = catalog.findById(match.speciesId)
-                            if (found != null && VisualFormMemory.accepts(found,ocr.types,ocr.typesComplete,ocr.typeBadgeCount,genderReading.gender)) {
+                        if (pumpkin == null && match.speciesId != null && match.speciesId != typeResolution.species?.id) {
+                            val found = VisualFormMemory.confirmedSpecies(
+                                catalog, ocr.nameText, match.speciesId, candidates, ocr.types, genderReading.gender,
+                                typeResolution.species,
+                            )
+                            if (found != null) {
                                 resolution = PokemonCatalog.Resolution(found, "")
                                 record.put("visualSpeciesId",found.id)
                                 record.put("visualModel",VisualMemoryIndex.MODEL)
@@ -256,7 +259,7 @@ internal object OverlayIvProcessor {
                         }
                     }
                     record.put("visualNote",visualNote)
-                    val teacherId = typeResolution.species?.id?.takeIf { ocr.typesComplete }
+                    val teacherId = typeResolution.species?.id?.takeIf { ocr.typesComplete && it == resolution.species?.id }
                     fun persist(): Boolean {
                         val saved = saveRecord(context,recordId,record)
                         if(saved && visual?.vector != null && visual.jpeg != null)

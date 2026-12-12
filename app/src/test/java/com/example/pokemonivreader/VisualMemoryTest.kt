@@ -108,7 +108,7 @@ class VisualMemoryTest {
         File(root,"record.vec").writeBytes(byteArrayOf(0))
         assertTrue(VisualMemoryStore(root).read().samples.isEmpty())
     }
-    @Test fun observedTypeOrCountContradictionsBlockAnImageWinner() {
+    @Test fun candidateSuggestionsStillApplyTheOriginalTypeAndCountFilter() {
         val files=listOf(File("src/main/assets/pokemon_catalog.json"),File("app/src/main/assets/pokemon_catalog.json"))
         val catalog=PokemonCatalog(org.json.JSONArray(files.first { it.isFile }.readText()))
         val normal=catalog.findById("zigzagoon")!!
@@ -119,5 +119,49 @@ class VisualMemoryTest {
         assertFalse(VisualFormMemory.accepts(regional,setOf("normal"),false,1,unknown))
         assertFalse(VisualFormMemory.accepts(regional,setOf("normal"),true,2,unknown))
         assertTrue(VisualFormMemory.accepts(regional,setOf("normal"),false,2,unknown))
+    }
+
+    @Test fun confirmedImageIgnoresBadgeCountButPreservesPositiveTypesAndAnExplicitFormName() {
+        val files = listOf(File("src/main/assets/pokemon_catalog.json"), File("app/src/main/assets/pokemon_catalog.json"))
+        val catalog = PokemonCatalog(org.json.JSONArray(files.first { it.isFile }.readText()))
+        val name = "Zigzagoon"
+        val candidates = catalog.visualCandidates(name)
+        val gender = GenderRecognizer.Gender.UNKNOWN
+        val normal = catalog.findById("zigzagoon")!!
+        val regional = catalog.findById("zigzagoon_galarian")!!
+        val samples = listOf(sample(normal.id, 0), sample(regional.id, 1))
+        val match = VisualMemoryIndex.match(vector(0), candidates.map { it.id }.toSet(), samples)
+        val countOnly = catalog.recognize(name, setOf("normal"), observedTypeCount = 2).species
+        assertEquals(regional, countOnly)
+        assertEquals(normal, VisualFormMemory.confirmedSpecies(catalog, name, match.speciesId, candidates,
+            emptySet(), gender))
+        assertEquals(normal, VisualFormMemory.confirmedSpecies(catalog, name, match.speciesId, candidates,
+            setOf("normal"), gender, countOnly))
+        assertNull(VisualFormMemory.confirmedSpecies(catalog, name, match.speciesId, candidates,
+            setOf("dark", "normal"), gender, regional))
+        assertNull(VisualFormMemory.confirmedSpecies(catalog, "Galarian Zigzagoon", match.speciesId, candidates,
+            setOf("normal"), gender, regional))
+        assertNull(VisualFormMemory.confirmedSpecies(catalog, name, "quagsire", candidates, emptySet(), gender))
+
+        val tied = VisualMemoryIndex.match(vector(0), candidates.map { it.id }.toSet(),
+            listOf(sample(normal.id, 0), sample(regional.id, 0)))
+        assertNull(VisualFormMemory.confirmedSpecies(catalog, name, tied.speciesId, candidates, emptySet(), gender))
+    }
+
+    @Test fun confirmedImageRespectsGenderContradictionsAndCannotSupplyAPumpkinSize() {
+        val files = listOf(File("src/main/assets/pokemon_catalog.json"), File("app/src/main/assets/pokemon_catalog.json"))
+        val catalog = PokemonCatalog(org.json.JSONArray(files.first { it.isFile }.readText()))
+        val name = "Meowstic"
+        val candidates = catalog.visualCandidates(name)
+        val female = catalog.findById("meowstic_female")!!
+        assertEquals(female, VisualFormMemory.confirmedSpecies(catalog, name, female.id, candidates, emptySet(),
+            GenderRecognizer.Gender.UNKNOWN))
+        assertEquals(female, VisualFormMemory.confirmedSpecies(catalog, name, female.id, candidates, emptySet(),
+            GenderRecognizer.Gender.FEMALE))
+        assertNull(VisualFormMemory.confirmedSpecies(catalog, name, female.id, candidates, emptySet(),
+            GenderRecognizer.Gender.MALE))
+        val pumpkin = catalog.findById("pumpkaboo_super")!!
+        assertNull(VisualFormMemory.confirmedSpecies(catalog, "Pumpkaboo", pumpkin.id, listOf(pumpkin),
+            emptySet(), GenderRecognizer.Gender.UNKNOWN))
     }
 }

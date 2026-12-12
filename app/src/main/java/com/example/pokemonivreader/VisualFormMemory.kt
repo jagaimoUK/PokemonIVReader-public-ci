@@ -122,9 +122,38 @@ internal object VisualFormMemory {
         }
         return VisualMemoryIndex.match(vector,candidates.map{it.id}.toSet(),samples)
     }
+
+    /** Accept only a winner from the image matcher (or its saved decision for the same candidates).
+     * Recognized labels can contradict the winner. A badge count cannot identify a missing label.
+     */
+    fun confirmedSpecies(
+        catalog: PokemonCatalog,
+        name: String,
+        speciesId: String?,
+        candidates: List<PokemonCatalog.Species>,
+        observedTypes: Set<String>,
+        observedGender: GenderRecognizer.Gender,
+        textSpecies: PokemonCatalog.Species? = null,
+    ): PokemonCatalog.Species? {
+        val species = candidates.firstOrNull { it.id == speciesId } ?: return null
+        if (PumpkinForms.familyFromId(species.id) != null) return null
+        if (!species.types.containsAll(observedTypes) || !genderConsistent(species, observedGender)) return null
+        // A text match that survives without badge count or count-derived completeness
+        // still takes precedence. A count by itself cannot select a competing form.
+        if (textSpecies?.id != species.id) {
+            val independentText = catalog.recognize(name, observedTypes, observedGender).species
+            if (independentText != null && independentText.id != species.id) return null
+        }
+        return species
+    }
+
     fun accepts(species:PokemonCatalog.Species, types:Set<String>, complete:Boolean, count:Int?,
                 gender:GenderRecognizer.Gender):Boolean =
         (types.isEmpty() || if(complete) species.types==types else species.types.containsAll(types)) &&
         (count==null || count==species.types.size) &&
-        (gender==GenderRecognizer.Gender.UNKNOWN || species.gender==GenderRecognizer.Gender.UNKNOWN || species.gender==gender)
+        genderConsistent(species, gender)
+
+    private fun genderConsistent(species: PokemonCatalog.Species, gender: GenderRecognizer.Gender): Boolean =
+        gender == GenderRecognizer.Gender.UNKNOWN || species.gender == GenderRecognizer.Gender.UNKNOWN ||
+            species.gender == gender
 }
