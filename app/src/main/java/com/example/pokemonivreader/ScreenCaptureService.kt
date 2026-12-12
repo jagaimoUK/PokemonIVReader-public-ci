@@ -1045,10 +1045,7 @@ class ScreenCaptureService : Service() {
             )
             addView(
                 choiceButton(startFreshLabel, Color.rgb(66, 98, 128)) {
-                    checkpoint.archive(boxSaved)
-                    checkpoint.clear()
-                    clearBoxReferenceCache()
-                    onStartFresh()
+                    if (archiveAndClearBoxPlan(checkpoint)) onStartFresh()
                 },
                 android.widget.LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) },
             )
@@ -1124,10 +1121,7 @@ class ScreenCaptureService : Service() {
                             onResume = { target -> startBoxReverseReading(target.toResumeState()) },
                             onReset = { resetSavedBoxList(checkpoint) },
                             onRestart = {
-                                checkpoint.archive(restored)
-                                checkpoint.clear()
-                                clearBoxReferenceCache()
-                                startBoxReverseReading(null)
+                                if (archiveAndClearBoxPlan(checkpoint)) startBoxReverseReading(null)
                             },
                         )
                     }
@@ -1154,10 +1148,20 @@ class ScreenCaptureService : Service() {
             }
         }
         resumePopup?.dismiss()
+        if (archiveAndClearBoxPlan(checkpoint)) {
+            updateNotification("CPリストを履歴へ退避してリセットしました")
+        }
+    }
+
+    private fun archiveAndClearBoxPlan(checkpoint: BoxReverseCheckpoint): Boolean {
+        if (!checkpoint.archiveActiveAndClear()) {
+            val message = "CP計画を履歴に退避・リセットできませんでした。新しい収集は開始しません。"
+            updateNotification(message)
+            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
+            return false
+        }
         clearBoxReferenceCache()
-        checkpoint.load()?.let { checkpoint.archive(it) }
-        val message = if (checkpoint.clear()) "CPリストを履歴へ退避してリセットしました" else "CPリストをリセットできませんでした"
-        updateNotification(message)
+        return true
     }
 
     private fun launchUnifiedScreenDetection(automation: Boolean) {
@@ -1481,9 +1485,7 @@ class ScreenCaptureService : Service() {
                 requestBoxPage(allowRecovery = true, allowCached = true, cachedFallbackDelayMs = 350L, result = result)
 
             override fun resetCpList(): Boolean {
-                clearBoxReferenceCache()
-                boxCheckpoint.load()?.let { boxCheckpoint.archive(it) }
-                return boxCheckpoint.clear()
+                return archiveAndClearBoxPlan(boxCheckpoint)
             }
 
             override fun readCachedBoxPage(result: (BoxReverseAutoScan.BoxPageResult?) -> Unit) {
@@ -1685,8 +1687,8 @@ class ScreenCaptureService : Service() {
                 ))
             }
             override fun clearCheckpoint() {
+                check(boxCheckpoint.clear()) { "BOX checkpoint clear failed" }
                 clearBoxReferenceCache()
-                boxCheckpoint.clear()
             }
             override fun hint(message: String) {
                 updateNotification(message)
@@ -1796,20 +1798,15 @@ class ScreenCaptureService : Service() {
                             onResume = { resumeTarget -> startBoxReverseReading(resumeTarget.toResumeState()) },
                             onReset = { resetSavedBoxList(boxCheckpoint) },
                             onRestart = {
-                                boxCheckpoint.archive(savedBox)
-                                boxCheckpoint.clear()
-                                clearBoxReferenceCache()
-                                startBoxReverseReading(null)
+                                if (archiveAndClearBoxPlan(boxCheckpoint)) startBoxReverseReading(null)
                             },
                             onSkip = {
                                 val current = boxCheckpoint.load() ?: return@showBoxResume null
                                 val next = current.skipped()
                                 if (next != null) {
-                                    boxCheckpoint.save(next)
-                                    next
+                                    if (boxCheckpoint.save(next)) next else current
                                 } else {
-                                    boxCheckpoint.clear()
-                                    null
+                                    if (archiveAndClearBoxPlan(boxCheckpoint)) null else current
                                 }
                             }
                         )

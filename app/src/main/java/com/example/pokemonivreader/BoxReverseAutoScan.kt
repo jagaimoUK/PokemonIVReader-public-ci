@@ -916,12 +916,16 @@ internal class BoxReverseAutoScan(
         }
     }
 
-    private fun trimBottomButtonRow(page: BoxPageResult): BoxPageResult {
-        if (checkingBottom || page.rows.size < 3 || page.bottomButtonZoneY == Int.MAX_VALUE) return page
+    private fun hasBottomButtonRow(page: BoxPageResult): Boolean {
+        if (page.rows.size < 3 || page.bottomButtonZoneY == Int.MAX_VALUE) return false
         val last = page.rows.last()
-        val bottomOccluded = last.centerY >= page.bottomButtonZoneY &&
+        return last.centerY >= page.bottomButtonZoneY &&
             (last.cps.getOrNull(1) == null || last.cps.getOrNull(2) == null)
-        if (!bottomOccluded) return page
+    }
+
+    private fun trimBottomButtonRow(page: BoxPageResult): BoxPageResult {
+        if (checkingBottom || !hasBottomButtonRow(page)) return page
+        val last = page.rows.last()
         val trimmed = page.rows.dropLast(1)
         val trimmedLast = trimmed.last()
         val nextTap = page.cardTapPoint(trimmed.lastIndex, (trimmedLast.occupiedCount - 1).coerceAtLeast(0))
@@ -936,6 +940,18 @@ internal class BoxReverseAutoScan(
         }
         addAttemptStep("trim_bottom_button_row y=${last.centerY} zone=${page.bottomButtonZoneY} rows=${page.rows.size}->${trimmed.size}")
         return page.copy(rows = trimmed, lastTapPoint = nextTap, recover = wrappedRecover)
+    }
+
+    // Manual/cached recovery must not extend an unfinished plan with the same
+    // bottom-button row that auto collection deferred. Keep real known rows
+    // and confirmed bottom pages eligible for the existing repair logic.
+    private fun trimRecollectionPage(page: BoxPageResult): BoxPageResult {
+        if (collectionComplete || checkingBottom || !hasBottomButtonRow(page)) return page
+        if (collector.locatePage(page.rows, allowOverrideOccupied = true) != null ||
+            collector.locatePageAllowingMinorConflicts(page.rows, allowOverrideOccupied = true) != null) {
+            return page
+        }
+        return trimBottomButtonRow(page)
     }
 
     private fun handleBoxPage(rawPage: BoxPageResult, frame: ReaderAutoScan.Frame) {
@@ -957,6 +973,12 @@ internal class BoxReverseAutoScan(
                 } else {
                     recoverMissingSlots(page, actualFrame, restoredOffset, missing)
                 }
+                return
+            }
+            // A mismatching plan is still the active persisted plan until its
+            // archive succeeds. Do not let the new collection overwrite it.
+            if (!runCatching { port.archiveCheckpoint(candidatePlan) }.getOrDefault(false)) {
+                stop("以前のCP計画を履歴に退避できませんでした。現在の計画を保持して停止します。", StopReason.BOX_INCOMPLETE)
                 return
             }
         }
@@ -1005,19 +1027,13 @@ internal class BoxReverseAutoScan(
         }
 
     private fun tryRestoreCandidate(candidate: ResumeState, page: BoxPageResult): Int? {
-        if (page.rows.isEmpty()) {
-            port.archiveCheckpoint(candidate)
-            return null
-        }
+        if (page.rows.isEmpty()) return null
         val oldSuffix = (candidate.cpIndex + 1 until candidate.collectedCps.size).toSet()
         val savedSlots = candidate.readSlots ?: oldSuffix.takeIf { it.size == candidate.saved }.orEmpty()
         val probe = BoxGridCpReader.Collector()
         probe.restore(candidate.collectedCps, savedSlots)
         val offset = probe.locatePage(page.rows, allowExtend = !candidate.collectionComplete)
-        if (offset == null) {
-            port.archiveCheckpoint(candidate)
-            return null
-        }
+        if (offset == null) return null
         collector.restore(candidate.collectedCps, savedSlots)
         collector.repairPage(page.rows, offset)
         saved = candidate.saved
@@ -1300,13 +1316,14 @@ internal class BoxReverseAutoScan(
     ) {
         stage = Stage.READING_BOX_PAGE
         handler.postDelayed(captureTimeout, 20_000L)
-        port.readCachedBoxPage { page ->
+        port.readCachedBoxPage { rawPage ->
             if (stage != Stage.READING_BOX_PAGE) return@readCachedBoxPage
             handler.removeCallbacks(captureTimeout)
             if (!port.foreground()) {
                 stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
                 return@readCachedBoxPage
             }
+            val page = rawPage?.let { if (repairEmptyTailOnly) it else trimRecollectionPage(it) }
             val frame = page?.frame
             val currentFrame = port.frame()
             val offset = page?.let { collector.locatePage(it.rows) }
@@ -1363,11 +1380,11 @@ internal class BoxReverseAutoScan(
         if (busy) schedule()
     }
 
-    private fun reviewBoxCps(message: String? = null, title: String? = null) {
+    private fun reviewBoxCps(message: String? = null, title: String? = null, persist: Boolean = true) {
         stage = Stage.REVIEW_BOX_CPS
         collectingCps = true
         port.showReturnToBox(false)
-        runCatching { saveProgress() }
+        if (persist) runCatching { saveProgress() }
         val generation = ++reviewGeneration
         val missing = collectedCps.indices.filter { collectedCps[it] == null && it !in excludedSlots }.map {
             MissingCp(it, BoxReverseCheckpoint.missingCpPosition(collectedCps, it))
@@ -1480,7 +1497,7 @@ internal class BoxReverseAutoScan(
 
     private fun restartFromBeginning() {
         if (collectedCps.isNotEmpty()) {
-            runCatching {
+            val archived = runCatching {
                 port.archiveCheckpoint(
                     ResumeState(
                         collectedCps, cpIndex, saved, lastTapPoint,
@@ -1491,9 +1508,16 @@ internal class BoxReverseAutoScan(
                         slotStatuses = BoxSlotStatus.checkpointEvidence(collectedCps, slotStatusEvidence),
                     )
                 )
+            }.getOrDefault(false)
+            if (!archived) {
+                reviewBoxCps("CP計画を履歴に退避できませんでした。現在の計画を保持しました。", persist = false)
+                return
             }
         }
-        runCatching { port.clearCheckpoint() }
+        if (runCatching { port.clearCheckpoint() }.isFailure) {
+            reviewBoxCps("CP計画をリセットできませんでした。現在の計画を保持しました。", persist = false)
+            return
+        }
         collector.restore(emptyList())
         slotReferences.clear()
         slotStatusEvidence.clear()
@@ -1530,12 +1554,38 @@ internal class BoxReverseAutoScan(
         schedule(0L)
     }
 
+    private fun missingTargetGuide(indices: List<Int>, offset: Int, rowCount: Int): String {
+        val last = offset + rowCount - 1
+        val target = indices.minByOrNull { index ->
+            val row = index / 3
+            when {
+                row < offset -> offset - row
+                row > last -> row - last
+                else -> 0
+            }
+        } ?: return "ミニマップの赤枠を目印にしてください。"
+        val row = target / 3
+        val rows = collectedCps.chunked(3)
+        fun anchor(above: Boolean): String? {
+            val candidates = if (above) (row - 1 downTo 0) else (row + 1 until rows.size)
+            val nearby = candidates.firstOrNull { i -> rows[i].any { it != null } } ?: return null
+            val cps = rows[nearby].mapIndexedNotNull { c, cp ->
+                cp?.let { "${listOf("左", "中", "右")[c]}CP$it" }
+            }
+            return "${nearby + 1}行目 ${cps.joinToString("／")}"
+        }
+        val anchors = listOfNotNull(anchor(true), anchor(false)).joinToString("、")
+        val direction = if (row < offset) "上側" else "下側"
+        return "保存計画の${row + 1}行目（表示範囲より$direction）が未認識です。目印: " +
+            anchors.ifEmpty { "周囲の既知CPなし" } + "（同じCPの並びがある場合は前後も照合してください）"
+    }
+
     private fun recollectCurrentPage() {
         stage = Stage.READING_BOX_PAGE
         busy = true
         beginAttempt("manual_recollect")
         handler.postDelayed(captureTimeout, 20_000L)
-        port.readManualBoxPage { page ->
+        port.readManualBoxPage { rawPage ->
             if (stage != Stage.READING_BOX_PAGE) return@readManualBoxPage
             handler.removeCallbacks(captureTimeout)
             busy = false
@@ -1543,17 +1593,24 @@ internal class BoxReverseAutoScan(
                 stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
                 return@readManualBoxPage
             }
-            recordBoxOcr(page.diagnostics)
+            recordBoxOcr(rawPage.diagnostics)
+            val page = trimRecollectionPage(rawPage)
             val missingBeforeIndices = collectedCps.indices.filter { collectedCps[it] == null && it !in excludedSlots }
             val before = missingBeforeIndices.size
             val latest = page.frame ?: port.frame()
 
             fun finishManualPage(finalPage: BoxPageResult, offset: Int) {
+                val anyTargetOnScreen = missingBeforeIndices.any { idx ->
+                    val r = idx / 3 - offset
+                    r in finalPage.rows.indices
+                }
                 val corrections = collector.repairPageWithCorrections(
                     finalPage.rows,
                     offset,
                     allowOverrideOccupied = true,
-                    overwriteConflicts = true,
+                    // A page without the requested gap is not a reason to
+                    // rewrite already known CPs in a possibly damaged plan.
+                    overwriteConflicts = before == 0 || anyTargetOnScreen,
                 )
                 if (corrections.isNotEmpty()) {
                     addAttemptStep(
@@ -1566,10 +1623,6 @@ internal class BoxReverseAutoScan(
                 val remaining = unresolvedMissingCount()
                 val filled = (before - remaining).coerceAtLeast(0)
                 val correctedCount = corrections.size
-                val anyTargetOnScreen = missingBeforeIndices.any { idx ->
-                    val r = idx / 3 - offset
-                    r in finalPage.rows.indices
-                }
                 val resultReason = when {
                     (filled > 0 || correctedCount > 0) && remaining == 0 -> "OK"
                     filled > 0 || correctedCount > 0 -> "PARTIAL_OK"
@@ -1607,7 +1660,9 @@ internal class BoxReverseAutoScan(
                         filled > 0 || correctedCount > 0 ->
                             listOfNotNull(prefixMsg, if (remaining > 0) "残りの赤枠を表示して再読み取りできます。" else null).joinToString("\n")
                         !anyTargetOnScreen ->
-                            "表示中の範囲に対象の未認識枠が含まれていません。ミニマップの赤枠周辺の既知CPが見える位置へスクロールして再試行してください。"
+                            "表示中の範囲に対象の未認識枠が含まれていません。\n" +
+                                missingTargetGuide(missingBeforeIndices, offset, finalPage.rows.size) +
+                                "\nミニマップの目印周辺を表示して「この画面を再読み取り」を押してください。"
                         else ->
                             "対象枠のCPを読み取れませんでした（拡大・補正後も未認識）。通知や重なりを外すか少し動かして「この画面を再読み取り」、または「CP手入力」を行ってください。"
                     }
