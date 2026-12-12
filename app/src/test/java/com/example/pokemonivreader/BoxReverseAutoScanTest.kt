@@ -2849,4 +2849,109 @@ class BoxReverseAutoScanTest {
         assertEquals(true, doneResult?.second)
         assertTrue(doneResult!!.first.contains("保存 2 体"))
     }
+
+    @Test fun singleTransientMissPreservesDisplayBadgeWhileRepeatedMissesClearUnverifiedDisplayAndCpChangeDoesNotLeak() {
+        val left = BoxGridCpReader.Slot(0, 0)
+        val right = BoxGridCpReader.Slot(0, 2)
+        val port = PartialBoxPort().apply {
+            rows = listOf(BoxGridCpReader.BoxRow(listOf(500, null, 700), 100))
+            recaptured = rows
+            manualRows = rows
+            boxStatusEvidence = mapOf(
+                left to setOf(BoxSlotStatus.SHADOW),
+                right to setOf(BoxSlotStatus.PURIFIED),
+            )
+        }
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        scan.start()
+        advance(50)
+        assertEquals("🔥", port.review!!.badgeLabel(0))
+        assertEquals("✦", port.review!!.badgeLabel(2))
+
+        // 1st transient miss on the same aligned page must NOT flicker away confirmed marks.
+        port.boxStatusEvidence = emptyMap()
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        assertEquals("🔥", port.review!!.badgeLabel(0))
+        assertEquals("✦", port.review!!.badgeLabel(2))
+
+        // 2nd consecutive miss clears unverified display (never permanently sticky).
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        assertNull(port.review!!.badgeLabel(0))
+        assertNull(port.review!!.badgeLabel(2))
+
+        // Re-observing SHADOW restores display immediately; editing slot CP to another Pokémon never leaks it.
+        port.boxStatusEvidence = mapOf(left to setOf(BoxSlotStatus.SHADOW), right to setOf(BoxSlotStatus.PURIFIED))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        assertEquals("🔥", port.review!!.badgeLabel(0))
+        assertEquals("✦", port.review!!.badgeLabel(2))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.EditCp(0, 510))
+        assertNull(port.review!!.badgeLabel(0))
+        assertEquals("✦", port.review!!.badgeLabel(2))
+        scan.cancel()
+    }
+
+    @Test fun reopenedDuplicateCpDoesNotMisapplyPriorManualStatusOrFreshVerificationOnSameCp() {
+        val left = BoxGridCpReader.Slot(0, 0)
+        val right = BoxGridCpReader.Slot(0, 2)
+        val port = PartialBoxPort().apply {
+            rows = listOf(
+                BoxGridCpReader.BoxRow(listOf(500, null, 500), 100),
+                BoxGridCpReader.BoxRow(listOf(720, 830, 940), 220),
+            )
+            recaptured = rows
+            manualRows = rows
+            boxStatusEvidence = mapOf(left to setOf(BoxSlotStatus.SHADOW))
+        }
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        scan.start()
+        advance(50)
+        assertEquals("🔥", port.review!!.badgeLabel(0))
+
+        // Within the current verified session, manual corrections are respected across noisy reads/misses.
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.SetStatus(0, BoxSlotStatus.NORMAL))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.SetStatus(2, BoxSlotStatus.PURIFIED))
+        assertNull(port.review!!.badgeLabel(0))
+        assertEquals("✦", port.review!!.badgeLabel(2))
+        port.boxStatusEvidence = mapOf(left to setOf(BoxSlotStatus.SHADOW), right to emptySet())
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        assertNull(port.review!!.badgeLabel(0))
+        assertEquals("✦", port.review!!.badgeLabel(2))
+        scan.cancel()
+
+        // After resuming a saved plan, same slot + same duplicate CP (500) could be a reordered/swapped Pokémon.
+        // Recollecting with a miss on slot 2 must NOT auto-promote prior manualStatus to fresh/verified,
+        // and fresh auto-SHADOW on slot 0 must NOT be overridden by the stale prior-session manual NORMAL.
+        val resumed = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        resumed.start(port.checkpoint!!)
+        assertNull(port.review!!.badgeLabel(0))
+        assertNull(port.review!!.badgeLabel(2))
+
+        port.boxStatusEvidence = mapOf(left to setOf(BoxSlotStatus.SHADOW), right to emptySet())
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+        assertEquals("🔥", port.review!!.badgeLabel(0))
+        assertNull(port.review!!.badgeLabel(2))
+
+        // Only an explicit fresh manual edit on the aligned reopened page applies in the new session.
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.SetStatus(2, BoxSlotStatus.PURIFIED))
+        assertEquals("✦", port.review!!.badgeLabel(2))
+        resumed.cancel()
+    }
+
+    @Test fun displayBadgePolicySeparatesDisplayContinuityFromAlignmentBreakdown() {
+        val cps = listOf<Int?>(500, 600, 500)
+        val statuses = mapOf(
+            0 to BoxSlotStatus.Observation(500, setOf(BoxSlotStatus.SHADOW)),
+            2 to BoxSlotStatus.Observation(500, setOf(BoxSlotStatus.PURIFIED)),
+        )
+        // Verified aligned state shows confirmed marks.
+        assertEquals("🔥", BoxSlotStatus.displayBadge(cps, 0, emptySet(), emptyMap(), statuses, emptySet()))
+        assertEquals("✦", BoxSlotStatus.displayBadge(cps, 2, emptySet(), emptyMap(), statuses, emptySet()))
+        // Alignment breakdown / unverified slot hides unverified marks while saved history stays explicit.
+        assertNull(BoxSlotStatus.displayBadge(cps, 0, emptySet(), emptyMap(), statuses, setOf(0, 2)))
+        assertEquals("🔥", BoxSlotStatus.displayBadge(cps, 0, emptySet(), mapOf(0 to BoxSlotStatus.SHADOW), statuses, setOf(0, 2)))
+        // Entity trust remains AMBIGUOUS_SLOT for reopened duplicate CP without fresh verification.
+        val reopened = BoxSlotStatus.duplicateBadgeCps(cps, statuses)
+        assertEquals(ShadowRecognizer.BoxEvidence.AMBIGUOUS_SLOT,
+            BoxSlotStatus.forReverseCapture(statuses, cps, 0, positionVerified = true, reopenedBadgeCps = reopened))
+    }
 }

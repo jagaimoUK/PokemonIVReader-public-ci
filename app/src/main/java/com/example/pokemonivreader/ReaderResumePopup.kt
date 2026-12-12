@@ -44,6 +44,8 @@ internal class ReaderResumePopup(private val context: Context) {
     private var mapExpanded = true
     private var floatingOrigin: Pair<Int, Int>? = null
     private var mapOrigin: Pair<Int, Int>? = null
+    private var mapScrollY: Int = 0
+    private var lastFocusRow: Int? = null
 
     val isShowing: Boolean get() = root != null || mapRoot != null
 
@@ -665,6 +667,7 @@ internal class ReaderResumePopup(private val context: Context) {
                 val gridWrapper: View = if (gridView.measuredHeight > maxGridHeight) {
                     android.widget.ScrollView(context).apply {
                         addView(gridView)
+                        setOnScrollChangeListener { _, _, scrollY, _, _ -> mapScrollY = scrollY }
                         targetScrollView = this
                     }
                 } else gridView
@@ -704,11 +707,16 @@ internal class ReaderResumePopup(private val context: Context) {
                         mapParams = p
                     },
                 )
-                if (targetScrollView != null && scrollTargetRowView != null) {
+                if (targetScrollView != null) {
                     val sv = targetScrollView!!
-                    val targetRow = scrollTargetRowView!!
+                    val targetRow = scrollTargetRowView
+                    val focusChanged = focusRow != lastFocusRow
+                    lastFocusRow = focusRow
+                    val savedY = mapScrollY
                     sv.post {
-                        sv.scrollTo(0, (targetRow.top - dp(28)).coerceAtLeast(0))
+                        val destY = if (focusChanged && targetRow != null) (targetRow.top - dp(28)).coerceAtLeast(0)
+                        else savedY.coerceAtLeast(0)
+                        sv.scrollTo(0, destY)
                     }
                 }
             }
