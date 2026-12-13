@@ -50,7 +50,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -756,6 +761,11 @@ internal fun IvReaderScreen(ivRevision: Int, refreshOnOpen: Boolean = true) {
         }
 
     }
+    IconButton(
+        onClick = { context.startActivity(Intent(context, ReaderSettingsActivity::class.java)) },
+        modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(end = 8.dp)
+            .size(48.dp).testTag("reader-settings")
+    ) { Icon(painterResource(R.drawable.ic_reader_settings), contentDescription = "設定") }
     Column(modifier = Modifier.align(Alignment.CenterEnd).padding(end = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = { context.startActivity(Intent(context, FlashcardActivity::class.java)) },
