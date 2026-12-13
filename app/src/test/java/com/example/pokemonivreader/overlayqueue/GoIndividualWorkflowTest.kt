@@ -947,6 +947,30 @@ class GoIndividualWorkflowTest {
   assertEquals(submits,p.submits);assertEquals(listOf(card),p.taps);w.cancel()
  }
 
+ @Test fun closedImeSuggestionSheetUsesOneExitAfterSearchConfirmation(){
+  val shiftedClose = close.copy(left = 660, right = 760, top = 2070, bottom = 2170)
+  val sheet = list().copy(list = false, searchSuggestions = true, cards = emptyList(),
+   searchSuggestionsClose = shiftedClose)
+  val p = Port(sheet.copy(keyboard = true)).apply {
+   preset = GoIndividualChecks.RELAXED
+   pendingSearchConfirmation = "keyboard"
+  }
+  val workflow = run(p, search)
+  tick(3)
+  assertTrue(p.taps.isEmpty())
+  p.scene = sheet
+  tick(3)
+  assertTrue(p.taps.isEmpty())
+  p.pendingSearchConfirmation = null
+  tick(5)
+  assertEquals(listOf(shiftedClose), p.taps)
+  assertEquals(0, p.submits)
+  p.scene = list()
+  tick(3)
+  assertEquals(listOf(shiftedClose, card), p.taps)
+  workflow.cancel()
+ }
+
  @Test fun continuousSearchWaitsThroughThePreviousDetailTransition() {
   val p=Port(detail(cp=999));p.sequence=true
   val r=mutableListOf<Boolean>();val w=run(p,search,r);tick(3)

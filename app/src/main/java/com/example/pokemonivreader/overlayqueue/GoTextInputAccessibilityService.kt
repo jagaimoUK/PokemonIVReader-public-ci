@@ -2554,6 +2554,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     traceEvent("SEARCH_CONFIRM_BLOCKED", "reason=unverified_go_dialog")
                     return "Pokémon GOの入力画面下部にある検索確定ボタンを確認できません"
                 }
+                if (checks != null && scene.searchSuggestions && verifiedSearchGeneration == generation)
+                    return null // The RESULTS stage can dismiss the sheet using this frame.
                 if (!scene.list || (checks == null && !searchStillActive(scene))) {
                     traceEvent("SEARCH_CONFIRM_BLOCKED", "reason=results_not_visible")
                     return "Pokémon GOの検索結果一覧を確認中"
@@ -2645,6 +2647,16 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             override fun tapGoExit(box: GoWorkflowPolicy.Box): Boolean {
                 val sent = tapDetectedLabel(Rect(box.left, box.top, box.right, box.bottom))
                 traceEvent("GO_EXIT_TAP", "accepted=$sent")
+                return sent
+            }
+            override fun tapSearchSuggestionsClose(box: GoWorkflowPolicy.Box): Boolean {
+                val point = Rect(box.cx, box.cy, box.cx + 1, box.cy + 1)
+                if (cleanupImeVisibility() != false || blockingOverlayOverlaps(point)) {
+                    traceEvent("SEARCH_SUGGESTIONS_CLOSE", "reason=ime_or_target_occluded")
+                    return false
+                }
+                val sent = tapDetectedLabel(Rect(box.left, box.top, box.right, box.bottom))
+                traceEvent("SEARCH_SUGGESTIONS_CLOSE", "accepted=$sent")
                 return sent
             }
             override fun tapResult(box: GoWorkflowPolicy.Box) = tapDetectedLabel(Rect(box.left,box.top,box.right,box.bottom),true)
@@ -4187,6 +4199,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             sendWorkflow?.needsClose() == true
         val needsMenu = workflow?.needsMenu() == true || readerCancelled != null || sendWorkflow?.needsMenu() == true
         val individualStage = workflow?.stage
+        val needsSuggestionsClose = workflow?.needsSearchSuggestionsClose() == true
         val needsPencilHint = workflow?.needsPencilHint() == true
         val individualIvsNeeded = workflow?.needsIndividualIvs() == true
         val appraisalPanelExpected = workflow?.appraisalPanelExpected() == true
@@ -4435,6 +4448,16 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             var closeEvidence: String? = null
             var closeFromShape = false
+            val suggestionsClose = if (needsSuggestionsClose) {
+                GoWorkflowPolicy.searchSuggestionsCloseRegion(tagged)?.let { region ->
+                    val labels = GoWorkflowPolicy.searchSuggestionsCloseLabels(tagged, region)
+                    if (labels.isEmpty()) {
+                        GoDetailCloseShape.find(bitmap, region).box?.let {
+                            GoWorkflowPolicy.Box(it.left, it.top, it.right, it.bottom)
+                        }
+                    } else labels.singleOrNull()
+                }
+            } else null
             val close = if (needsClose && base.detail && !tagged.tagList) {
                 val started = SystemClock.elapsedRealtime()
                 val labels = GoWorkflowPolicy.detailCloseLabels(base)
@@ -4505,6 +4528,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                             GoWorkflowPolicy.Box(it.left, it.top, it.right, it.bottom)
                         },
                         tagCancel=if (individualStage != null) GoWorkflowPolicy.tagPickerCancel(tagged)?.let(::map) else null,
+                        searchSuggestionsClose=suggestionsClose?.let(::map),
                         ok=nameOkNode?.let { GoWorkflowPolicy.Box(it.left, it.top, it.right, it.bottom) }
                             ?: (base.ok ?: nameOkImage)?.let(::map),
                         width=resources.displayMetrics.widthPixels,height=resources.displayMetrics.heightPixels,

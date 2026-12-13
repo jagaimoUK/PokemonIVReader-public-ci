@@ -25,7 +25,8 @@ internal object GoWorkflowPolicy {
         val tagPickerCount: Int? = null, val observedIvs: String? = null,
         val nicknameHint: GoNicknameTrigger.Hint? = null,
         val tagCancel: Box? = null,
-        val appraisalDismiss: Box? = null
+        val appraisalDismiss: Box? = null,
+        val searchSuggestionsClose: Box? = null
     )
     data class Card(val cp: Int?, val box: Box, val label: String = "", val anchor: Box = box)
     data class Choice(val index: Int, val x: Float = .5f, val y: Float = .5f)
@@ -201,6 +202,21 @@ internal object GoWorkflowPolicy {
                 it.box.cy in (scene.height * .78f).toInt() until scene.height
         }.map { it.box }.distinct()
     }
+
+    fun searchSuggestionsCloseRegion(scene: Scene): Box? {
+        if (!scene.searchSuggestions || scene.keyboard || scene.detail || scene.rename || scene.tagList ||
+            scene.width <= 0 || scene.height <= 0) return null
+        // The sheet's floating control is below the search field and away from its right edge.
+        // This bounds recognition only. The tap always uses the detected control's position.
+        return Box((scene.width * .30f).toInt(), (scene.height * .70f).toInt(),
+            (scene.width * .70f).toInt(), scene.height)
+    }
+
+    fun searchSuggestionsCloseLabels(scene: Scene, region: Box): List<Box> =
+        scene.lines.filter {
+            normalized(it.text) in setOf("×", "✕", "✖") &&
+                it.box.cx in region.left until region.right && it.box.cy in region.top until region.bottom
+        }.map { it.box }.distinct()
 
     fun tagPickerCancel(scene: Scene): Box? {
         if (!scene.tagList || scene.keyboard || scene.rename) return null
@@ -470,6 +486,7 @@ internal class GoIndividualWorkflow(
         fun tap(box: GoWorkflowPolicy.Box): Boolean
         fun tapResult(box: GoWorkflowPolicy.Box): Boolean = tap(box)
         fun tapGoExit(box: GoWorkflowPolicy.Box): Boolean = tap(box)
+        fun tapSearchSuggestionsClose(box: GoWorkflowPolicy.Box): Boolean = tapGoExit(box)
         fun openAppraisal(scene: GoWorkflowPolicy.Scene): Boolean = false
         fun choose(scene: GoWorkflowPolicy.Scene, result: (GoWorkflowPolicy.Choice?) -> Unit)
         fun dismissChoice() {}
@@ -555,6 +572,7 @@ internal class GoIndividualWorkflow(
     private val individualAppraisal = GoAppraisalNavigation.Progress()
     private var mismatchReturning = false
     private var lastBlocker = "画面の確認待ち"
+    private var suggestionsCloseAttempted = false
     private var lastScene: GoWorkflowPolicy.Scene? = null
     private var lastHint = ""
     private var lastTapResults: GoWorkflowPolicy.Scene? = null
@@ -563,6 +581,8 @@ internal class GoIndividualWorkflow(
     private fun now() = activeClock.now()
     fun needsResultGeometry(): Boolean = target == GoTextInputAccessibilityService.Target.SEARCH &&
         stage in setOf(Stage.PREPARE, Stage.RESULTS, Stage.DETAIL)
+    fun needsSearchSuggestionsClose(): Boolean =
+        checks != null && stage == Stage.RESULTS && !suggestionsCloseAttempted
     fun mayCloseNameKeyboard(): Boolean =
         !closed && stage == Stage.NAME_CONFIRM && now() < deadline
 
@@ -649,6 +669,7 @@ internal class GoIndividualWorkflow(
     }
     private fun enterSearch() {
         reusingSearch = false
+        suggestionsCloseAttempted = false
         stage = Stage.INPUT
         port.hint("検索欄を確認・入力しています")
         port.enter(GoTextInputAccessibilityService.Target.SEARCH, item.search) { ok, message ->
@@ -804,8 +825,20 @@ internal class GoIndividualWorkflow(
                 }
                 if (s.searchSuggestions) {
                     previousResults = null
-                    if (GoWorkflowPolicy.searchNeedsSubmit(s)) port.submitSearch()
-                    blocked("検索候補が表示されています。検索欄の確定と結果一覧を確認中")
+                    if (GoWorkflowPolicy.searchNeedsSubmit(s)) {
+                        port.submitSearch()
+                        blocked("検索候補画面でキーボードが閉じるのを確認中")
+                    } else if (checks != null && GoWorkflowPolicy.searchSuggestionsCloseRegion(s) != null) {
+                        val close = s.searchSuggestionsClose
+                        if (!suggestionsCloseAttempted && close != null) {
+                            suggestionsCloseAttempted = true
+                            if (!port.tapSearchSuggestionsClose(close)) {
+                                finish(false, "検索候補画面の閉じる×をタップできませんでした"); return
+                            }
+                        }
+                        blocked(if (suggestionsCloseAttempted) "検索候補画面の閉じる×の後も結果一覧に切り替わりません"
+                            else "検索候補画面の閉じる×を確認中")
+                    } else blocked("検索候補が表示されています。検索欄の確定と結果一覧を確認中")
                     return
                 }
                 // A manually opened detail without a unique result/explicit choice is not evidence.

@@ -128,5 +128,17 @@ class GoResultCardDetectorTest {
         assertFalse(s.searchSuggestions);assertTrue(s.list);assertEquals(1,s.cards.size)
     }
 
+    @Test fun suggestionsCloseUsesDetectedPositionAndExcludesSearchFieldClear() {
+        val clear = line("×", 1060, 400)
+        val headings = listOf(line("Favorites", 68, 530), line("Recommended", 68, 1165))
+        for (close in listOf(line("×", 540, 2040), line("✕", 700, 2500))) {
+            val scene = observe(headings + listOf(clear, close))
+            val region = checkNotNull(GoWorkflowPolicy.searchSuggestionsCloseRegion(scene))
+            assertEquals(listOf(close.box), GoWorkflowPolicy.searchSuggestionsCloseLabels(scene, region))
+            assertTrue(GoWorkflowPolicy.searchSuggestionsCloseLabels(scene.copy(lines = listOf(clear)), region).isEmpty())
+            assertNull(GoWorkflowPolicy.searchSuggestionsCloseRegion(scene.copy(keyboard = true)))
+        }
+    }
+
 }
 
