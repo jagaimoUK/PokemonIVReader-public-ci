@@ -355,6 +355,9 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
         return name?.takeIf { it.isNotBlank() && it.none { c -> c in "&!,;:|\r\n" } }?.let { "+$it" }
     }
 
+    internal fun goSearchCleanupFamilyDex(token: String, filters: List<String>): Int? =
+        cleanupFamilyRoot(token, filters)?.let { dexById[it.id] }
+
     /** Preserve regional scope separation on consolidated cleanup roots when the query lacks an explicit region. */
     internal fun cleanupFamilyRegionalFilters(token: String, filters: List<String>): List<String> {
         val regions = setOf("alola", "galar", "hisui", "paldea")

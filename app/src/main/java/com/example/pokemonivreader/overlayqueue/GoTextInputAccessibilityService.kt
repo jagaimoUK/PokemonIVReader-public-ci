@@ -132,11 +132,13 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             manualTagging: Boolean = false, resumeSavedName: Boolean = false,
             checkpointNameSaved: () -> Boolean = { true },
             reserveKeepTag: () -> Boolean,
+            recordKeepTagCompletion: () -> Boolean = { true },
             result: (Boolean, String) -> Unit,
         ): Boolean {
             val service = active ?: return false
             service.startIndividual(item, target, continuingSequence, finishAfterName, skipUnreadableCp,
-                windowPilot, checks, manualTagging, resumeSavedName, checkpointNameSaved, reserveKeepTag, result)
+                windowPilot, checks, manualTagging, resumeSavedName, checkpointNameSaved, reserveKeepTag,
+                recordKeepTagCompletion, result)
             return true
         }
 
@@ -2228,7 +2230,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     private fun startIndividual(
         sourceItem: OverlayQueueStore.Item, target: Target, continuingSequence: Boolean, finishAfterName: Boolean,
         skipUnreadableCp: Boolean, windowPilot: Boolean, checks: GoIndividualChecks?,
-        manualTagging: Boolean, resumeSavedName: Boolean, checkpointNameSaved: () -> Boolean, reserveKeepTag: () -> Boolean, onResult: (Boolean, String) -> Unit,
+        manualTagging: Boolean, resumeSavedName: Boolean, checkpointNameSaved: () -> Boolean,
+        reserveKeepTag: () -> Boolean, recordKeepTagCompletion: () -> Boolean, onResult: (Boolean, String) -> Unit,
     ) {
         // Defense in depth: reject a prev-reset expression at the service boundary,
         // even if a future UI accidentally calls the individual SEARCH route.
@@ -2255,7 +2258,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             val trace = startTrace("INDIVIDUAL", GoWorkflowPolicy.expectedCp(item.search))
             traceEvent("START", "target=NICKNAME")
             launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp, checks, manualTagging, resumeSavedName, checkpointNameSaved,
-                SystemClock.elapsedRealtime(), trace, reserveKeepTag, ::result)
+                SystemClock.elapsedRealtime(), trace, reserveKeepTag, recordKeepTagCompletion, ::result)
             return
         }
         val catalog = com.example.pokemonivreader.PokemonCatalog.get(this)
@@ -2271,7 +2274,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 GoWorkflowPolicy.expectedCp(item.search))
             traceEvent("START", "target=${target.name}")
             launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp, checks, manualTagging, resumeSavedName, checkpointNameSaved,
-                SystemClock.elapsedRealtime(), trace, reserveKeepTag, ::result)
+                SystemClock.elapsedRealtime(), trace, reserveKeepTag, recordKeepTagCompletion, ::result)
             return
         }
         val token = normalized.substringBefore('&').trim()
@@ -2293,7 +2296,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 GoWorkflowPolicy.expectedCp(item.search))
             traceEvent("START", "target=${target.name}")
             launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp, checks, manualTagging, resumeSavedName, checkpointNameSaved,
-                SystemClock.elapsedRealtime(), trace, reserveKeepTag, ::result)
+                SystemClock.elapsedRealtime(), trace, reserveKeepTag, recordKeepTagCompletion, ::result)
             return
         }
         val startedAt = SystemClock.elapsedRealtime()
@@ -2326,7 +2329,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             val item = sourceItem.copy(search = namedQuery)
             launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp, checks, manualTagging, resumeSavedName, checkpointNameSaved,
-                startedAt, trace, reserveKeepTag, ::result)
+                startedAt, trace, reserveKeepTag, recordKeepTagCompletion, ::result)
         }
     }
 
@@ -2335,7 +2338,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         skipUnreadableCp: Boolean, checks: GoIndividualChecks?,
         manualTagging: Boolean, resumeSavedName: Boolean, checkpointNameSaved: () -> Boolean,
         startedAt: Long, trace: GoAutomationTrace,
-        reserveKeepTag: () -> Boolean, result: (Boolean, String, GoIndividualWorkflow.Stage) -> Unit,
+        reserveKeepTag: () -> Boolean, recordKeepTagCompletion: () -> Boolean,
+        result: (Boolean, String, GoIndividualWorkflow.Stage) -> Unit,
     ) {
         val editorText = item.nickname.takeIf { checks == null }
         fun matchesNameConnection(info: EditorInfo): Boolean {
@@ -2687,7 +2691,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             workflow = null
             releaseVisualOverlay()
             OverlayCopyQueueController.showWorkflowHint(message, null)
-            result(ok, message, run.lastActiveStage)
+            val recorded = !ok || !run.keepTagCompleted || recordKeepTagCompletion()
+            result(ok && recorded, if (recorded) message else "保護タグの実施結果を保存できませんでした",
+                run.lastActiveStage)
             if (offerNameOkRecovery && gameInForeground()) {
                 val logExcerpt = trace.report().lines().takeLast(5).joinToString("\n")
                 OverlayCopyQueueController.showNameOkRecovery(message, logExcerpt, nameKeyboardBlocked)

@@ -787,6 +787,51 @@ class OverlayAutoInputTest {
         assertNotNull(panel())
     }
 
+    @Test fun continuousCleanupHoldsOnlyTheUnconfirmedFamilyAndResumesItAfterTagCompletion() {
+        val (_, callbacks) = startContinuous(pairs = listOf(
+            OverlayPair("Mew&cp500", "AMew"),
+            OverlayPair("Quagsire&cp600", "AQuag"),
+        ))
+        val session = store.currentSessionId
+        val (mew, quagsire) = items()
+        assertTrue(store.reserveKeepTag(quagsire.id, session))
+        assertTrue(store.recordKeepTagCompletion(quagsire.id, session))
+        val reopened = OverlayQueueStore(context)
+        assertTrue(reopened.keepTagCompleted(quagsire.id))
+        assertTrue(reopened.keepTagReserved(quagsire.id))
+        assertFalse(reopened.keepTagVerified(quagsire.id))
+        val queries = mutableListOf<String>()
+        val c = controller!!
+        c.cleanupRequester = { batch, _, done ->
+            queries += batch.query
+            done(true, "整理済み")
+            true
+        }
+        c.sendLandingRequester = { done -> done(true, "終了"); true }
+        callbacks[0](true, "保存確認")
+        drainNext()
+        callbacks[1](true, "保存確認")
+        drainNext()
+        assertEquals(listOf("+Wooper"), queries.map { it.substringBefore('&') })
+
+        c.closePanel()
+        c.openPanel()
+        fun resumeCleanup() {
+            val list = c.javaClass.getDeclaredField("list").apply { isAccessible = true }.get(c) as android.widget.ListView
+            val held = (0 until list.adapter.count).first {
+                (list.adapter.getItem(it) as OverlayQueuePresentation.Step).expression != null
+            }
+            buttons(list.adapter.getView(held, null, list)).single { it.text.toString().startsWith("自動整理") }.performClick()
+            drainNext()
+        }
+        resumeCleanup()
+        assertEquals(listOf("+Wooper"), queries.map { it.substringBefore('&') })
+        assertTrue(reopened.reserveKeepTag(mew.id, session))
+        assertTrue(reopened.recordKeepTagCompletion(mew.id, session))
+        resumeCleanup()
+        assertEquals(listOf("+Wooper", "+Mew"), queries.map { it.substringBefore('&') })
+    }
+
     @Test fun closingPanelWhileWaitingKeepsTheSameCleanupSearchOnReopen() {
         store.importPairs(listOf(OverlayPair("Quagsire&0attack&3defense&3hp&cp717", "AQuag")))
         store.recordKeepTag(items().single().id)

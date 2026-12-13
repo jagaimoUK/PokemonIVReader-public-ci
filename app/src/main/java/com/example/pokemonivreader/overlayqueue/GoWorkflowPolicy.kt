@@ -546,6 +546,7 @@ internal class GoIndividualWorkflow(
     private val verifyMutation = port.requireMutationProof()
     private val guardTagSelection = verifyMutation || (checks != null && port.taggingEnabled())
     private var tagVerified = false
+    val keepTagCompleted: Boolean get() = tagVerified
     private var keepTagReserved = false
     private var namePhase = false
     private var nameOkAttempts = 0

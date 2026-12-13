@@ -172,13 +172,18 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     internal var individualRequester: (OverlayQueueStore.Item, GoTextInputAccessibilityService.Target, (Boolean, String) -> Unit) -> Boolean =
         { item, target, result ->
             val session = store.currentSessionId
+            val checks = individualChecks
             val onOpenDetail = target == GoTextInputAccessibilityService.Target.NICKNAME
             GoTextInputAccessibilityService.requestIndividual(item, target, continuingSequence = sequenceRunning,
                 manualTagging = onOpenDetail,
                 resumeSavedName = onOpenDetail && store.pendingManualTag(item.id, session),
                 checkpointNameSaved = { !onOpenDetail || store.checkpointManualName(item.id, session) },
-                windowPilot = windowPilot, checks = individualChecks,
-                reserveKeepTag = { keepTagReserver(item.id, session) }, result = result)
+                windowPilot = windowPilot, checks = checks,
+                reserveKeepTag = { keepTagReserver(item.id, session) },
+                recordKeepTagCompletion = {
+                    checks == GoIndividualChecks.STRICT || store.recordKeepTagCompletion(item.id, session)
+                },
+                result = result)
         }
     private val defaultPrevResetRequester: (String, (Boolean, String) -> Unit) -> Boolean =
         GoTextInputAccessibilityService::requestPrevReset
@@ -759,6 +764,42 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
 
     private fun cleanupBatch(query: String?, batchId: String, mode: GoSendWorkflow.Mode) =
         query?.let { GoSendWorkflow.Batch(it, batchId, true, mode) }?.takeIf { it.protectedQuery != null }
+
+    private fun cleanupOverlapsImportant(query: String, item: OverlayQueueStore.Item): Boolean {
+        val base = OverlayCleanupSearch.base(item.search) ?: return true
+        val cleanupTerms = query.split('&')
+        val importantTerms = base.split('&')
+        fun shadow(terms: List<String>): Boolean? =
+            terms.drop(1).mapNotNull {
+                when {
+                    it.equals("shadow", true) -> true
+                    it.equals("!shadow", true) -> false
+                    else -> null
+                }
+            }.distinct().singleOrNull()
+        val cleanupShadow = shadow(cleanupTerms)
+        val importantShadow = shadow(importantTerms)
+        if (cleanupShadow != null && importantShadow != null && cleanupShadow != importantShadow) return false
+        val regions = setOf("alola", "galar", "hisui", "paldea")
+        val cleanupFilters = cleanupTerms.drop(1).map { it.lowercase(java.util.Locale.ROOT) }.toSet()
+        val importantFilters = importantTerms.drop(1).map { it.lowercase(java.util.Locale.ROOT) }.toSet()
+        val cleanupRegion = cleanupFilters.intersect(regions).singleOrNull()
+        val importantRegion = importantFilters.intersect(regions).singleOrNull()
+        if (cleanupRegion != null && ("!$cleanupRegion" in importantFilters ||
+                importantRegion != null && importantRegion != cleanupRegion)) return false
+        if (importantRegion != null && "!$importantRegion" in cleanupFilters) return false
+        val catalog = PokemonCatalog.get(app)
+        val target = cleanupTerms.first()
+        val important = importantTerms.first()
+        if (target.startsWith("+")) {
+            val targetFamily = catalog.goSearchCleanupFamilyDex(target.drop(1), cleanupTerms.drop(1)) ?: return true
+            val importantFamily = catalog.goSearchCleanupFamilyDex(important, importantTerms.drop(1)) ?: return true
+            return targetFamily == importantFamily
+        }
+        val targetDex = catalog.goSearchDexNumber(target, cleanupTerms.drop(1)) ?: return true
+        val importantDex = catalog.goSearchDexNumber(important, importantTerms.drop(1)) ?: return true
+        return targetDex == importantDex
+    }
 
     private fun manualDiscardFromLatestBatch() {
         if (controlsLocked) return
@@ -1990,17 +2031,10 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "cleanup_tag_plan_unavailable")
             return
         }
-        if (!directlyStarted && rows.any { it.nickname.isNotBlank() && !store.keepTagVerified(it.id) }) {
-            metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "cleanup_keeps_unverified")
-            stopContinuous()
-            saveFlow()
-            saveListScroll()
-            refreshInputControls()
-            setInputStatus("未処理の重要個体があるため、検索からの連続処理はここで終了しました")
-            return
-        }
         val progress = overlayCleanupProgress()
         val previousHold = steps.indexOfFirst { progress.isHeld(it.cleanupProgressKey) }
+        val important = if (directlyStarted && previousHold < 0) emptyList() else
+            store.items(id = session, filter = OverlayQueueStore.Filter.ALL).filter { it.nickname.isNotBlank() }
         var nextIndex = if (previousHold < 0) index else minOf(index, previousHold)
         sequenceRunning = true
         val generation = continuousGeneration
@@ -2021,6 +2055,16 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 val key = row.cleanupProgressKey ?: continue
                 if (progress.isComplete(key)) continue
                 val liveQuery = row.automaticCleanup?.let { cleanupSourceScope(it).automatic }
+                if (liveQuery != null && (!directlyStarted || progress.isHeld(key)) && important.any {
+                    !store.keepTagCompleted(it.id) && cleanupOverlapsImportant(liveQuery, it)
+                }) {
+                    metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "cleanup_keeps_unverified")
+                    if (!progress.hold(key)) {
+                        stop("整理の保留を保存できませんでした")
+                        return
+                    }
+                    continue
+                }
                 val batch = cleanupBatch(liveQuery, batchId, GoSendWorkflow.Mode.OVERLAY_CLEANUP)
                 if (batch == null) {
                     metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "cleanup_protection_unavailable")
