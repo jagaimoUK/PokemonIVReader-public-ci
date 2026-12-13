@@ -596,6 +596,8 @@ internal class GoIndividualWorkflow(
     fun needsPencilHint(): Boolean = stage == Stage.DETAIL ||
         (stage == Stage.PREPARE && target == GoTextInputAccessibilityService.Target.NICKNAME)
     fun appraisalPanelExpected(): Boolean = checks != null && needsIndividualIvs() && individualAppraisal.panelExpected
+    fun mayDismissInitialAppraisal(): Boolean = stage == Stage.PREPARE &&
+        target == GoTextInputAccessibilityService.Target.SEARCH
     fun needsTextPrecision(s: GoWorkflowPolicy.Scene): Boolean = when(stage) {
         Stage.PREPARE -> if (checks == null) !s.rename || needsInterruptedNamePrecision(s) else needsInterruptedNamePrecision(s)
         Stage.DETAIL -> checks == null
@@ -762,6 +764,11 @@ internal class GoIndividualWorkflow(
         when (stage) {
             Stage.PREPARE -> {
                 if (target == GoTextInputAccessibilityService.Target.SEARCH) {
+                    if (s.appraisalDismiss != null && !s.keyboard && !s.rename && !s.tagList && !s.list &&
+                        !s.searchSuggestions && s.selectAll == null && s.bulkTag == null) {
+                        waitForAppraisalClose(s)
+                        return
+                    }
                     if (s.rename) {
                         if (pendingExit == null) recoverInterruptedName(s)
                         return
@@ -1536,9 +1543,9 @@ internal class GoIndividualWorkflow(
                 (!namePhase || GoWorkflowPolicy.saved(scene, null, item.nickname))))
 
     private fun waitForAppraisalClose(scene: GoWorkflowPolicy.Scene): Boolean {
-        if (scene.observedIvs != null) {
+        if (scene.appraisalDismiss != null || scene.observedIvs != null) {
             repeats = 0
-            requestExit(Exit.APPRAISAL, scene.close, "評価画面の×")
+            requestExit(Exit.APPRAISAL, scene.appraisalDismiss ?: scene.close, "評価画面を閉じる操作")
             return false
         }
         if (pendingExit == Exit.APPRAISAL) {

@@ -2721,7 +2721,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         activeNameWriteText = null
         catchTrial?.stop(message)
         val reading = readerCancelled; readerCancelled = null; readerLease++
-        reading?.invoke()
+        runCatching { reading?.invoke() }.onFailure {
+            android.util.Log.w("GoTextInput", "reader cancellation: ${it.javaClass.simpleName}")
+        }
         holdWorkflow?.cancel();holdWorkflow=null;holdObservation=null
         readerOverlayRestore?.invoke(); readerOverlayRestore = null
         val send = sendWorkflow; sendWorkflow = null
@@ -4202,6 +4204,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         val needsPencilHint = workflow?.needsPencilHint() == true
         val individualIvsNeeded = workflow?.needsIndividualIvs() == true
         val appraisalPanelExpected = workflow?.appraisalPanelExpected() == true
+        val enteringFromAppraisal = automationEntry != null || workflow?.mayDismissInitialAppraisal() == true
         val sendStage = sendWorkflow?.stage
         val needsFavoriteStar = cleanup && base.detail && !keyboard &&
             sendStage in setOf(GoSendWorkflow.Stage.DETAIL, GoSendWorkflow.Stage.UNFAVORITE, GoSendWorkflow.Stage.CLOSE)
@@ -4403,8 +4406,9 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     GoWorkflowPolicy.Box((b.left*r).roundToInt(),(b.top*r).roundToInt(),(b.right*r).roundToInt(),(b.bottom*r).roundToInt())
                 }
             } else null
-            val observedIvs = if ((base.detail || appraisalPanelExpected) && !base.list && !base.rename &&
-                !base.searchSuggestions && !keyboard && !tagged.tagList && individualIvsNeeded) {
+            val appraisalIvs = if ((base.detail || appraisalPanelExpected || enteringFromAppraisal) &&
+                !base.list && !base.rename && !base.searchSuggestions && !keyboard && !tagged.tagList &&
+                (individualIvsNeeded || enteringFromAppraisal)) {
                 val panel = buttonTemplates.loadAppraisalPanel() ?: doubleArrayOf(0.04, 0.48, 0.72, 0.90)
                 val l = (bitmap.width * panel[0]).roundToInt().coerceIn(0, bitmap.width - 1)
                 val t = (bitmap.height * panel[1]).roundToInt().coerceIn(0, bitmap.height - 1)
@@ -4531,14 +4535,14 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         ok=nameOkNode?.let { GoWorkflowPolicy.Box(it.left, it.top, it.right, it.bottom) }
                             ?: (base.ok ?: nameOkImage)?.let(::map),
                         width=resources.displayMetrics.widthPixels,height=resources.displayMetrics.heightPixels,
-                        observedIvs=observedIvs,
-                        appraisalDismiss=if (observedIvs != null && appraisalPanelExpected)
+                        observedIvs=appraisalIvs.takeIf { individualIvsNeeded },
+                        appraisalDismiss=if (appraisalIvs != null && (appraisalPanelExpected || enteringFromAppraisal))
                             GoAppraisalNavigation.dismissBox(bitmap.width, bitmap.height)?.let(::map) else null,
                         diagnostic="画像:${bitmap.width}x${bitmap.height} / OCR:${lines.size} / 再読:$passes")
                     if (individualIvsNeeded) {
                         traceEvent("APPRAISAL_OBSERVED",
                             "control=${GoAppraisalNavigation.control(mapped)?.kind ?: "none"} panelExpected=$appraisalPanelExpected" +
-                                " ivRead=${observedIvs != null} dismiss=${mapped.appraisalDismiss != null || mapped.close != null}")
+                                " ivRead=${mapped.observedIvs != null} dismiss=${mapped.appraisalDismiss != null || mapped.close != null}")
                     }
                     holdObservation=GoHoldWorkflow.Observation(mapped,holdRow?.let(::map),holdSelected)
                     val nativeAllSelected = cleanup && selectionVisible && !sendEvidence.allSelected &&

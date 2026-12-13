@@ -28,6 +28,7 @@ internal class GoAutomationEntry(
     private var closeAt: Long? = null
     private var closeAttempts = 0
     private var dismissAttempts = 0
+    private var appraisalDismissed = false
     private var blocker = "GOを開いて整理を再開してください"
 
     fun start() = pump.wake()
@@ -65,6 +66,15 @@ internal class GoAutomationEntry(
             busy = false
             if (closed || epoch != observationEpoch || !port.current() || !port.foreground() || scene == null) return@observe
             when {
+                scene.appraisalDismiss != null && !scene.list && !scene.rename && !scene.keyboard &&
+                    !scene.tagList && scene.selectAll == null && scene.bulkTag == null -> {
+                    blocker = "評価画面から詳細画面に戻ったことを確認できません"
+                    if (!appraisalDismissed) {
+                        appraisalDismissed = true
+                        closeAt = SystemClock.elapsedRealtime()
+                        if (port.tapClose(scene.appraisalDismiss)) port.hint("評価画面を閉じています")
+                    }
+                }
                 !scene.detail && !scene.rename && !scene.tagList && scene.selectAll == null &&
                     scene.bulkTag == null && (scene.list || scene.searchSuggestions) ->
                     finish(true, "GOのポケモン一覧を確認しました")

@@ -66,6 +66,25 @@ class GoAutomationEntryTest {
         assertTrue(port.taps.isEmpty())
     }
 
+    @Test fun webHandoffDismissesRecognizedAppraisalBeforeTheDetailClose() {
+        val bubble = GoWorkflowPolicy.Box(608, 2508, 612, 2512)
+        val port = Port().apply {
+            go = true
+            scene = GoWorkflowPolicy.Scene(appraisalDismiss = bubble, close = close)
+        }
+        val outcomes = mutableListOf<Boolean>()
+        GoAutomationEntry(Handler(Looper.getMainLooper()), port) { ok, _ -> outcomes += ok }.start()
+        advance(1_501)
+        assertEquals(listOf(bubble), port.taps)
+        assertTrue(outcomes.isEmpty())
+        port.scene = GoWorkflowPolicy.Scene(detail = true, close = close)
+        advance()
+        assertEquals(listOf(bubble, close), port.taps)
+        port.scene = GoWorkflowPolicy.Scene(list = true)
+        advance()
+        assertEquals(listOf(true), outcomes)
+    }
+
     @Test fun blocksRenameAndDoesNotUseCloseForTagOrKeyboard() {
         val port = Port().apply { go = true }
         val outcomes = mutableListOf<Boolean>()

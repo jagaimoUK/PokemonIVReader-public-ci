@@ -119,6 +119,23 @@ class GoIndividualWorkflowTest {
  private fun tick(n:Int=1){repeat(n){shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(286))}}
  private fun run(p:Port,t:GoTextInputAccessibilityService.Target,r:MutableList<Boolean> = mutableListOf())=
   GoIndividualWorkflow(Handler(Looper.getMainLooper()),item,t,p){success,_->r+=success}.also{it.start()}
+
+ @Test fun searchEntryClosesAnOpenAppraisalBeforeUsingTheDetailCloseControl() {
+  val bubble = GoWorkflowPolicy.Box(600, 2500, 602, 2502)
+  val p = Port(detail().copy(appraisalDismiss = bubble))
+  val workflow = run(p, search)
+  tick(3)
+  assertEquals(listOf(bubble), p.taps)
+  assertTrue(p.entered.isEmpty())
+  p.scene = detail()
+  tick(3)
+  assertEquals(listOf(bubble, close), p.taps)
+  assertTrue(p.entered.isEmpty())
+  p.scene = list()
+  tick(2)
+  assertEquals(listOf(search to item.search), p.entered)
+  workflow.cancel()
+ }
  private val detailMenu = GoWorkflowPolicy.Box(980,2480,1140,2640)
  private val menuTag = GoWorkflowPolicy.Box(800,1600,1000,1720)
  private val prevRow = GoWorkflowPolicy.Box(180,1820,330,1890)
