@@ -2934,6 +2934,29 @@ class BoxReverseAutoScanTest {
         assertTrue(doneResult!!.first.contains("保存 2 体"))
     }
 
+    @Test fun boxReviewPersistsLocalRepairsWithoutForegroundAndDoesNotOperateGo() {
+        var goForeground = true
+        val port = object : PartialBoxPort() {
+            override fun foreground() = goForeground
+        }
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        scan.start()
+        advance(50)
+        assertNotNull(port.review)
+        val taps = port.taps
+        val scrolls = port.scrolls
+        goForeground = false
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.ToggleExclude(1, exclude = true))
+        assertTrue(1 in port.checkpoint!!.excludedSlots)
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.ToggleExclude(1, exclude = false))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.EnterCp(1, 400))
+        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.EditCp(1, 401))
+        assertEquals(listOf(500, 401, 300), port.checkpoint!!.collectedCps)
+        assertEquals(taps, port.taps)
+        assertEquals(scrolls, port.scrolls)
+        scan.cancel()
+    }
+
     @Test fun singleTransientMissPreservesDisplayBadgeWhileRepeatedMissesClearUnverifiedDisplayAndCpChangeDoesNotLeak() {
         val left = BoxGridCpReader.Slot(0, 0)
         val right = BoxGridCpReader.Slot(0, 2)

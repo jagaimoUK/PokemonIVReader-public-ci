@@ -1531,8 +1531,16 @@ internal class BoxReverseAutoScan(
             )
         ) { decision ->
             if (stage != Stage.REVIEW_BOX_CPS || reviewGeneration != generation) return@reviewBoxCps
-            // Reset only changes the local plan, even if GO lost focus while the review was open.
-            if (decision != BoxCpDecision.Reset && !port.foreground()) {
+            // Editing the local plan must not depend on GO window focus.
+            val operatesGo = when (decision) {
+                BoxCpDecision.Recollect, is BoxCpDecision.RecollectStatus,
+                BoxCpDecision.ContinueCollection, BoxCpDecision.StartIv,
+                BoxCpDecision.RestartFromBeginning -> true
+                BoxCpDecision.Stop, BoxCpDecision.Reset, is BoxCpDecision.SetStatus,
+                is BoxCpDecision.EnterCp, is BoxCpDecision.EditCp,
+                is BoxCpDecision.ClearCp, is BoxCpDecision.ToggleExclude -> false
+            }
+            if (operatesGo && !port.foreground()) {
                 stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
                 return@reviewBoxCps
             }
@@ -1565,8 +1573,8 @@ internal class BoxReverseAutoScan(
                         runCatching { saveProgress() }
                         val canAutoContinue = !collectionComplete && !uncollectedPage && !unplacedCurrentPage &&
                             !hasUnresolvedMissingCps() && currentPage != null
-                        if (canAutoStartAfterRepair()) startIvFromPage()
-                        else if (canAutoContinue) continueCollection(recoverPosition = true)
+                        if (port.foreground() && canAutoStartAfterRepair()) startIvFromPage()
+                        else if (canAutoContinue && port.foreground()) continueCollection(recoverPosition = true)
                         else reviewBoxCps()
                     } else reviewBoxCps("CPを確認してください。")
                 }
@@ -1580,8 +1588,8 @@ internal class BoxReverseAutoScan(
                         runCatching { saveProgress() }
                         val canAutoContinue = !collectionComplete && !uncollectedPage && !unplacedCurrentPage &&
                             !hasUnresolvedMissingCps() && currentPage != null
-                        if (canAutoStartAfterRepair()) startIvFromPage()
-                        else if (canAutoContinue) continueCollection(recoverPosition = true)
+                        if (port.foreground() && canAutoStartAfterRepair()) startIvFromPage()
+                        else if (canAutoContinue && port.foreground()) continueCollection(recoverPosition = true)
                         else reviewBoxCps()
                     } else reviewBoxCps("保存済みの枠または不正なCPは変更できません。")
                 }
@@ -1599,8 +1607,8 @@ internal class BoxReverseAutoScan(
                     applyExcludeToggle(decision.index, decision.exclude)
                     val canAutoContinue = !collectionComplete && !uncollectedPage && !unplacedCurrentPage &&
                         !hasUnresolvedMissingCps() && currentPage != null
-                    if (canAutoStartAfterRepair()) startIvFromPage()
-                    else if (canAutoContinue) continueCollection(recoverPosition = true)
+                    if (port.foreground() && canAutoStartAfterRepair()) startIvFromPage()
+                    else if (canAutoContinue && port.foreground()) continueCollection(recoverPosition = true)
                     else reviewBoxCps()
                 }
             }
