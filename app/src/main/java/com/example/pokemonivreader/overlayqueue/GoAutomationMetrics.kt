@@ -321,6 +321,11 @@ internal class GoAutomationMetrics(context: Context) {
             "text_readback_failed" to listOf("文字の全選択", "入力の反映", "置換を確認"),
             "search_submit_failed" to listOf("白いOKによる検索確定", "検索・確定", "検索が確定する前に入力欄が閉じた", "検索確定失敗"),
             "keyboard_dismiss_failed" to listOf("キーボードが閉じません", "キーボードの非表示", "キーボード画面を取得できず", "キーボードが再表示", "キーボード終了失敗"),
+            "search_suggestions_close_missing" to listOf("検索候補画面の閉じる×を確認中"),
+            "search_suggestions_close_rejected" to listOf("検索候補画面の閉じる×をタップできません"),
+            "search_suggestions_still_visible" to listOf("検索候補画面の閉じる×の後も結果一覧に切り替わりません"),
+            "results_candidate_geometry" to listOf("検索結果の候補数と位置を確認中"),
+            "results_list_missing" to listOf("Pokémon GOの検索結果一覧を確認中"),
             "lost_search_filter" to listOf("検索条件が消失", "再入力後も維持されなかった"),
             "search_verify_failed" to listOf("種名と #prev を確認できません", "検索条件が適用された一覧を確認できません", "種名を確認できず", "検索条件の確認失敗"),
             "async_conflict" to listOf("入力欄が切り替わった", "入力欄が変わった", "キーボード操作中に画面が切り替わった", "選択中に検索結果が変わりました", "非同期競合"),
@@ -339,9 +344,11 @@ internal class GoAutomationMetrics(context: Context) {
         )
         private val failureDetails = detailPatterns.map { it.first } +
             listOf("service_unavailable", "progress_write_failed", "invalid_input", "learning_open",
-                "cleanup_protection_unavailable", "cleanup_tag_plan_unavailable", "cleanup_keeps_unverified")
-        fun failureDetail(message: String): String =
-            detailPatterns.firstOrNull { (_, patterns) -> patterns.any(message::contains) }?.first ?: "unspecified"
+                "cleanup_protection_unavailable", "cleanup_tag_plan_unavailable", "cleanup_keeps_unverified",
+                "results_unclassified")
+        fun failureDetail(message: String, stage: GoIndividualWorkflow.Stage? = null): String =
+            detailPatterns.firstOrNull { (_, patterns) -> patterns.any(message::contains) }?.first
+                ?: if (stage == GoIndividualWorkflow.Stage.RESULTS) "results_unclassified" else "unspecified"
 
         fun failureEvent(message:String):String {
             val detail = failureDetail(message)

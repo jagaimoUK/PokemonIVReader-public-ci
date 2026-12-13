@@ -2490,7 +2490,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 offerNameOkRecovery = inNameSave && !reason.startsWith(USER_STOP) &&
                     (nameKeyboardBlocked || scene?.rename == true && scene.ok == null)
                 metrics.recordStop(target.name, stage.name, GoAutomationMetrics.failureEvent(reason),
-                    scene, trace, GoAutomationMetrics.failureDetail(reason))
+                    scene, trace, GoAutomationMetrics.failureDetail(reason, stage))
             }
             override fun metric(event: String, elapsed: Long, success: Boolean) {
                 metrics.record(event, elapsed, success)
@@ -2681,7 +2681,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             if(!ok)metrics.record(GoAutomationMetrics.failureEvent(message),0,false)
             if (checks != null && pilot == null) {
                 trace.add(SystemClock.elapsedRealtime(), tracePhase(), "RUN_END",
-                    "ok=$ok reason=${if (ok) "completed" else GoAutomationMetrics.failureDetail(message)}")
+                    "ok=$ok reason=${if (ok) "completed" else GoAutomationMetrics.failureDetail(message, run.lastActiveStage)}")
                 metrics.recordIndividualRun(trace, ok, pilot = false)
             }
             endTrace(trace)
