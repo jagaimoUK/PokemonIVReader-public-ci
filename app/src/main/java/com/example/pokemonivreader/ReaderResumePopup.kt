@@ -128,7 +128,7 @@ internal class ReaderResumePopup(private val context: Context) {
             currentState = s
             titleView.text = "ボックス読取 停止（${s.progressSummary()}）"
             val hint = s.nextResumeHint()?.let { "\n$it" } ?: ""
-            guideView.text = if (s.collectingCps && !s.toResumeState().canRecoverIndividualPhase()) {
+            guideView.text = if (s.collectingCps) {
                 "Pokémon GOで同じボックス一覧を表示してください。取得済みCPから再開します。\n$stopReasonText"
             } else {
                 "次は ${s.nextTargetLabel()}$hint\nPokémon GOでその個体の詳細か評価画面を開いて再開してください。\n$stopReasonText"
@@ -149,7 +149,7 @@ internal class ReaderResumePopup(private val context: Context) {
             gravity = Gravity.CENTER_VERTICAL
         }
         val resumeBtn = TextView(context).apply {
-            text = if (state.collectingCps && !state.toResumeState().canRecoverIndividualPhase()) "CP収集を再開" else "この個体から再開"
+            text = if (state.collectingCps) "CP収集を再開" else "この個体から再開"
             textSize = 13f
             gravity = Gravity.CENTER
             minHeight = dp(40)

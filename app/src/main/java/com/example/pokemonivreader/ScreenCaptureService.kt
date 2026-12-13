@@ -1031,7 +1031,7 @@ class ScreenCaptureService : Service() {
                 onClick()
             }
         }
-        val resumeLabel = if (boxSaved.collectingCps && !boxSaved.toResumeState().canRecoverIndividualPhase()) {
+        val resumeLabel = if (boxSaved.collectingCps) {
             "CP収集を続きから再開（取得 ${boxSaved.collectedCps.size}件）"
         } else {
             val cpSuffix = boxSaved.nextCp?.let { "・CP$it" }.orEmpty()
