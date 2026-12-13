@@ -79,7 +79,18 @@ internal class BoxReverseAutoScan(
         val excludedSlots: Set<Int> = emptySet(),
         val slotStatuses: Map<Int, BoxSlotStatus.Observation> = emptyMap(),
         val savedRecords: Map<Int, SavedSlotRecord> = emptyMap(),
-    )
+    ) {
+        /** Older saved plans may say collecting even after starting appraisal. */
+        fun canRecoverIndividualPhase(): Boolean {
+            val target = collectedCps.getOrNull(cpIndex) ?: return false
+            return collectingCps && collectionComplete && !unboundedReverse &&
+                !uncollectedPage && !pendingPage &&
+                (saved > 0 || !readSlots.isNullOrEmpty()) &&
+                cpIndex !in excludedSlots && readSlots?.contains(cpIndex) != true &&
+                collectedCps.count { it == target } == 1 &&
+                collectedCps.indices.none { collectedCps[it] == null && it !in excludedSlots }
+        }
+    }
 
     data class ScanSummary(
         val completed: Boolean,
@@ -321,6 +332,7 @@ internal class BoxReverseAutoScan(
     private var cpIndex = -1
     private var unboundedReverse = false
     private var checkingResumeTarget = false
+    private var recoveredIndividualPhase = false
     private var checkedResumeViewport = false
     private var lastSavedLabel: String? = null
 
@@ -455,7 +467,8 @@ internal class BoxReverseAutoScan(
             savedRecords.putAll(validateSavedRecords(collectedCps, readSlots, resumeState.savedRecords))
             // Saved gaps have already reached the user or were interrupted during recovery.
             attempted.addAll(collectedCps.indices.filter { collectedCps[it] == null && it !in excludedSlots })
-            collectingCps = resumeState.collectingCps || collectedCps.getOrNull(cpIndex).let { cp ->
+            recoveredIndividualPhase = resumeState.canRecoverIndividualPhase()
+            collectingCps = (resumeState.collectingCps && !recoveredIndividualPhase) || collectedCps.getOrNull(cpIndex).let { cp ->
                 (cp == null && cpIndex !in excludedSlots) || (cp != null && collectedCps.count { it == cp } > 1)
             }
             if (collectingCps) {
@@ -832,7 +845,9 @@ internal class BoxReverseAutoScan(
                 if (checkingResumeTarget) {
                     // The previous reader lease and its screen buffers are released at Stop.
                     // The saved plan retains badge evidence but no live association with an open detail.
-                    if (!frame.appraisal && !checkedResumeViewport && slotStatusEvidence.isNotEmpty()) {
+                    if (!frame.appraisal && !checkedResumeViewport &&
+                        (slotStatusEvidence.isNotEmpty() || recoveredIndividualPhase)
+                    ) {
                         checkedResumeViewport = true
                         restoreCollectionPosition(onCacheMiss = {
                             stage = Stage.WAIT_DETAIL
@@ -849,6 +864,9 @@ internal class BoxReverseAutoScan(
                             if (observedCp != null && observedCp != expectedCp) {
                                 stop("再開する個体はCP${expectedCp}です。GOで開いている個体はCP${observedCp}です",
                                     StopReason.INDIVIDUAL_CHANGED)
+                            } else if (recoveredIndividualPhase && observedCp == null) {
+                                checkingResumeTarget = false
+                                reviewBoxCps(collectionPositionGuide())
                             } else {
                                 if (slotStatusEvidence[cpIndex]?.badge() != null)
                                     addAttemptStep("resume_box_status=stored_position_unverified")

@@ -2934,6 +2934,38 @@ class BoxReverseAutoScanTest {
         assertTrue(doneResult!!.first.contains("保存 2 体"))
     }
 
+    @Test fun completedCollectionWithKnownAppraisalProgressCanRecoverIndividualPhase() {
+        val initial = BoxReverseAutoScan.ResumeState(
+            listOf(600, 500, 400), cpIndex = 1, saved = 1, collectingCps = true, readSlots = setOf(2),
+        )
+        assertTrue(initial.canRecoverIndividualPhase())
+        assertFalse(initial.copy(saved = 0, readSlots = emptySet()).canRecoverIndividualPhase())
+        assertFalse(initial.copy(collectedCps = listOf(500, 500, 400)).canRecoverIndividualPhase())
+        assertFalse(initial.copy(collectedCps = listOf(null, 500, 400)).canRecoverIndividualPhase())
+        assertFalse(initial.copy(uncollectedPage = true).canRecoverIndividualPhase())
+        assertFalse(initial.copy(pendingPage = true).canRecoverIndividualPhase())
+        assertFalse(initial.copy(readSlots = setOf(1, 2)).canRecoverIndividualPhase())
+    }
+
+    @Test fun recoveredAppraisalPhaseContinuesOnlyWithObservedTargetCp() {
+        for (observed in listOf(500, null)) {
+            var opened = 0
+            val port = object : PartialBoxPort() {
+                override fun readOpenIndividualCp(result: (Int?) -> Unit) = result(observed)
+                override fun openAppraisal(result: (Boolean) -> Unit) { opened++; result(true) }
+            }
+            val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+            scan.start(BoxReverseAutoScan.ResumeState(
+                listOf(600, 500, 400), cpIndex = 1, saved = 1, collectingCps = true, readSlots = setOf(2),
+            ))
+            advance(50)
+            assertEquals(if (observed == 500) 1 else 0, opened)
+            if (observed == null) assertNotNull(port.review) else assertNull(port.review)
+            assertEquals(0, port.taps)
+            scan.cancel()
+        }
+    }
+
     @Test fun boxReviewPersistsLocalRepairsWithoutForegroundAndDoesNotOperateGo() {
         var goForeground = true
         val port = object : PartialBoxPort() {
