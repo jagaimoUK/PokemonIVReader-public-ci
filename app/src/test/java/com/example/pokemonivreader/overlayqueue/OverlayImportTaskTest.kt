@@ -94,6 +94,38 @@ class OverlayImportTaskTest {
         }
     }
 
+    @Test fun fullscreenEvidenceRejectsSmallSplitPipAndUnknownWindows() {
+        val display = android.graphics.Rect(0, 0, 1200, 2700)
+        assertTrue(GoGameLaunch.isFullscreen(android.graphics.Rect(0, 48, 1200, 2635), display, false))
+        assertFalse(GoGameLaunch.isFullscreen(android.graphics.Rect(0, 48, 560, 2640), display, false))
+        assertFalse(GoGameLaunch.isFullscreen(android.graphics.Rect(0, 48, 1200, 1500), display, false))
+        assertFalse(GoGameLaunch.isFullscreen(android.graphics.Rect(120, 270, 1080, 2400), display, false))
+        assertFalse(GoGameLaunch.isFullscreen(display, display, true))
+        assertFalse(GoGameLaunch.isFullscreen(android.graphics.Rect(), display, false))
+    }
+
+    @Test fun fullSizeGoWithCoveringApplicationIsNotACompletedWebHandoff() {
+        val display = android.graphics.Rect(0, 0, 1200, 2700)
+        val fullscreen = android.graphics.Rect(0, 48, 1200, 2640)
+        val coveringWeb = android.graphics.Rect(140, 250, 1040, 1000)
+        assertFalse(GoGameLaunch.isFullscreen(fullscreen, display, false, sequenceOf(coveringWeb)))
+        assertFalse(GoGameLaunch.isFullscreen(android.graphics.Rect(30, 100, 1170, 2550), display, false))
+        assertTrue(GoGameLaunch.isFullscreen(fullscreen, display, false))
+    }
+
+    @Test fun externalHandoffDoesNotOpenSearchOverlayWithoutFullscreenObserver() {
+        val context = RuntimeEnvironment.getApplication()
+        val controller = OverlayCopyQueueController.get(context)
+        try {
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)
+            controller.foregroundRevealScheduler = { false }
+            assertFalse(controller.showAfterGameForeground { true })
+        } finally {
+            controller.destroy()
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false)
+        }
+    }
+
     @Test fun foregroundRevealDefersUntilGameForegroundAndCancelsOnHide() {
         val context = RuntimeEnvironment.getApplication()
         val controller = OverlayCopyQueueController.get(context)
@@ -113,6 +145,9 @@ class OverlayImportTaskTest {
                 clearCalls++
                 pendingAction = null
             }
+
+            assertFalse(controller.showAfterGameForeground { false })
+            assertNull("A rejected launch cannot leave a request queued", pendingAction)
 
             var launched = 0
             assertTrue(controller.showAfterGameForeground(cleanup = false) { launched++; true })

@@ -237,10 +237,11 @@ class ScreenCaptureService : Service() {
     }
 
     private fun hideOverlayForWebSelection() {
-        main.post {
+        val hide = {
             readerOverlayRequested = false
             removeOverlay()
         }
+        if (Looper.myLooper() == main.looper) hide() else main.post { hide() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -1256,7 +1257,7 @@ class ScreenCaptureService : Service() {
             return
         }
         val control = com.example.pokemonivreader.overlayqueue.GoTextInputAccessibilityService.beginReaderAutomation {
-            autoScan?.cancel()
+            cancelRunningReader()
         }
         if (control == null) {
             runCatching { readerDiagnostics.setupFailure(ReaderDiagnostics.SetupFailure.ACCESSIBILITY_UNAVAILABLE) }
@@ -1475,7 +1476,7 @@ class ScreenCaptureService : Service() {
             return
         }
         val control = GoTextInputAccessibilityService.beginReaderAutomation {
-            boxReverseScan?.cancel()
+            cancelRunningReader()
         }
         if (control == null) {
             val msg = "GOを開き、ユーザー補助と停止ボタンの表示を確認してください"
@@ -2394,7 +2395,7 @@ class ScreenCaptureService : Service() {
             automaticCaptures.clear()
         }
         dismissRunningStopOverlay()
-        shadowOverlayRoot?.visibility = View.VISIBLE
+        if (overlayVisible) shadowOverlayRoot?.visibility = View.VISIBLE
         runCatching { control.close() }.onFailure {
             android.util.Log.w("ScreenCaptureService", "reader release: ${it.javaClass.simpleName}")
         }
@@ -2436,6 +2437,7 @@ class ScreenCaptureService : Service() {
 
     private fun removeOverlay() {
         overlayVisible = false
+        shadowOverlayRoot?.visibility = View.GONE
         ++screenDetectionGeneration
         ReaderOverlayVisibility.register(null)
         learningRequestGeneration++
@@ -2462,9 +2464,12 @@ class ScreenCaptureService : Service() {
         previousScene=null
         lastObservedAt=0L
         shadowOverlayRoot?.let { view ->
+            val manager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
             try {
-                (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(view)
-            } catch (_: Exception) {}
+                manager.removeViewImmediate(view)
+            } catch (_: RuntimeException) {
+                runCatching { manager.removeView(view) }
+            }
         }
         shadowOverlayRoot = null
         overlay = null

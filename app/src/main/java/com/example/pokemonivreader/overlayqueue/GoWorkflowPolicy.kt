@@ -453,6 +453,8 @@ internal class GoIndividualWorkflow(
         fun requestForeground() {}
         fun taggingEnabled(): Boolean = false
         fun reserveKeepTag(): Boolean = true
+        fun recordKeepTagCompletion(): Boolean = true
+        fun keepTagPreviouslyCompleted(): Boolean = false
         fun individualChecks(): GoIndividualChecks? = null
         fun requireMutationProof(): Boolean = false
         fun searchStillActive(scene: GoWorkflowPolicy.Scene): Boolean = false
@@ -533,8 +535,9 @@ internal class GoIndividualWorkflow(
     private var deadline = 0L
     private val pump = GoInputPump(handler, ::poll)
     private var returnCp: Int? = null
-    private enum class Exit { DETAIL, TAG_PICKER, APPRAISAL }
+    private enum class Exit { DETAIL, TAG_PICKER }
     private var pendingExit: Exit? = null
+    private val appraisalExit = GoAppraisalExit()
     private var tagPickerDetailFrames = 0
     private var reusingSearch = false
     private var searchRetried = false
@@ -596,6 +599,9 @@ internal class GoIndividualWorkflow(
     fun needsPencilHint(): Boolean = stage == Stage.DETAIL ||
         (stage == Stage.PREPARE && target == GoTextInputAccessibilityService.Target.NICKNAME)
     fun appraisalPanelExpected(): Boolean = checks != null && needsIndividualIvs() && individualAppraisal.panelExpected
+    fun mayDismissInitialAppraisal(): Boolean = stage == Stage.PREPARE &&
+        target == GoTextInputAccessibilityService.Target.SEARCH
+    fun awaitingAppraisalExit(): Boolean = appraisalExit.awaitingConfirmation
     fun needsTextPrecision(s: GoWorkflowPolicy.Scene): Boolean = when(stage) {
         Stage.PREPARE -> if (checks == null) !s.rename || needsInterruptedNamePrecision(s) else needsInterruptedNamePrecision(s)
         Stage.DETAIL -> checks == null
@@ -762,6 +768,12 @@ internal class GoIndividualWorkflow(
         when (stage) {
             Stage.PREPARE -> {
                 if (target == GoTextInputAccessibilityService.Target.SEARCH) {
+                    if (appraisalExit.awaitingConfirmation && !waitForAppraisalClose(s)) return
+                    if (s.appraisalDismiss != null && !s.keyboard && !s.rename && !s.tagList && !s.list &&
+                        !s.searchSuggestions && s.selectAll == null && s.bulkTag == null) {
+                        waitForAppraisalClose(s)
+                        return
+                    }
                     if (s.rename) {
                         if (pendingExit == null) recoverInterruptedName(s)
                         return
@@ -787,9 +799,7 @@ internal class GoIndividualWorkflow(
                             pendingExit = null
                         }
                         port.nameEditClosed()
-                        if (pendingExit != Exit.DETAIL &&
-                            (s.observedIvs != null || pendingExit == Exit.APPRAISAL) &&
-                            !waitForAppraisalClose(s)) return
+                        if (pendingExit != Exit.DETAIL && s.observedIvs != null && !waitForAppraisalClose(s)) return
                         requestExit(Exit.DETAIL, s.close, "詳細画面の×")
                     } else if (port.continuingSequence() || pendingExit != null) {
                         blocked("次の検索を始めるためポケモン一覧の表示を待っています（${GoWorkflowPolicy.progress(s)}）")
@@ -1125,7 +1135,7 @@ internal class GoIndividualWorkflow(
                 if (returned && (stage == Stage.TAG_EXISTING_RETURN ||
                         (checks != null && checks != GoIndividualChecks.STRICT) || hasDetailPrevTag(s))) {
                     pendingExit = null
-                    tagVerified = true
+                    if (!recordKeepTagCompletion()) return
                     closeSavedDetail(s)
                 } else if (stage == Stage.TAG_EXISTING_RETURN && s.tagList && s.tagPickerCount == 1) {
                     val (exitBox, control) = tagPickerExit(s)
@@ -1260,13 +1270,12 @@ internal class GoIndividualWorkflow(
         val observed = scene.observedIvs
         if (observed != null) {
             appraisalResult = GoWorkflowPolicy.sameIvs(observed, item.ivs)
-            requestExit(Exit.APPRAISAL, scene.appraisalDismiss ?: scene.close, "評価画面を閉じる操作")
+            waitForAppraisalClose(scene)
             return null
         }
         val known = appraisalResult
         if (known != null) {
-            if (plainDetail(scene) && GoAppraisalNavigation.control(scene)?.kind != GoAppraisalNavigation.Kind.INTRODUCTION) {
-                pendingExit = null
+            if (plainDetail(scene) && waitForAppraisalClose(scene)) {
                 individualAppraisal.reset()
                 return known
             }
@@ -1492,9 +1501,15 @@ internal class GoIndividualWorkflow(
             return
         }
         if (port.taggingEnabled() && !tagVerified) {
+            if (target == GoTextInputAccessibilityService.Target.SEARCH && resultVerified &&
+                checks != GoIndividualChecks.STRICT && port.keepTagPreviouslyCompleted()) {
+                tagVerified = true
+                finishTagFlow(s)
+                return
+            }
             if (hasDetailPrevTag(s)) {
                 if (!reserveKeepTag()) return
-                tagVerified = true
+                if (!recordKeepTagCompletion()) return
                 finishTagFlow(s)
                 return
             }
@@ -1509,6 +1524,15 @@ internal class GoIndividualWorkflow(
     private fun finishTagFlow(s: GoWorkflowPolicy.Scene) {
         if (port.manualTagging()) finish(true, "名前保存とタグ操作が完了しました")
         else startReturn(s)
+    }
+
+    private fun recordKeepTagCompletion(): Boolean {
+        if (!tagVerified && !runCatching { port.recordKeepTagCompletion() }.getOrDefault(false)) {
+            finish(false, "保護タグの実施結果を保存できませんでした")
+            return false
+        }
+        tagVerified = true
+        return true
     }
 
     private fun startReturn(scene: GoWorkflowPolicy.Scene) {
@@ -1536,15 +1560,21 @@ internal class GoIndividualWorkflow(
                 (!namePhase || GoWorkflowPolicy.saved(scene, null, item.nickname))))
 
     private fun waitForAppraisalClose(scene: GoWorkflowPolicy.Scene): Boolean {
-        if (scene.observedIvs != null) {
-            repeats = 0
-            requestExit(Exit.APPRAISAL, scene.close, "評価画面の×")
+        if (appraisalExit.awaitingConfirmation) {
+            if (appraisalExit.confirm(scene)) return true
+            blocked("評価画面から個体詳細へ戻るのを確認中")
             return false
         }
-        if (pendingExit == Exit.APPRAISAL) {
-            if (++repeats < 2) return false
-            pendingExit = null
+        if (scene.appraisalDismiss != null || scene.observedIvs != null) {
             repeats = 0
+            val box = scene.appraisalDismiss ?: scene.close
+            if (box != null && !appraisalExit.request(box, port::tapGoExit)) {
+                finish(false, "評価画面を閉じる操作を送信できませんでした")
+            } else {
+                blocked("評価画面から個体詳細へ戻るのを確認中")
+            }
+            deadline = minOf(deadline, now() + 8_000L)
+            return false
         }
         return true
     }
@@ -1579,6 +1609,7 @@ internal class GoIndividualWorkflow(
         if (reason != lastHint) { lastHint = reason; port.hint(reason) }
     }
     private fun tapCard(card: GoWorkflowPolicy.Card, scene: GoWorkflowPolicy.Scene) {
+        appraisalExit.reset()
         lastTapResults = scene
         if (port.tapResult(port.cardTap(card, choice, scene))) {
             opened = true; stage = Stage.DETAIL; repeats = 0

@@ -130,15 +130,19 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
         val name = token.trim()
         if (name.isEmpty()) return null
         name.toIntOrNull()?.let { return it.takeIf(knownDexNumbers::contains) }
-        val english = normalizeEnglish(name)
-        val japanese = normalize(name)
-        val matches = (listOfNotNull(byId[name.lowercase(java.util.Locale.ROOT)]) +
-            byEnglishName[english].orEmpty() + byGenderAlias[english].orEmpty() +
-            byName[japanese].orEmpty() + byDisplayName[japanese].orEmpty()).distinctBy { it.id }
+        val matches = goSearchSpeciesMatches(name)
         val numbers = matches.map { dexById[it.id] }.distinct()
         numbers.singleOrNull()?.let { return it }
         val expectedGender = genderFromFilters(filters) ?: return null
         return matches.filter { it.gender == expectedGender }.map { dexById[it.id] }.distinct().singleOrNull()
+    }
+
+    private fun goSearchSpeciesMatches(name: String): List<Species> {
+        val english = normalizeEnglish(name)
+        val japanese = normalize(name)
+        return (listOfNotNull(byId[name.lowercase(java.util.Locale.ROOT)]) +
+            byEnglishName[english].orEmpty() + byGenderAlias[english].orEmpty() +
+            byName[japanese].orEmpty() + byDisplayName[japanese].orEmpty()).distinctBy { it.id }
     }
 
     private fun cleanEnglishSpeciesName(species: Species): String? =
@@ -187,7 +191,11 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
             !name.contains(')') && exactMatch) return name
         if (name.toIntOrNull() == null && !exactMatch && genderFromFilters(filters) == null) return null
         val language = locale?.language?.lowercase(java.util.Locale.ROOT) ?: return null
-        val rows = byId.values.filter { dexById[it.id] == number }
+        val allRows = byId.values.filter { dexById[it.id] == number }
+        val gender = genderFromFilters(filters)
+        val rows = if (gender != null && allRows.any { it.gender != GenderRecognizer.Gender.UNKNOWN })
+            allRows.filter { it.gender == gender || it.gender == GenderRecognizer.Gender.UNKNOWN }
+        else allRows
         return when (language) {
             "ja" -> rows.map { it.japanese }.filter { it.isNotBlank() }.distinct().singleOrNull()
             "en" -> rows.mapNotNull(::cleanEnglishSpeciesName)
@@ -353,6 +361,43 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
             else -> root.japanese
         }
         return name?.takeIf { it.isNotBlank() && it.none { c -> c in "&!,;:|\r\n" } }?.let { "+$it" }
+    }
+
+    // Merge evolution edges from every known form. A representative form can omit a regional branch.
+    private val cleanupFamilyEdges by lazy {
+        val neighbors = mutableMapOf<Int, MutableSet<Int?>>()
+        for (species in byId.values) {
+            val from = dexById[species.id]
+            for (evolution in species.evolvesTo) {
+                val to = dexById[evolution]
+                if (from != null) neighbors.getOrPut(from) { mutableSetOf() }.add(to)
+                if (to != null) neighbors.getOrPut(to) { mutableSetOf() }.add(from)
+            }
+        }
+        neighbors
+    }
+
+    internal fun goSearchCleanupDexScope(token: String): Set<Int>? {
+        val family = token.startsWith("+")
+        val name = token.removePrefix("+")
+        if (name.isBlank() || name.any { !it.isLetterOrDigit() && it !in " .’'♀♂-" }) return null
+        val numeric = name.toIntOrNull()
+        val roots = if (numeric != null) setOf(numeric).takeIf { numeric in knownDexNumbers } ?: return null
+        else {
+            val matches = goSearchSpeciesMatches(name)
+            if (matches.isEmpty() || matches.any { it.id !in dexById }) return null
+            matches.mapTo(mutableSetOf()) { dexById.getValue(it.id) }
+        }
+        if (!family) return roots
+        val possible = roots.toMutableSet()
+        val pending = ArrayDeque(roots)
+        while (pending.isNotEmpty()) {
+            for (neighbor in cleanupFamilyEdges[pending.removeFirst()].orEmpty()) {
+                if (neighbor == null) return null
+                if (possible.add(neighbor)) pending.addLast(neighbor)
+            }
+        }
+        return possible
     }
 
     /** Preserve regional scope separation on consolidated cleanup roots when the query lacks an explicit region. */

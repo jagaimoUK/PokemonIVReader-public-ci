@@ -388,7 +388,15 @@ internal object BoxGridCpReader {
                 if (neighbor.occupancy?.contains(Occupancy.OCCUPIED) == true) candidates.add(neighbor)
             }
         }
-        return candidates.sortedBy { it.centerY }.map(::evaluate)
+        val anchoredCenters = sorted.mapTo(hashSetOf()) { it.centerY }
+        return candidates.sortedBy { it.centerY }.mapNotNull { row ->
+            val measured = evaluate(row)
+            // Empty interpolated rows are not slots. Keep any observed label and
+            // any unknown/obscured slot instead of risking a shift past a real card.
+            measured.takeUnless {
+                row.centerY !in anchoredCenters && measured.occupancy == List(3) { Occupancy.EMPTY }
+            }
+        }
     }
 
     private fun backgroundContrast(sample: Int, left: Int, right: Int, offset: Int, span: Int): Int {

@@ -28,6 +28,8 @@ internal class GoAutomationEntry(
     private var closeAt: Long? = null
     private var closeAttempts = 0
     private var dismissAttempts = 0
+    private val appraisalExit = GoAppraisalExit()
+    fun awaitingAppraisalExit(): Boolean = appraisalExit.awaitingConfirmation
     private var blocker = "GOを開いて整理を再開してください"
 
     fun start() = pump.wake()
@@ -64,7 +66,18 @@ internal class GoAutomationEntry(
         port.observe { scene ->
             busy = false
             if (closed || epoch != observationEpoch || !port.current() || !port.foreground() || scene == null) return@observe
+            if (appraisalExit.awaitingConfirmation && !appraisalExit.confirm(scene)) return@observe
             when {
+                scene.appraisalDismiss != null && !scene.list && !scene.rename && !scene.keyboard &&
+                    !scene.tagList && scene.selectAll == null && scene.bulkTag == null -> {
+                    blocker = "評価画面から詳細画面に戻ったことを確認できません"
+                    if (!appraisalExit.request(scene.appraisalDismiss, port::tapClose)) {
+                        finish(false, "評価画面を閉じる操作を送信できませんでした")
+                    } else {
+                        closeAt = SystemClock.elapsedRealtime()
+                        port.hint("評価画面を閉じています")
+                    }
+                }
                 !scene.detail && !scene.rename && !scene.tagList && scene.selectAll == null &&
                     scene.bulkTag == null && (scene.list || scene.searchSuggestions) ->
                     finish(true, "GOのポケモン一覧を確認しました")
@@ -89,10 +102,6 @@ internal class GoAutomationEntry(
                             closeAttempts++
                             closeAt = SystemClock.elapsedRealtime()
                             if (port.tapClose(close)) port.hint("詳細画面を閉じています。ポケモン一覧を確認中です")
-                        } else if (close == null && dismissAttempts < 2 && port.dismissOverlay()) {
-                            dismissAttempts++
-                            closeAt = SystemClock.elapsedRealtime()
-                            port.hint("評価画面を閉じています。ポケモン一覧を確認中です")
                         }
                     }
                 }

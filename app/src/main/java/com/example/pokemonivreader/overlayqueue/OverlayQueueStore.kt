@@ -30,6 +30,37 @@ class OverlayQueueStore(context: Context) :
     private fun verifiedKey(id: Long, search: Boolean) = "workflow_v1_${currentSessionId}_${id}_${if (search) "search" else "name"}"
     private fun keepTagKey(id: Long, session: Long = currentSessionId) = "workflow_v1_${session}_${id}_keep_tag"
     fun keepTagVerified(id: Long): Boolean = prefs.getBoolean(keepTagKey(id), false)
+    private fun keepTagCompletionKey(id: Long, session: Long) = "keep_tag_completion_v1_${session}_$id"
+
+    internal fun keepTagCompleted(id: Long): Boolean =
+        keepTagVerified(id) || prefs.getBoolean(keepTagCompletionKey(id, currentSessionId), false)
+
+    // Preserve the reservation for reset/sync protection. Preset evidence is used only for queue cleanup.
+    @Synchronized internal fun recordKeepTagCompletion(id: Long, session: Long): Boolean {
+        if (currentSessionId != session || !keepTagReserved(id, session)) return false
+        val key = keepTagCompletionKey(id, session)
+        if (prefs.getBoolean(key, false)) return true
+        if (prefs.edit().putBoolean(key, true).commit()) return true
+        prefs.edit().remove(key).commit()
+        return false
+    }
+    /** A reset can mutate before reporting failure. Revoke affected completion
+     * evidence before dispatch, but keep possible writes reserved for protection. */
+    @Synchronized internal fun invalidateKeepTagsForReset(session: Long, ids: List<Long>): Boolean {
+        if (currentSessionId != session) return false
+        val affected = ids.distinct().filter(::keepTagCompleted)
+        if (affected.isEmpty()) return true
+        val edit = prefs.edit()
+        for (id in affected) {
+            edit.remove(keepTagKey(id, session))
+                .remove(keepTagCompletionKey(id, session))
+                .remove(verifiedKey(id, false))
+                .remove(completionKey(id, false))
+                .putBoolean(keepTagReservationKey(id, session), true)
+        }
+        return edit.commit()
+    }
+
     fun hasTagPlanV2(id: Long = currentSessionId): Boolean =
         id >= 0 && prefs.getBoolean("tag_plan_v2_$id", false)
 

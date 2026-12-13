@@ -40,6 +40,7 @@ class OverlayCopyQueueImportActivity : Activity() {
     private var manualUiBuilt = false
     private val store by lazy { OverlayQueueStore(this) }
     private var pendingOverlayPermission: Boolean? = null
+    private var pendingExternalHandoff = false
     private var importing = false
     private var importGeneration = 0
     private var queuedExternalRaw: String? = null
@@ -164,6 +165,7 @@ class OverlayCopyQueueImportActivity : Activity() {
         }
         if (savedInstanceState?.containsKey("overlay_cleanup") == true) {
             pendingOverlayPermission = savedInstanceState.getBoolean("overlay_cleanup")
+            pendingExternalHandoff = savedInstanceState.getBoolean("overlay_external_handoff")
         }
         if (savedInstanceState == null) applyIncoming(intent)
     }
@@ -174,6 +176,7 @@ class OverlayCopyQueueImportActivity : Activity() {
     }
     override fun onSaveInstanceState(outState: Bundle) {
         pendingOverlayPermission?.let { outState.putBoolean("overlay_cleanup", it) }
+        outState.putBoolean("overlay_external_handoff", pendingExternalHandoff)
         super.onSaveInstanceState(outState)
     }
 
@@ -182,7 +185,9 @@ class OverlayCopyQueueImportActivity : Activity() {
         val cleanup = pendingOverlayPermission ?: return
         if (Settings.canDrawOverlays(this)) {
             pendingOverlayPermission = null
-            showOrRequestOverlay(cleanup)
+            val external = pendingExternalHandoff
+            pendingExternalHandoff = false
+            showOrRequestOverlay(cleanup, fromExternalHandoff = external)
         } else if (!manualUiBuilt) {
             ensureManualUi()
         }
@@ -219,6 +224,7 @@ class OverlayCopyQueueImportActivity : Activity() {
     private fun showOrRequestOverlay(cleanup: Boolean = false, fromExternalHandoff: Boolean = false) {
         if (!Settings.canDrawOverlays(this)) {
             pendingOverlayPermission = cleanup
+            pendingExternalHandoff = fromExternalHandoff
             notifyUser("保存済みのリストを表示するには「他のアプリの上に表示」を許可してください")
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
@@ -233,13 +239,12 @@ class OverlayCopyQueueImportActivity : Activity() {
             if (!gameLaunched) {
                 notifyUser("保存済みのリストを使うには、ホーム画面からPokémon GOを開いてください")
             }
-            if (displayedOrScheduled) {
-                finishAndRemoveTask()
-                @Suppress("DEPRECATION")
-                overridePendingTransition(0, 0)
-            } else {
-                ensureManualUi()
+            if (!displayedOrScheduled) {
+                notifyUser("GOの全画面を確認できません。検索リストは保存済みです。")
             }
+            finishAndRemoveTask()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
             return
         }
         val displayed = if (cleanup) controller.showReaderCleanup() else controller.onImported()

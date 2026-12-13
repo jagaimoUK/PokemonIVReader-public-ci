@@ -172,13 +172,21 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     internal var individualRequester: (OverlayQueueStore.Item, GoTextInputAccessibilityService.Target, (Boolean, String) -> Unit) -> Boolean =
         { item, target, result ->
             val session = store.currentSessionId
+            val checks = individualChecks
             val onOpenDetail = target == GoTextInputAccessibilityService.Target.NICKNAME
             GoTextInputAccessibilityService.requestIndividual(item, target, continuingSequence = sequenceRunning,
                 manualTagging = onOpenDetail,
                 resumeSavedName = onOpenDetail && store.pendingManualTag(item.id, session),
                 checkpointNameSaved = { !onOpenDetail || store.checkpointManualName(item.id, session) },
-                windowPilot = windowPilot, checks = individualChecks,
-                reserveKeepTag = { keepTagReserver(item.id, session) }, result = result)
+                windowPilot = windowPilot, checks = checks,
+                reserveKeepTag = { keepTagReserver(item.id, session) },
+                recordKeepTagCompletion = {
+                    checks == GoIndividualChecks.STRICT || store.recordKeepTagCompletion(item.id, session)
+                },
+                keepTagPreviouslyCompleted = {
+                    checks != GoIndividualChecks.STRICT && session == store.currentSessionId && store.keepTagCompleted(item.id)
+                },
+                result = result)
         }
     private val defaultPrevResetRequester: (String, (Boolean, String) -> Unit) -> Boolean =
         GoTextInputAccessibilityService::requestPrevReset
@@ -526,16 +534,17 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     private fun verifiedPrevCount(searches: List<String>, tagName: String): Int? =
         verifiedPrevQueries(searches, tagName)?.size
 
-    private fun independentCandidatesSafe(items: List<OverlayQueueStore.Item>): Boolean {
+    private fun independentCandidatesSafe(items: List<OverlayQueueStore.Item>, focusedItemId: Long? = null): Boolean {
         val catalog = com.example.pokemonivreader.PokemonCatalog.get(app)
         val conflict = items.filter { it.nickname.isNotBlank() }.groupBy { item ->
             val parts = OverlayGoSearch.normalize(item.search).split('&')
             val species = parts.first().trim()
-            val identity = catalog.goSearchDexNumber(species)?.toString() ?: GoWorkflowPolicy.normalized(species)
+            val identity = catalog.goSearchDexNumber(species, parts.drop(1))?.toString() ?: GoWorkflowPolicy.normalized(species)
             val filters = parts.drop(1).map(GoWorkflowPolicy::normalized).distinct().sorted()
             identity to filters
         }.values.any { group ->
-            group.map { SelectionTagPolicy.tagForTarget(it.targetName) to it.nickname }.distinct().size > 1
+            (focusedItemId == null || group.any { it.id == focusedItemId }) &&
+                group.map { SelectionTagPolicy.tagForTarget(it.targetName) to it.nickname }.distinct().size > 1
         }
         if (!conflict) return true
         stopContinuous()
@@ -705,6 +714,24 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                     panel?.post { next() }
                 }
             }
+            if (directlyStarted) {
+                val query = queries[at]
+                val terms = query.split('&')
+                // Before language resolution, an eligible species can become a family
+                // query. Invalidate overlapping evidence for both possible scopes.
+                val family = PokemonCatalog.get(app).goSearchEvolutionFamilyToken(
+                    terms.first(), java.util.Locale.ENGLISH, terms.drop(1),
+                )?.let { (listOf(it) + terms.drop(1)).joinToString("&") }
+                val affected = items.asSequence().filter {
+                    SelectionTagPolicy.tagForTarget(it.targetName) == tagName &&
+                        store.keepTagCompleted(it.id) && (cleanupOverlapsImportant(query, it) ||
+                            (family != null && cleanupOverlapsImportant(family, it)))
+                }.map { it.id }.toList()
+                if (!store.invalidateKeepTagsForReset(session, affected)) {
+                    complete(false, "解除前の保護記録を更新できなかったため、prev解除を実行しませんでした")
+                    return
+                }
+            }
             if (!prevResetRequester(queries[at], complete))
                 complete(false, "ユーザー補助を有効にしてprev解除を再開してください")
         }
@@ -759,6 +786,14 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
 
     private fun cleanupBatch(query: String?, batchId: String, mode: GoSendWorkflow.Mode) =
         query?.let { GoSendWorkflow.Batch(it, batchId, true, mode) }?.takeIf { it.protectedQuery != null }
+
+    private fun cleanupOverlapsImportant(query: String, item: OverlayQueueStore.Item): Boolean {
+        val catalog = PokemonCatalog.get(app)
+        val cleanup = CleanupOverlapScope.parse(query, catalog) ?: return true
+        val importantBase = OverlayCleanupSearch.overlapBase(item.search) ?: return true
+        val important = CleanupOverlapScope.parse(importantBase, catalog) ?: return true
+        return cleanup.overlaps(important)
+    }
 
     private fun manualDiscardFromLatestBatch() {
         if (controlsLocked) return
@@ -1541,8 +1576,9 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     }
     fun closePanel() {
         recoveryDialog?.dismiss(); recoveryDialog = null
+        val wasInputPending = inputPending
         stopContinuous()
-        if (inputPending) GoTextInputAccessibilityService.cancel()
+        if (wasInputPending) GoTextInputAccessibilityService.cancel()
         inputPending = false
         if (!readerCleanupMode) saveListScroll()
         panel?.let { try { manager.removeView(it) } catch (_: Exception) {} }
@@ -1680,21 +1716,39 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
 
     /**
      * When returning from Web selection to Pokémon GO, bind the search overlay reveal to
-     * Accessibility's actual GO-foreground event (when available) so it neither flashes
-     * over the browser nor relies on fixed sleeps/polling. Falls back immediately when
-     * Accessibility is disabled or GO cannot be launched.
+     * Accessibility's observed full-screen GO window; a launch request and a
+     * focused small window are not proof. No fixed sleeps or polling.
      */
     fun showAfterGameForeground(cleanup: Boolean = false, launchGame: () -> Boolean): Boolean {
-        if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(app)) return false
-        clearForegroundReveal()
-        stopContinuous()
-        val launched = launchGame()
-        if (launched && foregroundRevealScheduler {
-                if (cleanup) showReaderCleanup() else onImported()
-            }) {
-            return true
+        val session = store.currentSessionId
+        val cleanupItems = if (cleanup) readerCleanupStore.items() else emptyList()
+        return runAfterGameForeground(launchGame) {
+            if (store.currentSessionId == session) {
+                if (!cleanup) onImported()
+                else if (readerCleanupStore.items() == cleanupItems) showReaderCleanup()
+            }
         }
-        return if (cleanup) showReaderCleanup() else onImported()
+    }
+
+    fun startAutomationBatchAfterGameForeground(batchId: String, launchGame: () -> Boolean): Boolean {
+        val source = com.example.pokemonivreader.ReaderAutomationStore(app)
+        val session = store.currentSessionId
+        if (batchId.isBlank() || source.batchId != batchId || source.state != "ready") return false
+        return runAfterGameForeground(launchGame) {
+            if (source.batchId == batchId && source.state == "ready" && store.currentSessionId == session) {
+                startAutomationBatch()
+            }
+        }
+    }
+
+    private fun runAfterGameForeground(launchGame: () -> Boolean, action: () -> Unit): Boolean {
+        if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(app)) return false
+        hide()
+        if (!launchGame()) return false
+        val generation = continuousGeneration
+        return foregroundRevealScheduler {
+            if (generation == continuousGeneration) action()
+        }
     }
     private fun refresh(reload: Boolean = true) {
         val position = list?.firstVisiblePosition ?: 0
@@ -1854,8 +1908,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             requestManualInput(item, search) // No tag writes, including in old sessions.
             return
         }
-        if (!tagPlanSafe() || (directlyStarted &&
-            !independentCandidatesSafe(store.items(id = session, filter = OverlayQueueStore.Filter.ALL)))) return
+        if (!tagPlanSafe() ||
+            !independentCandidatesSafe(store.items(id = session, filter = OverlayQueueStore.Filter.ALL), item.id)) return
         if (SelectionTagPolicy.ambiguousMankeySource(item.search, item.targetName)) {
             setInputStatus("マンキー系統の進化先が不明のため処理を停止しました")
             return
@@ -1977,7 +2031,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             if (incompletePrev > 0) append("。未解除のprev / subprevが${incompletePrev}グループ残っています")
         })
     }
-    private fun requestCommand(step: OverlayQueuePresentation.Step, index: Int, directlyStarted: Boolean = false) {
+    private fun requestCommand(step: OverlayQueuePresentation.Step, index: Int) {
         if (controlsLocked || readerCleanupMode || steps.getOrNull(index) != step) return
         val expression = step.expression ?: return
         val session = store.currentSessionId
@@ -1990,17 +2044,9 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "cleanup_tag_plan_unavailable")
             return
         }
-        if (!directlyStarted && rows.any { it.nickname.isNotBlank() && !store.keepTagVerified(it.id) }) {
-            metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "cleanup_keeps_unverified")
-            stopContinuous()
-            saveFlow()
-            saveListScroll()
-            refreshInputControls()
-            setInputStatus("未処理の重要個体があるため、検索からの連続処理はここで終了しました")
-            return
-        }
         val progress = overlayCleanupProgress()
         val previousHold = steps.indexOfFirst { progress.isHeld(it.cleanupProgressKey) }
+        val important = store.items(id = session, filter = OverlayQueueStore.Filter.ALL).filter { it.nickname.isNotBlank() }
         var nextIndex = if (previousHold < 0) index else minOf(index, previousHold)
         sequenceRunning = true
         val generation = continuousGeneration
@@ -2021,6 +2067,16 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 val key = row.cleanupProgressKey ?: continue
                 if (progress.isComplete(key)) continue
                 val liveQuery = row.automaticCleanup?.let { cleanupSourceScope(it).automatic }
+                if (liveQuery != null && important.any {
+                    !store.keepTagCompleted(it.id) && cleanupOverlapsImportant(liveQuery, it)
+                }) {
+                    metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "cleanup_keeps_unverified")
+                    if (!progress.hold(key)) {
+                        stop("整理の保留を保存できませんでした")
+                        return
+                    }
+                    continue
+                }
                 val batch = cleanupBatch(liveQuery, batchId, GoSendWorkflow.Mode.OVERLAY_CLEANUP)
                 if (batch == null) {
                     metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "cleanup_protection_unavailable")
@@ -2059,7 +2115,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 setInputStatus("自動整理を終了しました。整理${held.size}件を保留しました")
             } else finishOnSendResults(session, "自動整理とsendタグ・お気に入りの確認が完了しました")
         }
-        retryAction = { requestCommand(step, index, directlyStarted) }
+        retryAction = { requestCommand(step, index) }
         next()
     }
     private fun inputCleanup(value: String) {
@@ -2248,7 +2304,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 h.action.contentDescription = "$display の整理"
                 h.action.setOnClickListener {
                     if (manualHandoffs) manualQuery?.let(::inputCleanup)
-                    else requestCommand(step, cursor.position + position, directlyStarted = true)
+                    else requestCommand(step, cursor.position + position)
                 }
                 h.manual.visibility = if (expression == null) View.GONE else View.VISIBLE
                 h.manual.text = "手動で博士送り（sendタグなし）"

@@ -66,6 +66,28 @@ class GoAutomationEntryTest {
         assertTrue(port.taps.isEmpty())
     }
 
+    @Test fun webHandoffDismissesRecognizedAppraisalBeforeTheDetailClose() {
+        val bubble = GoWorkflowPolicy.Box(608, 2508, 612, 2512)
+        val port = Port().apply {
+            go = true
+            scene = GoWorkflowPolicy.Scene(appraisalDismiss = bubble, close = close)
+        }
+        val outcomes = mutableListOf<Boolean>()
+        GoAutomationEntry(Handler(Looper.getMainLooper()), port) { ok, _ -> outcomes += ok }.start()
+        advance(1_501)
+        assertEquals(listOf(bubble), port.taps)
+        assertTrue(outcomes.isEmpty())
+        port.scene = GoWorkflowPolicy.Scene(detail = true, close = close)
+        advance()
+        assertEquals(listOf(bubble), port.taps)
+        port.scene = GoWorkflowPolicy.Scene(detail = true, close = close, menu = close)
+        advance()
+        assertEquals(listOf(bubble, close), port.taps)
+        port.scene = GoWorkflowPolicy.Scene(list = true)
+        advance()
+        assertEquals(listOf(true), outcomes)
+    }
+
     @Test fun blocksRenameAndDoesNotUseCloseForTagOrKeyboard() {
         val port = Port().apply { go = true }
         val outcomes = mutableListOf<Boolean>()
@@ -89,31 +111,40 @@ class GoAutomationEntryTest {
         assertEquals(listOf(false), outcomes)
     }
 
-    @Test fun dismissesOpenAppraisalThenClosesDetailToReachList() {
-        var dismissals = 0
-        val port = object : GoAutomationEntry.Port {
-            var currentScene: GoWorkflowPolicy.Scene? = GoWorkflowPolicy.Scene(detail = true, close = null)
-            val taps = mutableListOf<GoWorkflowPolicy.Box>()
+    @Test fun rejectedAppraisalDismissalStopsWithoutTappingBehindIt() {
+        var tapCount = 0
+        val rejected = object : GoAutomationEntry.Port {
             override fun current() = true
             override fun foreground() = true
-            override fun observe(result: (GoWorkflowPolicy.Scene?) -> Unit) = result(currentScene)
-            override fun tapClose(box: GoWorkflowPolicy.Box): Boolean {
-                taps += box
-                currentScene = GoWorkflowPolicy.Scene(list = true)
-                return true
-            }
-            override fun dismissOverlay(): Boolean {
-                dismissals++
-                currentScene = GoWorkflowPolicy.Scene(detail = true, close = close)
-                return true
-            }
+            override fun observe(result: (GoWorkflowPolicy.Scene?) -> Unit) =
+                result(GoWorkflowPolicy.Scene(detail = true, close = close, appraisalDismiss = close))
+            override fun tapClose(box: GoWorkflowPolicy.Box): Boolean { tapCount++; return false }
             override fun hint(message: String) {}
         }
         val outcomes = mutableListOf<Boolean>()
-        GoAutomationEntry(Handler(Looper.getMainLooper()), port) { ok, _ -> outcomes += ok }.start()
+        GoAutomationEntry(Handler(Looper.getMainLooper()), rejected) { ok, _ -> outcomes += ok }.start()
         advance(1_500)
-        assertEquals(1, dismissals)
-        assertEquals(listOf(close), port.taps)
-        assertEquals(listOf(true), outcomes)
+        assertEquals(1, tapCount)
+        assertEquals(listOf(false), outcomes)
+    }
+
+    @Test fun observationFromCancelledEntryCannotTapTheAppraisal() {
+        lateinit var deliver: (GoWorkflowPolicy.Scene?) -> Unit
+        var taps = 0
+        val port = object : GoAutomationEntry.Port {
+            override fun current() = true
+            override fun foreground() = true
+            override fun observe(result: (GoWorkflowPolicy.Scene?) -> Unit) { deliver = result }
+            override fun tapClose(box: GoWorkflowPolicy.Box): Boolean { taps++; return true }
+            override fun hint(message: String) {}
+        }
+        val results = mutableListOf<Boolean>()
+        val entry = GoAutomationEntry(Handler(Looper.getMainLooper()), port) { ok, _ -> results += ok }
+        entry.start()
+        advance()
+        entry.cancel()
+        deliver(GoWorkflowPolicy.Scene(appraisalDismiss = close))
+        assertEquals(0, taps)
+        assertEquals(listOf(false), results)
     }
 }

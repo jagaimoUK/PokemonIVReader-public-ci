@@ -300,8 +300,9 @@ class OverlayAutoInputTest {
         assertTrue(dialog.isShowing)
     }
 
-    @Test fun directCleanupStartsWithoutTaggingAndRestoresImportantRows() {
+    @Test fun directCleanupStartsAfterRecordedProtectionAndRestoresImportantRows() {
         store.importPairs(listOf(OverlayPair("Quagsire&0attack&3defense&3hp&cp717", "AQuag")))
+        items().forEach { store.recordKeepTag(it.id) }
         ShadowSettings.setCanDrawOverlays(true)
         val c = OverlayCopyQueueController.get(context).also { controller = it }
         var callback: ((Boolean, String) -> Unit)? = null
@@ -608,6 +609,46 @@ class OverlayAutoInputTest {
         assertEquals(0, store.progress().nicknameDone)
     }
 
+    @Test fun resetIntentInvalidatesOnlyAffectedKeepEvidenceAndPreservesReservations() {
+        store.importPairs(listOf(
+            OverlayPair("Oinkologne&female&cp1490&!shadow", "KeepOne", targetName = "パフュートン"),
+            OverlayPair("Mew&cp1000&!shadow", "KeepTwo", targetName = "ミュウ"),
+        ))
+        val session = store.currentSessionId
+        val (one, two) = store.items(id = session, filter = OverlayQueueStore.Filter.ALL)
+        store.recordKeepTag(one.id)
+        store.setWorkflowVerified(one.id, false, true)
+        assertTrue(store.reserveKeepTag(two.id, session))
+        assertTrue(store.recordKeepTagCompletion(two.id, session))
+        assertTrue(store.invalidateKeepTagsForReset(session, listOf(one.id)))
+        assertFalse(store.keepTagVerified(one.id))
+        assertFalse(store.keepTagCompleted(one.id))
+        assertFalse(store.workflowCompleted(one.id, false))
+        assertTrue(store.keepTagReserved(one.id, session))
+        assertTrue(store.keepTagCompleted(two.id))
+    }
+
+    @Test fun unrelatedDuplicateNameConflictDoesNotBlockExactOinkologneInput() {
+        val expected = "Oinkologne&female&0attack&3defense&3hp&cp1490&!shadow"
+        store.importPairs(listOf(
+            OverlayPair("Quagsire&0attack&3defense&cp500", "FirstQuag", targetName = "ヌオー"),
+            OverlayPair("195&3defense&0attack&cp500", "SecondQuag", targetName = "ヌオー"),
+            OverlayPair(expected, "OinkologneOne", targetName = "パフュートン"),
+        ))
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        val requests = mutableListOf<String>()
+        c.individualRequester = { item, _, _ -> requests += item.search; true }
+        c.openPanel()
+        val list = c.javaClass.getDeclaredField("list").apply { isAccessible = true }
+            .get(c) as android.widget.ListView
+        val pos = (0 until list.adapter.count).first {
+            (list.adapter.getItem(it) as OverlayQueuePresentation.Step).item?.nickname == "OinkologneOne"
+        }
+        buttons(list.adapter.getView(pos, null, list)).single { it.text.toString() == "検索 自動入力" }.performClick()
+        assertEquals(listOf(expected), requests)
+    }
+
     @Test fun individualSearchButtonNeverDispatchesPrevResetEvenWhenContinuousIsOn() {
         val exact = "Mankey&0attack&3defense&3hp&cp500&!shadow"
         store.importPairs(listOf(OverlayPair(exact,"APrime",targetName="オコリザル")))
@@ -787,6 +828,102 @@ class OverlayAutoInputTest {
         assertNotNull(panel())
     }
 
+    @Test fun cleanupOverlapIncludesRegionalEvolutionBranchesAndRejectsUnknownScope() {
+        val catalog = com.example.pokemonivreader.PokemonCatalog.get(context)
+        fun scope(query: String) = checkNotNull(CleanupOverlapScope.parse(query, catalog))
+        assertTrue(scope("+Meowth&!shadow").overlaps(scope("Perrserker")))
+        assertTrue(scope("+Wooper&!shadow").overlaps(scope("Clodsire")))
+        assertFalse(scope("+Wooper&!paldea").overlaps(scope("Wooper&paldea")))
+        assertFalse(scope("+Meowth&!shadow").overlaps(scope("Perrserker&shadow")))
+        assertFalse(scope("+Meowth").overlaps(scope("Mew")))
+        assertNull(CleanupOverlapScope.parse("+Meowth&unknown", catalog))
+        assertNull(CleanupOverlapScope.parse("+Meowth&shadow&purified", catalog))
+        assertNull(CleanupOverlapScope.parse("+Meowth&!paldea&paldea", catalog))
+        assertNull(CleanupOverlapScope.parse("Mew,Meowth", catalog))
+    }
+
+    @Test fun directCleanupChecksTheSelectedAndEachLaterFamily() {
+        val session = store.importPairs(listOf(
+            OverlayPair("Mew&cp500", "AMew"),
+            OverlayPair("Quagsire&cp600", "AQuag"),
+        ))
+        val (mew, quagsire) = items()
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        val requests = mutableListOf<String>()
+        c.cleanupRequester = { batch, _, done ->
+            requests += batch.query.substringBefore('&')
+            done(true, "整理済み")
+            true
+        }
+        c.sendLandingRequester = { done -> done(true, "終了"); true }
+        c.openPanel()
+        fun clickFirstCleanup() {
+            val list = c.javaClass.getDeclaredField("list").apply { isAccessible = true }.get(c) as android.widget.ListView
+            val first = (0 until list.adapter.count).first {
+                (list.adapter.getItem(it) as OverlayQueuePresentation.Step).expression != null
+            }
+            buttons(list.adapter.getView(first, null, list))
+                .single { it.text.toString().startsWith("自動整理") }.performClick()
+            drainNext()
+        }
+        clickFirstCleanup()
+        assertTrue(requests.isEmpty())
+        assertTrue(store.reserveKeepTag(mew.id, session))
+        assertTrue(store.recordKeepTagCompletion(mew.id, session))
+        clickFirstCleanup()
+        assertEquals(listOf("+Mew"), requests)
+        assertTrue(store.reserveKeepTag(quagsire.id, session))
+        assertTrue(store.recordKeepTagCompletion(quagsire.id, session))
+        clickFirstCleanup()
+        assertEquals(listOf("+Mew", "+Wooper"), requests)
+    }
+
+    @Test fun continuousCleanupHoldsOnlyTheUnconfirmedFamilyAndResumesItAfterTagCompletion() {
+        val (_, callbacks) = startContinuous(pairs = listOf(
+            OverlayPair("Mew&cp500", "AMew"),
+            OverlayPair("Quagsire&cp600", "AQuag"),
+        ))
+        val session = store.currentSessionId
+        val (mew, quagsire) = items()
+        assertTrue(store.reserveKeepTag(quagsire.id, session))
+        assertTrue(store.recordKeepTagCompletion(quagsire.id, session))
+        val reopened = OverlayQueueStore(context)
+        assertTrue(reopened.keepTagCompleted(quagsire.id))
+        assertTrue(reopened.keepTagReserved(quagsire.id))
+        assertFalse(reopened.keepTagVerified(quagsire.id))
+        val queries = mutableListOf<String>()
+        val c = controller!!
+        c.cleanupRequester = { batch, _, done ->
+            queries += batch.query
+            done(true, "整理済み")
+            true
+        }
+        c.sendLandingRequester = { done -> done(true, "終了"); true }
+        callbacks[0](true, "保存確認")
+        drainNext()
+        callbacks[1](true, "保存確認")
+        drainNext()
+        assertEquals(listOf("+Wooper"), queries.map { it.substringBefore('&') })
+
+        c.closePanel()
+        c.openPanel()
+        fun resumeCleanup() {
+            val list = c.javaClass.getDeclaredField("list").apply { isAccessible = true }.get(c) as android.widget.ListView
+            val held = (0 until list.adapter.count).first {
+                (list.adapter.getItem(it) as OverlayQueuePresentation.Step).expression != null
+            }
+            buttons(list.adapter.getView(held, null, list)).single { it.text.toString().startsWith("自動整理") }.performClick()
+            drainNext()
+        }
+        resumeCleanup()
+        assertEquals(listOf("+Wooper"), queries.map { it.substringBefore('&') })
+        assertTrue(reopened.reserveKeepTag(mew.id, session))
+        assertTrue(reopened.recordKeepTagCompletion(mew.id, session))
+        resumeCleanup()
+        assertEquals(listOf("+Wooper", "+Mew"), queries.map { it.substringBefore('&') })
+    }
+
     @Test fun closingPanelWhileWaitingKeepsTheSameCleanupSearchOnReopen() {
         store.importPairs(listOf(OverlayPair("Quagsire&0attack&3defense&3hp&cp717", "AQuag")))
         store.recordKeepTag(items().single().id)
@@ -922,6 +1059,32 @@ class OverlayAutoInputTest {
         c.startAutomationBatch();drainNext()
         assertEquals(0,calls)
         assertEquals(0,items().size)
+    }
+    @Test fun webBatchWaitsForFullscreenAndOlderRequestsCannotStartIt() {
+        val source = com.example.pokemonivreader.ReaderAutomationStore(context)
+        source.beginReading()
+        val request = source.prepare("web-fullscreen-snapshot")
+        val payload = org.json.JSONObject().put("format", "pokemoniv-automation-v1")
+            .put("nonce", request.first).put("digest", request.second)
+            .put("keep", org.json.JSONObject().put("format", "pokemoniv-overlay-v2").put("items", org.json.JSONArray()))
+            .put("discard", org.json.JSONArray()).toString()
+        assertTrue(source.accept(payload))
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        val callbacks = mutableListOf<() -> Unit>()
+        c.foregroundRevealScheduler = { callback -> callbacks.add(callback) }
+        var entries = 0
+        c.automationEntryRequester = { _, _, _ -> entries++; true }
+        assertTrue(c.startAutomationBatchAfterGameForeground(source.batchId) { true })
+        assertNull(panel())
+        assertEquals(0, entries)
+        assertTrue(c.startAutomationBatchAfterGameForeground(source.batchId) { true })
+        callbacks[0]()
+        assertNull(panel())
+        assertEquals(0, entries)
+        callbacks[1]()
+        assertNotNull(panel())
+        assertEquals(1, entries)
     }
     @Test fun automationEmptyVerifiedResultFinishesWithoutOpeningIndividual() {
         val source=com.example.pokemonivreader.ReaderAutomationStore(context)
@@ -1064,6 +1227,7 @@ class OverlayAutoInputTest {
                 "species":"clefable","target_species":"clefable_mega","target_name":"メガピクシー","mega_level":3}
         ]}"""
         store.importPairs(OverlayPairParser.parse(payload))
+        items().forEach { store.recordKeepTag(it.id) }
         ShadowSettings.setCanDrawOverlays(true)
         val c = OverlayCopyQueueController.get(context).also { controller = it }
         val manual = mutableListOf<String>()
@@ -1095,6 +1259,7 @@ class OverlayAutoInputTest {
             OverlayPair("SyntheticMissingForm&cp500", "AFirst"),
             OverlayPair("Grimer&alola&shadow&cp600", "ASecond"),
         ))
+        items().forEach { store.recordKeepTag(it.id) }
         ShadowSettings.setCanDrawOverlays(true)
         var c = OverlayCopyQueueController.get(context).also { controller = it }
         val calls = mutableListOf<String>()
@@ -1198,6 +1363,7 @@ class OverlayAutoInputTest {
 
     @Test fun ordinaryWooperCleanupGetsGeneratedFormExclusionWithoutChangingIndividualSearch() {
         store.importPairs(listOf(OverlayPair("Wooper&cp500", "AWoop", targetName = "ドオー")))
+        items().forEach { store.recordKeepTag(it.id) }
         ShadowSettings.setCanDrawOverlays(true)
         val c = OverlayCopyQueueController.get(context).also { controller = it }
         val cleanupCalls = mutableListOf<String>()
@@ -1253,6 +1419,7 @@ class OverlayAutoInputTest {
 
     @Test fun explicitPaldeanWooperScopeAllowsAutomaticCleanup() {
         store.importPairs(listOf(OverlayPair("Wooper (Paldean)&cp500", "AWoop", targetName = "ドオー")))
+        items().forEach { store.recordKeepTag(it.id) }
         ShadowSettings.setCanDrawOverlays(true)
         val c = OverlayCopyQueueController.get(context).also { controller = it }
         c.goLocaleProvider = { java.util.Locale.ENGLISH }
@@ -1548,6 +1715,7 @@ class OverlayAutoInputTest {
             OverlayPair("Venusaur&0attack&3defense&3hp&cp1490&!shadow", "AVenu1", targetName = "フシギバナ (メガ)"),
             OverlayPair("Bulbasaur&0attack&3defense&4hp&cp300&shadow", "ASBulba", targetName = "フシギバナ"),
         ))
+        items().forEach { store.recordKeepTag(it.id) }
         ShadowSettings.setCanDrawOverlays(true)
         val c = OverlayCopyQueueController.get(context).also { controller = it }
         val cleanupCalls = mutableListOf<String>()
