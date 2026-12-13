@@ -2201,8 +2201,12 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             stopContinuous()
             val held = steps.indices.filter { progress.isHeld(steps[it].cleanupProgressKey) }
             val firstPending = pendingCollisions.mapNotNull { itemPositions[it.id] }.minOrNull()
-            cursor.moveTo(firstPending ?: held.firstOrNull() ?: steps.size, steps.size)
-            saveFlow()
+            // Only finishOnSendResults may commit the end cursor on a verified landing.
+            // Keep the last cleanup row usable if opening #send fails or is stopped.
+            (firstPending ?: held.firstOrNull())?.let { pending ->
+                cursor.moveTo(pending, steps.size)
+                saveFlow()
+            }
             if (blockedKeepIds.isNotEmpty()) {
                 refresh(reload = false)
                 setInputStatus("保護未確認の重要個体${blockedKeepIds.size}件に重なる整理を保留しました。" +

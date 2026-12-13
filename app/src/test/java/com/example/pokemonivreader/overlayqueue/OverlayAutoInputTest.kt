@@ -499,6 +499,41 @@ class OverlayAutoInputTest {
         assertEquals(0, store.progress().complete)
     }
 
+
+    @Test fun failedSendLandingRetriesOnlyLandingFromVisibleCleanupRow() {
+        store.importPairs(listOf(OverlayPair("Quagsire&cp500", "AQuag")))
+        store.recordKeepTag(items().single().id)
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        var cleanups = 0
+        var landings = 0
+        c.cleanupRequester = { _, _, done -> cleanups++; done(true, "完了"); true }
+        c.sendLandingRequester = { done ->
+            landings++
+            done(landings == 2, if (landings == 2) "完了" else "中止")
+            true
+        }
+        c.openPanel(); drainNext()
+        fun cleanup() {
+            val queue = overlayList()
+            val index = (0 until queue.adapter.count).first {
+                (queue.adapter.getItem(it) as OverlayQueuePresentation.Step).expression != null
+            }
+            val action = buttons(queue.adapter.getView(index, null, queue)).single { it.text.startsWith("自動整理") }
+            assertTrue(action.isEnabled)
+            action.performClick()
+            drainNext()
+        }
+        cleanup()
+        assertEquals(1, cleanups)
+        assertEquals(1, landings)
+        assertNotNull(panel())
+        cleanup()
+        assertEquals(1, cleanups) // No duplicate favorite / send mutations.
+        assertEquals(2, landings)
+        assertNull(panel())
+    }
+
     @Test fun explicitContinuousOffSurvivesRecreationWithoutStartingWork() {
         store.importPairs(listOf(OverlayPair("Mew&cp500", "AMew")))
         ShadowSettings.setCanDrawOverlays(true)
