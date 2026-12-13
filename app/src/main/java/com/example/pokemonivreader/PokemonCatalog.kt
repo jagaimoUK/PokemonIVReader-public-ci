@@ -191,7 +191,11 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
             !name.contains(')') && exactMatch) return name
         if (name.toIntOrNull() == null && !exactMatch && genderFromFilters(filters) == null) return null
         val language = locale?.language?.lowercase(java.util.Locale.ROOT) ?: return null
-        val rows = byId.values.filter { dexById[it.id] == number }
+        val allRows = byId.values.filter { dexById[it.id] == number }
+        val gender = genderFromFilters(filters)
+        val rows = if (gender != null && allRows.any { it.gender != GenderRecognizer.Gender.UNKNOWN })
+            allRows.filter { it.gender == gender || it.gender == GenderRecognizer.Gender.UNKNOWN }
+        else allRows
         return when (language) {
             "ja" -> rows.map { it.japanese }.filter { it.isNotBlank() }.distinct().singleOrNull()
             "en" -> rows.mapNotNull(::cleanEnglishSpeciesName)

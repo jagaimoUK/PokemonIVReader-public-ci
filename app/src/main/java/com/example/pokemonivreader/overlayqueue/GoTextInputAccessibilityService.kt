@@ -1492,7 +1492,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         if (immediate != null) {
             lastObservedGoLocale = immediate
             val converted = OverlayGoSearch.namedIndividual(normalized) { number ->
-                catalog.goSearchSpeciesName(number, immediate)
+                catalog.goSearchSpeciesName(number, immediate, normalized.split('&').drop(1))
             }
             if (converted == null) {
                 metrics.recordStop("SEARCH", "INPUT", "reason_input", detail = "invalid_input")
@@ -1515,7 +1515,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             val converted = goLocale?.let { locale ->
                 OverlayGoSearch.namedIndividual(normalized) { number ->
-                    catalog.goSearchSpeciesName(number, locale)
+                    catalog.goSearchSpeciesName(number, locale, normalized.split('&').drop(1))
                 }
             }
             if (converted == null) {
@@ -2285,7 +2285,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         val catalog = com.example.pokemonivreader.PokemonCatalog.get(this)
         if (!OverlayGoSearch.hasNumericSpecies(normalized)) {
             val namedQuery = OverlayGoSearch.namedIndividual(normalized) { number ->
-                catalog.goSearchSpeciesName(number, null)
+                catalog.goSearchSpeciesName(number, null, normalized.split('&').drop(1))
             } ?: run {
                 result(false, "図鑑番号をポケモン名に変換できないため、検索自動入力を停止しました")
                 return
@@ -2307,7 +2307,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         if (immediate != null) {
             lastObservedGoLocale = immediate
             val namedQuery = OverlayGoSearch.namedIndividual(normalized) { number ->
-                catalog.goSearchSpeciesName(number, immediate)
+                catalog.goSearchSpeciesName(number, immediate, normalized.split('&').drop(1))
             } ?: run {
                 result(false, "図鑑番号をポケモン名に変換できないため、検索自動入力を停止しました")
                 return
@@ -2336,7 +2336,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             val namedQuery = goLocale?.let { locale ->
                 OverlayGoSearch.namedIndividual(normalized) { number ->
-                    catalog.goSearchSpeciesName(number, locale)
+                    catalog.goSearchSpeciesName(number, locale, normalized.split('&').drop(1))
                 }
             }
             if (namedQuery == null) {

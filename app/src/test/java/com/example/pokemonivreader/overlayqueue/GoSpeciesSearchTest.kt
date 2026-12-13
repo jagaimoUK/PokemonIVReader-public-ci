@@ -189,6 +189,32 @@ class GoSpeciesSearchTest {
         }
     }
 
+    @Test fun oinkologneUsesExplicitSpeciesScopeWhenEvolutionFamilyIsAmbiguous() {
+        val rows = org.json.JSONArray()
+        fun add(id: String, dex: Int, ja: String, en: String, gender: String? = null, next: List<String> = emptyList()) {
+            rows.put(org.json.JSONObject().put("id", id).put("dex", dex).put("ja", ja)
+                .put("form", "normal").put("gender", gender)
+                .put("stats", org.json.JSONArray(listOf(1, 1, 1))).put("next", org.json.JSONArray(next))
+                .put("englishNames", org.json.JSONArray(listOf(en))))
+        }
+        add("lechonk", 915, "グルトン", "Lechonk", next = listOf("oinkologne", "oinkologne_female"))
+        add("oinkologne", 916, "パフュートン", "Oinkologne", gender = "MALE")
+        add("oinkologne_female", 916, "パフュートン", "Oinkologne", gender = "FEMALE")
+        val catalog = com.example.pokemonivreader.PokemonCatalog(rows)
+        for (gender in listOf("female", "male")) {
+            assertNull(catalog.goSearchEvolutionFamilyToken("Lechonk", java.util.Locale.ENGLISH, listOf(gender)))
+            assertEquals(915, catalog.goSearchDexNumber("グルトン", listOf(gender)))
+            for (token in listOf("パフュートン", "Oinkologne", "916")) {
+                assertEquals(916, catalog.goSearchDexNumber(token, listOf(gender)))
+                assertTrue(catalog.hasSafeRegionalResetScope(token, listOf(gender)))
+                assertEquals("$token&$gender&#prev&!shadow",
+                    OverlayCleanupSearch.prevReset("$token&$gender&0attack&cp1490&!shadow"))
+            }
+            assertEquals("Oinkologne", catalog.goSearchSpeciesName("916", java.util.Locale.ENGLISH, listOf(gender)))
+            assertEquals("パフュートン", catalog.goSearchSpeciesName("916", java.util.Locale.JAPANESE, listOf(gender)))
+        }
+    }
+
     @Test fun nidoranGenderFilterResolvesDexScopeAndEvolutionFamilyResetSafely() {
         val rows = org.json.JSONArray()
         for (fields in listOf(
