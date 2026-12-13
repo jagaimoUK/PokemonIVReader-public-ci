@@ -20,13 +20,18 @@ internal class CleanupOverlapScope private constructor(
         private val sizes = setOf("xxs", "xs", "xl", "xxl")
         private val known = regional + specialStatuses + genders + sizes
 
+        // These familiar filters can only narrow the set. Ignore them for the
+        // conservative overlap estimate; keep them unchanged in the actual query.
+        private val narrowOnly = Regex("(?:cp(?:[0-9]{1,5}(?:-[0-9]{0,5})?|-[0-9]{1,5})|[0-4](?:-[0-4])?(?:attack|defense|hp)|[0-4]\\*|favorite)")
+
         fun parse(query: String, catalog: PokemonCatalog): CleanupOverlapScope? {
             if (query.any { it in ",;:|\r\n" }) return null
             val terms = query.split('&').map(String::trim)
             val filters = terms.drop(1).map { it.lowercase(Locale.ROOT) }.toSet()
             if (filters.any {
                 val term = it.removePrefix("!")
-                "!$it" in filters || (term !in known && !(term.startsWith("#") && term.length > 1))
+                "!$it" in filters || (term !in known && !narrowOnly.matches(term) &&
+                    !(term.startsWith("#") && term.length > 1))
             }) return null
             fun candidates(values: Set<String>): Set<String>? {
                 val included = filters.intersect(values)

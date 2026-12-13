@@ -537,6 +537,8 @@ internal class GoIndividualWorkflow(
     private var returnCp: Int? = null
     private enum class Exit { DETAIL, TAG_PICKER }
     private var pendingExit: Exit? = null
+    // A close transition must not shorten the remaining budget for later candidates.
+    private var individualDetailExitDeadline: Long? = null
     private val appraisalExit = GoAppraisalExit()
     private var tagPickerDetailFrames = 0
     private var reusingSearch = false
@@ -712,7 +714,7 @@ internal class GoIndividualWorkflow(
         if (awaitForeground()) return
         if (busy) { pump.schedule(120); return }
         if (stage == Stage.NAME_INPUT || stage == Stage.INPUT) return
-        if (now() >= deadline) {
+        if (now() >= minOf(deadline, individualDetailExitDeadline ?: deadline)) {
             finish(false, "確認できず停止：$lastBlocker。画面を確認して再試行してください")
             return
         }
@@ -1244,6 +1246,7 @@ internal class GoIndividualWorkflow(
     private fun acceptIndividualDetail(scene: GoWorkflowPolicy.Scene) {
         if (mismatchReturning && normalList(scene) && !scene.keyboard) {
             pendingExit = null
+            individualDetailExitDeadline = null
             mismatchReturning = false
             opened = false
             candidateIndex = selectedCandidate + 1
@@ -1572,7 +1575,10 @@ internal class GoIndividualWorkflow(
 
     private fun waitForAppraisalClose(scene: GoWorkflowPolicy.Scene): Boolean {
         if (appraisalExit.awaitingConfirmation) {
-            if (appraisalExit.confirm(scene)) return true
+            if (appraisalExit.confirm(scene)) {
+                individualDetailExitDeadline = null
+                return true
+            }
             blocked("評価画面から個体詳細へ戻るのを確認中")
             return false
         }
@@ -1584,7 +1590,7 @@ internal class GoIndividualWorkflow(
             } else {
                 blocked("評価画面から個体詳細へ戻るのを確認中")
             }
-            deadline = minOf(deadline, now() + 8_000L)
+            limitExitDeadline()
             return false
         }
         return true
@@ -1601,7 +1607,16 @@ internal class GoIndividualWorkflow(
         if (pendingExit == null && box != null && port.tapGoExit(box)) pendingExit = exit
         blocked(if (pendingExit != null) "画面の切り替えを確認中。必要ならGOの$control で閉じてください"
             else "GOの$control を検出中。見つからない場合は手動で閉じてください")
-        deadline = minOf(deadline, now() + 8_000L)
+        limitExitDeadline()
+    }
+
+    private fun limitExitDeadline() {
+        val exitDeadline = now() + 8_000L
+        if (stage == Stage.DETAIL && checks != null) {
+            individualDetailExitDeadline = minOf(individualDetailExitDeadline ?: exitDeadline, exitDeadline)
+        } else {
+            deadline = minOf(deadline, exitDeadline)
+        }
     }
 
     private fun retrySearch(scene: GoWorkflowPolicy.Scene?): Boolean {
