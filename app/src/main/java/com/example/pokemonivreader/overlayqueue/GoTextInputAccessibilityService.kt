@@ -325,10 +325,15 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             val size = android.graphics.Point().also { manager.defaultDisplay.getRealSize(it) }
             Rect(0, 0, size.x, size.y)
         }
-        val window = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+        val observedWindows = windows
+        val window = observedWindows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
             (it.isActive || it.isFocused) && it.root?.packageName?.toString() == GO_PACKAGE }
             ?: return@runCatching false
-        GoGameLaunch.isFullscreen(Rect().also(window::getBoundsInScreen), screen, window.isInPictureInPictureMode)
+        val bounds = Rect().also(window::getBoundsInScreen)
+        val above = observedWindows.asSequence().filter {
+            it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.id != window.id && it.layer >= window.layer
+        }.map { Rect().also(it::getBoundsInScreen) }
+        GoGameLaunch.isFullscreen(bounds, screen, window.isInPictureInPictureMode, above)
     }.getOrDefault(false)
     private var verifiedEditorInfo: EditorInfo? = null
     private var verifiedEditorTarget: Target? = null

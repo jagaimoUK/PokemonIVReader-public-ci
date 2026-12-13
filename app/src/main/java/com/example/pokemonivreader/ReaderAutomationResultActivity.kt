@@ -4,7 +4,7 @@ import android.app.Activity
 import android.util.Base64
 import android.widget.Toast
 import com.example.pokemonivreader.overlayqueue.GoGameLaunch
-import com.example.pokemonivreader.overlayqueue.GoTextInputAccessibilityService
+
 import com.example.pokemonivreader.overlayqueue.OverlayCopyQueueController
 import com.example.pokemonivreader.overlayqueue.ReaderOverlayVisibility
 
@@ -22,8 +22,9 @@ class ReaderAutomationResultActivity : Activity() {
             val store=ReaderAutomationStore(this)
             check(store.accept(raw))
             ReaderOverlayVisibility.hideForWebSelection()
-            if (!GoTextInputAccessibilityService.isAvailable()) GoGameLaunch.open(this)
-            OverlayCopyQueueController.get(this).startAutomationBatch(launchFrom = this)
+            OverlayCopyQueueController.get(this).startAutomationBatchAfterGameForeground(store.batchId) {
+                GoGameLaunch.open(this)
+            }
         } catch (_: Exception) {
             Toast.makeText(this,"今回の計算結果として確認できませんでした。読み取りメニューから再開してください",Toast.LENGTH_LONG).show()
         } finally {

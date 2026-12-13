@@ -104,6 +104,15 @@ class OverlayImportTaskTest {
         assertFalse(GoGameLaunch.isFullscreen(android.graphics.Rect(), display, false))
     }
 
+    @Test fun fullSizeGoWithCoveringApplicationIsNotACompletedWebHandoff() {
+        val display = android.graphics.Rect(0, 0, 1200, 2700)
+        val fullscreen = android.graphics.Rect(0, 48, 1200, 2640)
+        val coveringWeb = android.graphics.Rect(140, 250, 1040, 1000)
+        assertFalse(GoGameLaunch.isFullscreen(fullscreen, display, false, sequenceOf(coveringWeb)))
+        assertFalse(GoGameLaunch.isFullscreen(android.graphics.Rect(30, 100, 1170, 2550), display, false))
+        assertTrue(GoGameLaunch.isFullscreen(fullscreen, display, false))
+    }
+
     @Test fun externalHandoffDoesNotOpenSearchOverlayWithoutFullscreenObserver() {
         val context = RuntimeEnvironment.getApplication()
         val controller = OverlayCopyQueueController.get(context)
@@ -136,6 +145,9 @@ class OverlayImportTaskTest {
                 clearCalls++
                 pendingAction = null
             }
+
+            assertFalse(controller.showAfterGameForeground { false })
+            assertNull("A rejected launch cannot leave a request queued", pendingAction)
 
             var launched = 0
             assertTrue(controller.showAfterGameForeground(cleanup = false) { launched++; true })

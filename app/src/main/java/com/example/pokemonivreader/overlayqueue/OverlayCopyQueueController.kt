@@ -715,9 +715,17 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 }
             }
             if (directlyStarted) {
+                val query = queries[at]
+                val terms = query.split('&')
+                // Before language resolution, an eligible species can become a family
+                // query. Invalidate overlapping evidence for both possible scopes.
+                val family = PokemonCatalog.get(app).goSearchEvolutionFamilyToken(
+                    terms.first(), java.util.Locale.ENGLISH, terms.drop(1),
+                )?.let { (listOf(it) + terms.drop(1)).joinToString("&") }
                 val affected = items.asSequence().filter {
                     SelectionTagPolicy.tagForTarget(it.targetName) == tagName &&
-                        store.keepTagCompleted(it.id) && cleanupOverlapsImportant(queries[at], it)
+                        store.keepTagCompleted(it.id) && (cleanupOverlapsImportant(query, it) ||
+                            (family != null && cleanupOverlapsImportant(family, it)))
                 }.map { it.id }.toList()
                 if (!store.invalidateKeepTagsForReset(session, affected)) {
                     complete(false, "解除前の保護記録を更新できなかったため、prev解除を実行しませんでした")
@@ -1568,8 +1576,9 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     }
     fun closePanel() {
         recoveryDialog?.dismiss(); recoveryDialog = null
+        val wasInputPending = inputPending
         stopContinuous()
-        if (inputPending) GoTextInputAccessibilityService.cancel()
+        if (wasInputPending) GoTextInputAccessibilityService.cancel()
         inputPending = false
         if (!readerCleanupMode) saveListScroll()
         panel?.let { try { manager.removeView(it) } catch (_: Exception) {} }
@@ -1711,11 +1720,34 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
      * focused small window are not proof. No fixed sleeps or polling.
      */
     fun showAfterGameForeground(cleanup: Boolean = false, launchGame: () -> Boolean): Boolean {
+        val session = store.currentSessionId
+        val cleanupItems = if (cleanup) readerCleanupStore.items() else emptyList()
+        return runAfterGameForeground(launchGame) {
+            if (store.currentSessionId == session) {
+                if (!cleanup) onImported()
+                else if (readerCleanupStore.items() == cleanupItems) showReaderCleanup()
+            }
+        }
+    }
+
+    fun startAutomationBatchAfterGameForeground(batchId: String, launchGame: () -> Boolean): Boolean {
+        val source = com.example.pokemonivreader.ReaderAutomationStore(app)
+        val session = store.currentSessionId
+        if (batchId.isBlank() || source.batchId != batchId || source.state != "ready") return false
+        return runAfterGameForeground(launchGame) {
+            if (source.batchId == batchId && source.state == "ready" && store.currentSessionId == session) {
+                startAutomationBatch()
+            }
+        }
+    }
+
+    private fun runAfterGameForeground(launchGame: () -> Boolean, action: () -> Unit): Boolean {
         if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(app)) return false
         hide()
-        launchGame()
+        if (!launchGame()) return false
+        val generation = continuousGeneration
         return foregroundRevealScheduler {
-            if (cleanup) showReaderCleanup() else onImported()
+            if (generation == continuousGeneration) action()
         }
     }
     private fun refresh(reload: Boolean = true) {
