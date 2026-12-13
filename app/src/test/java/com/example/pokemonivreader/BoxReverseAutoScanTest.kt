@@ -853,7 +853,7 @@ class BoxReverseAutoScanTest {
         assertEquals(false, doneResult?.second)
         assertTrue(doneResult?.first?.contains("#pendingタグも付けられませんでした") == true)
     }
-    private class PartialBoxPort : BoxReverseAutoScan.Port {
+    private open class PartialBoxPort : BoxReverseAutoScan.Port {
         var signature = CaptureGate.Signature(IntArray(400) { 0x44444444 })
         var rows = listOf(BoxGridCpReader.BoxRow(listOf(500, null, 300), 100))
         var recaptured = rows
@@ -933,7 +933,7 @@ class BoxReverseAutoScanTest {
         override fun openAppraisal(result: (Boolean) -> Unit) = result(false)
         override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) =
             error("unexpected capture")
-        override fun swipeRight(result: (Boolean) -> Unit) = error("unexpected swipe")
+        override fun swipeRight(result: (Boolean) -> Unit): Unit = error("unexpected swipe")
         override fun saveCheckpoint(state: BoxReverseAutoScan.ResumeState) { checkpoint = state }
         override fun hint(message: String) {}
     }
@@ -1237,6 +1237,42 @@ class BoxReverseAutoScanTest {
         advance(2_000)
         assertEquals(listOf(500), captures)
         assertEquals(true, completed)
+    }
+
+    @Test fun resumeWithSavedBadgeUsesExistingCachedBoxPlacementBeforeOpeningDetail() {
+        val cps = listOf(500, 400, 300, 290, 280, 270)
+        val capturedStatuses = mutableListOf<ShadowRecognizer.BoxEvidence?>()
+        val port = object : PartialBoxPort() {
+            override fun frame() = super.frame().copy(appraisal = taps > 0)
+            override fun swipeRight(result: (Boolean) -> Unit) = result(false)
+            override fun captureBoxDetail(
+                frame: ReaderAutoScan.Frame,
+                recordId: String,
+                cpOverride: Int?,
+                boxStatus: ShadowRecognizer.BoxEvidence?,
+                result: (OverlayIvProcessor.Outcome) -> Unit,
+            ) {
+                assertEquals(270, cpOverride)
+                capturedStatuses += boxStatus
+                result(OverlayIvProcessor.Outcome("ok", true))
+            }
+        }.apply {
+            cachedRows = cps.chunked(3).mapIndexed { row, values ->
+                BoxGridCpReader.BoxRow(values, 100 + row * 120)
+            }
+        }
+        val badge = BoxSlotStatus.Observation(270, emptySet(), BoxSlotStatus.PURIFIED)
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+        scan.start(BoxReverseAutoScan.ResumeState(cps, 5, 5, collectionComplete = true,
+            readSlots = (0..4).toSet(), slotStatuses = mapOf(5 to badge)))
+        advance(100)
+        assertEquals(1, port.cachedReads)
+        assertEquals(1, port.taps)
+        assertEquals(0, port.manualReads)
+        assertEquals(0, port.recaptures)
+        assertEquals(badge, port.checkpoint?.slotStatuses?.get(5))
+        advance(2_000)
+        assertEquals(listOf(ShadowRecognizer.BoxEvidence.PURIFIED), capturedStatuses)
     }
 
     @Test fun topAreaChangesWhileBoxViewportStableStillConfirmsBottomAndStartsIv() {

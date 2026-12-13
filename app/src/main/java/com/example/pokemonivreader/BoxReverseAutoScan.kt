@@ -321,6 +321,7 @@ internal class BoxReverseAutoScan(
     private var cpIndex = -1
     private var unboundedReverse = false
     private var checkingResumeTarget = false
+    private var checkedResumeViewport = false
     private var lastSavedLabel: String? = null
 
     private var recordId = java.util.UUID.randomUUID().toString()
@@ -829,6 +830,14 @@ internal class BoxReverseAutoScan(
                     return
                 }
                 if (checkingResumeTarget) {
+                    if (!frame.appraisal && !checkedResumeViewport && slotStatusEvidence.isNotEmpty()) {
+                        checkedResumeViewport = true
+                        restoreCollectionPosition(onCacheMiss = {
+                            stage = Stage.WAIT_DETAIL
+                            schedule(0)
+                        })
+                        return
+                    }
                     val expectedCp = collectedCps[cpIndex]
                     if (expectedCp != null) {
                         busy = true
@@ -1392,6 +1401,7 @@ internal class BoxReverseAutoScan(
     private fun restoreCollectionPosition(
         repairEmptyTailOnly: Boolean = false,
         fallbackGuide: String? = null,
+        onCacheMiss: (() -> Unit)? = null,
     ) {
         stage = Stage.READING_BOX_PAGE
         handler.postDelayed(captureTimeout, 20_000L)
@@ -1409,6 +1419,7 @@ internal class BoxReverseAutoScan(
             val ready = page != null && frame != null && currentFrame?.sameBoxViewport(frame) == true && offset != null &&
                 when {
                     repairEmptyTailOnly -> collector.canRepairEmptyTail(page.rows, offset)
+                    onCacheMiss != null -> collectionComplete && page.rows.flatMap { it.cps }.filterNotNull().distinct().size > 1
                     collectionComplete -> true
                     else -> collector.reachesTail(page.rows, offset) || collector.canRepairEmptyTail(page.rows, offset)
                 }
@@ -1426,6 +1437,8 @@ internal class BoxReverseAutoScan(
                 } else {
                     scrollFrom(matchedPage, matchedFrame)
                 }
+            } else if (onCacheMiss != null) {
+                onCacheMiss()
             } else {
                 reviewBoxCps(fallbackGuide ?: collectionPositionGuide())
             }
