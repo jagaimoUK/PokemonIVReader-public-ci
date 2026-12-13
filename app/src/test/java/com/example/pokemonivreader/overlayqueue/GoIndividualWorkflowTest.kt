@@ -1888,6 +1888,31 @@ class GoIndividualWorkflowTest {
   }
  }
 
+ @Test fun confirmedAppraisalExitDoesNotCutOffNextCandidateAtOldExitDeadline() {
+  val scene = list(2)
+  val p = strictPort(scene).apply { preset = GoIndividualChecks.RELAXED }
+  val result = mutableListOf<Boolean>()
+  val ivItem = item.copy(ivs = "12/12/2", requireUniqueIvMatch = true)
+  val wf = GoIndividualWorkflow(Handler(Looper.getMainLooper()), ivItem, search, p) { ok, _ -> result += ok }
+  wf.start(); tick(3)
+  p.scene = detail().copy(observedIvs = "12/11/2"); tick()
+  p.scene = detail().copy(menu = detailMenu); tick()
+  p.scene = scene; tick(2)
+  assertEquals(scene.cards[1].box, p.taps.last())
+  // The next appraisal may take long enough to cross the previous close budget.
+  p.scene = detail().copy(menu = detailMenu)
+  repeat(32) { tick() }
+  assertTrue(result.isEmpty())
+  assertTrue(p.entered.none { it.first == name })
+  p.scene = detail().copy(observedIvs = "12/12/2"); tick()
+  p.scene = detail().copy(menu = detailMenu); tick()
+  p.scene = scene; tick(2)
+  assertEquals(2, p.taps.count { it == scene.cards[1].box })
+  p.scene = detail(nick = "Other").copy(menu = detailMenu); tick()
+  assertEquals(listOf(search to item.search, name to item.nickname), p.entered)
+  wf.cancel()
+ }
+
  @Test fun knownCollisionUsesUniqueLiveIvMatchBeforeOpeningForName() {
   val scene = list(2)
   val p = strictPort(scene).apply { preset = GoIndividualChecks.RELAXED }

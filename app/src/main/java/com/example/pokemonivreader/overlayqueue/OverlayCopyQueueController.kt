@@ -2114,6 +2114,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         val previousHold = steps.indexOfFirst { progress.isHeld(it.cleanupProgressKey) }
         val important = store.items(id = session, filter = OverlayQueueStore.Filter.ALL).filter { it.nickname.isNotBlank() }
         val pendingCollisions = searchConflicts(important).rows.filterNot { store.keepTagCompleted(it.id) }
+        val blockedKeepIds = mutableSetOf<Long>()
         var nextIndex = if (previousHold < 0) index else minOf(index, previousHold)
         sequenceRunning = true
         val generation = continuousGeneration
@@ -2134,9 +2135,11 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 val key = row.cleanupProgressKey ?: continue
                 if (progress.isComplete(key)) continue
                 val liveQuery = row.automaticCleanup?.let { cleanupSourceScope(it).automatic }
-                if (liveQuery != null && important.any {
+                val blockedBy = if (liveQuery == null) emptyList() else important.filter {
                     !store.keepTagCompleted(it.id) && cleanupOverlapsImportant(liveQuery, it)
-                }) {
+                }
+                if (blockedBy.isNotEmpty()) {
+                    blockedBy.mapTo(blockedKeepIds) { it.id }
                     metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "cleanup_keeps_unverified")
                     if (!progress.hold(key)) {
                         stop("整理の保留を保存できませんでした")
@@ -2178,7 +2181,11 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             val firstPending = pendingCollisions.mapNotNull { itemPositions[it.id] }.minOrNull()
             cursor.moveTo(firstPending ?: held.firstOrNull() ?: steps.size, steps.size)
             saveFlow()
-            if (pendingCollisions.isNotEmpty()) {
+            if (blockedKeepIds.isNotEmpty()) {
+                refresh(reload = false)
+                setInputStatus("保護未確認の重要個体${blockedKeepIds.size}件に重なる整理を保留しました。" +
+                    "該当する個体の「検索 自動入力」で名前と保護タグを確認してから整理を再開できます。")
+            } else if (pendingCollisions.isNotEmpty()) {
                 refresh(reload = false)
                 setInputStatus("同じ検索条件の個体${pendingCollisions.size}件と整理${held.size}件を保留しました")
             } else if (held.isNotEmpty()) {
