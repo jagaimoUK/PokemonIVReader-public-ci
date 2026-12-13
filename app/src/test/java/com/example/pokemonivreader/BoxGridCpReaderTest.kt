@@ -266,6 +266,28 @@ class BoxGridCpReaderTest {
             BoxGridCpReader.missingSlots(occupied))
     }
 
+    @Test fun interpolatedRowIsDroppedOnlyWhenAllThreeSlotsAreProvenEmpty() {
+        val rows = listOf(
+            BoxGridCpReader.BoxRow(listOf(500, 400, 300), 100),
+            BoxGridCpReader.BoxRow(listOf(510, 410, 310), 300),
+            BoxGridCpReader.BoxRow(listOf(530, 430, 330), 700),
+        )
+        val bg = 0xffeeeeee.toInt()
+        val empty = BoxGridCpReader.withOccupiedSlots(rows, emptyList(), 900, 1000) { _, _ -> bg }
+        assertEquals(listOf(100, 300, 700), empty.map { it.centerY })
+        val occupied = BoxGridCpReader.withOccupiedSlots(rows, emptyList(), 900, 1000) { x, y ->
+            if (x in 100..188 && y in 557..632) 0xff553366.toInt() else bg
+        }
+        assertTrue(occupied.single { it.centerY == 500 }.knownOccupied(0))
+        val covered = BoxGridCpReader.withOccupiedSlots(
+            rows, emptyList(), 900, 1000, listOf(Rect(90, 538, 215, 640)),
+        ) { _, _ -> bg }
+        assertEquals(BoxGridCpReader.Occupancy.UNKNOWN, covered.single { it.centerY == 500 }.occupancy?.first())
+        val collector = BoxGridCpReader.Collector()
+        collector.appendPage(empty)
+        assertEquals(rows.flatMap { it.cps }, collector.flattenedCps())
+    }
+
     @Test fun smoothGradientDoesNotPopulateEmptyTrailingSlots() {
         val cp = listOf(501, 402, 303)
         for (count in 1..3) {
