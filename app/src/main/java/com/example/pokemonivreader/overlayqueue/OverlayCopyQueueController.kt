@@ -714,6 +714,16 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                     panel?.post { next() }
                 }
             }
+            if (directlyStarted) {
+                val affected = items.asSequence().filter {
+                    SelectionTagPolicy.tagForTarget(it.targetName) == tagName &&
+                        store.keepTagCompleted(it.id) && cleanupOverlapsImportant(queries[at], it)
+                }.map { it.id }.toList()
+                if (!store.invalidateKeepTagsForReset(session, affected)) {
+                    complete(false, "解除前の保護記録を更新できなかったため、prev解除を実行しませんでした")
+                    return
+                }
+            }
             if (!prevResetRequester(queries[at], complete))
                 complete(false, "ユーザー補助を有効にしてprev解除を再開してください")
         }

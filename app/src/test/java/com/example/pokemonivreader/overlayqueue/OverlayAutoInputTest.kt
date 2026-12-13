@@ -609,6 +609,25 @@ class OverlayAutoInputTest {
         assertEquals(0, store.progress().nicknameDone)
     }
 
+    @Test fun resetIntentInvalidatesOnlyAffectedKeepEvidenceAndPreservesReservations() {
+        store.importPairs(listOf(
+            OverlayPair("Oinkologne&female&cp1490&!shadow", "KeepOne", targetName = "パフュートン"),
+            OverlayPair("Mew&cp1000&!shadow", "KeepTwo", targetName = "ミュウ"),
+        ))
+        val session = store.currentSessionId
+        val (one, two) = store.items(id = session, filter = OverlayQueueStore.Filter.ALL)
+        store.recordKeepTag(one.id)
+        store.setWorkflowVerified(one.id, false, true)
+        assertTrue(store.reserveKeepTag(two.id, session))
+        assertTrue(store.recordKeepTagCompletion(two.id, session))
+        assertTrue(store.invalidateKeepTagsForReset(session, listOf(one.id)))
+        assertFalse(store.keepTagVerified(one.id))
+        assertFalse(store.keepTagCompleted(one.id))
+        assertFalse(store.workflowCompleted(one.id, false))
+        assertTrue(store.keepTagReserved(one.id, session))
+        assertTrue(store.keepTagCompleted(two.id))
+    }
+
     @Test fun unrelatedDuplicateNameConflictDoesNotBlockExactOinkologneInput() {
         val expected = "Oinkologne&female&0attack&3defense&3hp&cp1490&!shadow"
         store.importPairs(listOf(

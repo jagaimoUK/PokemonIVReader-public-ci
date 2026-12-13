@@ -44,6 +44,23 @@ class OverlayQueueStore(context: Context) :
         prefs.edit().remove(key).commit()
         return false
     }
+    /** A reset can mutate before reporting failure. Revoke affected completion
+     * evidence before dispatch, but keep possible writes reserved for protection. */
+    @Synchronized internal fun invalidateKeepTagsForReset(session: Long, ids: List<Long>): Boolean {
+        if (currentSessionId != session) return false
+        val affected = ids.distinct().filter(::keepTagCompleted)
+        if (affected.isEmpty()) return true
+        val edit = prefs.edit()
+        for (id in affected) {
+            edit.remove(keepTagKey(id, session))
+                .remove(keepTagCompletionKey(id, session))
+                .remove(verifiedKey(id, false))
+                .remove(completionKey(id, false))
+                .putBoolean(keepTagReservationKey(id, session), true)
+        }
+        return edit.commit()
+    }
+
     fun hasTagPlanV2(id: Long = currentSessionId): Boolean =
         id >= 0 && prefs.getBoolean("tag_plan_v2_$id", false)
 
