@@ -2046,6 +2046,38 @@ class BoxReverseAutoScanTest {
         assertEquals(attemptLogs.first().sessionId, stopEvent.sessionId)
     }
 
+    @Test fun recollectReportsNewVisibleGapsEvenWhenPreviousPlanHadNoneOrWasRepaired() {
+        for (oldMiddle in listOf(400, null)) {
+            val logs = mutableListOf<BoxReverseAutoScan.BoxAttemptLog>()
+            val port = object : PartialBoxPort() {
+                override fun recordBoxAttempt(attempt: BoxReverseAutoScan.BoxAttemptLog) { logs += attempt }
+            }
+            port.manualRows = listOf(
+                BoxGridCpReader.BoxRow(listOf(500, 400, 300), 100),
+                BoxGridCpReader.BoxRow(listOf(null, null, null), 300, occupiedCount = 3),
+                BoxGridCpReader.BoxRow(listOf(200, 150, 100), 500),
+            )
+            val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), port) { _, _ -> }
+            scan.start(BoxReverseAutoScan.ResumeState(
+                listOf(500, oldMiddle, 300), 2, 0, collectingCps = true,
+                collectionComplete = false, pendingPage = true,
+            ))
+            port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+            advance(100)
+            val attempt = logs.last { it.kind == "BOX_RECOLLECT" }
+            assertEquals(if (oldMiddle == null) "PARTIAL_OK" else "NO_PROGRESS", attempt.reason)
+            assertEquals(oldMiddle != null, attempt.failed)
+            assertTrue(attempt.trace.contains("onScreen=true"))
+            assertTrue(attempt.trace.contains(if (oldMiddle == null) "filled=1" else "filled=0"))
+            assertEquals(listOf(3, 4, 5), port.review!!.missing.map { it.index })
+            assertFalse(port.review!!.message!!.contains("含まれていません"))
+            assertEquals(listOf(500, 400, 300, null, null, null, 200, 150, 100), port.checkpoint!!.collectedCps)
+            assertEquals(1, port.manualReads)
+            assertEquals(0, port.recaptures + port.taps + port.scrolls)
+            scan.cancel()
+        }
+    }
+
     @Test fun manualRecollectReportsFailureReasonsAndPreservesKnownCps() {
         val main = Handler(Looper.getMainLooper())
         val sig = signature(0x22222222)
