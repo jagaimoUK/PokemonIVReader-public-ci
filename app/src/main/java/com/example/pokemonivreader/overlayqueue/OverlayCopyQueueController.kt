@@ -534,22 +534,60 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     private fun verifiedPrevCount(searches: List<String>, tagName: String): Int? =
         verifiedPrevQueries(searches, tagName)?.size
 
-    private fun independentCandidatesSafe(items: List<OverlayQueueStore.Item>, focusedItemId: Long? = null): Boolean {
-        val catalog = com.example.pokemonivreader.PokemonCatalog.get(app)
-        val conflict = items.filter { it.nickname.isNotBlank() }.groupBy { item ->
+    // Same query does not imply the same individual. Never use a CP bucket,
+    // a queue position or the intended nickname as proof of its identity.
+    private data class SearchConflicts(
+        val rows: List<OverlayQueueStore.Item>,
+        val canAppraise: Set<Long>,
+    ) {
+        val ids = rows.mapTo(hashSetOf()) { it.id }
+    }
+
+    private fun searchConflicts(items: Collection<OverlayQueueStore.Item>): SearchConflicts {
+        val catalog = PokemonCatalog.get(app)
+        val groups = items.filter { it.nickname.isNotBlank() }.groupBy { item ->
             val parts = OverlayGoSearch.normalize(item.search).split('&')
             val species = parts.first().trim()
             val identity = catalog.goSearchDexNumber(species, parts.drop(1))?.toString() ?: GoWorkflowPolicy.normalized(species)
             val filters = parts.drop(1).map(GoWorkflowPolicy::normalized).distinct().sorted()
             identity to filters
-        }.values.any { group ->
-            (focusedItemId == null || group.any { it.id == focusedItemId }) &&
-                group.map { SelectionTagPolicy.tagForTarget(it.targetName) to it.nickname }.distinct().size > 1
+        }.values
+        val conflicts = mutableListOf<OverlayQueueStore.Item>()
+        val canAppraise = mutableSetOf<Long>()
+        val ivPattern = Regex("[0-9]{1,2}/[0-9]{1,2}/[0-9]{1,2}")
+        for (group in groups) {
+            if (group.size < 2) continue
+            fun intent(item: OverlayQueueStore.Item) = SelectionTagPolicy.tagForTarget(item.targetName) to item.nickname
+            if (group.map(::intent).distinct().size == 1) continue
+            conflicts += group
+            val byIv = group.groupBy { item ->
+                item.ivs?.takeIf(ivPattern::matches)?.split('/')?.map { it.toInt() }
+                    ?.takeIf { values -> values.all { it in 0..15 } }
+            }
+            // An unknown IV could be any of the intended individuals.
+            if (null in byIv) continue
+            for (sameIv in byIv.values) {
+                if (sameIv.map(::intent).distinct().size == 1) sameIv.mapTo(canAppraise) { it.id }
+            }
         }
-        if (!conflict) return true
-        stopContinuous()
-        setInputStatus("同じ検索条件に異なる名前・タグの指定があり、実個体を識別できません。自動命名・タグ操作を停止しました")
-        return false
+        return SearchConflicts(conflicts, canAppraise)
+    }
+
+    private fun resetTouchesConflict(
+        step: OverlayQueuePresentation.Step,
+        conflicts: SearchConflicts,
+    ): Boolean {
+        if (conflicts.rows.isEmpty()) return false
+        // A regional alias or an unresolved localized family must not turn an
+        // overlapping reset into a different, apparently safe species.
+        val catalog = PokemonCatalog.get(app)
+        return step.prevSources.any { search ->
+            val query = OverlayCleanupSearch.prevReset(search) ?: return@any true
+            val terms = query.split('&')
+            val family = catalog.goSearchEvolutionFamilyToken(terms.first(), java.util.Locale.ENGLISH, terms.drop(1))
+            val scope = if (family == null) query else (listOf(family) + terms.drop(1)).joinToString("&")
+            conflicts.rows.any { cleanupOverlapsImportant(scope, it) }
+        }
     }
 
     private fun groupAlreadyTagged(
@@ -636,7 +674,11 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         val step = steps.getOrNull(index)?.takeIf { it.prevSources.isNotEmpty() } ?: return
         val session = store.currentSessionId
         val items = store.items(id = session, filter = OverlayQueueStore.Filter.ALL)
-        if (session < 0 || !tagPlanSafe() || !independentCandidatesSafe(items)) return
+        if (session < 0 || !tagPlanSafe()) return
+        if (resetTouchesConflict(step, searchConflicts(items))) {
+            setInputStatus("同じ検索条件の個体がいるため、このグループの前回タグ解除は保留しました")
+            return
+        }
         if (SelectionTagPolicy.isIndependentTarget(step.target) &&
             !independentTagsReady(items.filter { SelectionTagPolicy.isIndependentTarget(it.targetName) })) return
         if (step.prevSources.any { SelectionTagPolicy.ambiguousMankeySource(it, step.target) }) {
@@ -907,7 +949,9 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         }
         val items = store.items(id = session, filter = OverlayQueueStore.Filter.ALL)
         val olderPending = olderPendingKeepTags(session)
-        if (!independentCandidatesSafe(items)) return
+        val conflicts = searchConflicts(items)
+        val pendingConflicts = conflicts.rows.filterNot { store.keepTagCompleted(it.id) &&
+            store.workflowCompleted(it.id, true) && store.workflowCompleted(it.id, false) }
         if (!progress.getBoolean("grouped_prev_order_v3", false) || (session >= 0 && !tagPlanSafe())) {
             toast("旧方式の整理進捗を新方式へ自動移行できません。新しい厳選結果を取り込んでください")
             return
@@ -946,7 +990,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                     val key = prevGroupCheckpoint(session, groupIndex)
                     val saved = placement.getInt(key, 0)
                     if (queries != null && saved == queries.size) { nextStep++; continue }
-                    if (queries == null || groupAlreadyTagged(step, items, olderPending)) {
+                    if (queries == null || resetTouchesConflict(step, conflicts) || groupAlreadyTagged(step, items, olderPending)) {
                         skippedGroups++
                         nextStep++
                         continue
@@ -970,6 +1014,9 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 }
 
                 val item = checkNotNull(step.item)
+                // This legacy batch path does not prove a unique match across
+                // all candidates. Leave those rows for individual IV search.
+                if (item.id in conflicts.ids) { nextStep++; continue }
                 if (store.workflowVerified(item.id, true) &&
                     (item.nickname.isBlank() || store.workflowVerified(item.id, false))) {
                     nextStep++
@@ -1015,7 +1062,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 if (discardProgress.isComplete(key)) continue
                 val scope = cleanupSourceScope(discardQueries[index], consolidateFamily = false)
                 val batch = cleanupBatch(scope.automatic, batchId, GoSendWorkflow.Mode.READER_DISCARD)
-                if (batch == null) {
+                val base = batch?.let { OverlayCleanupSearch.overlapBase(it.query) }
+                if (batch == null || pendingConflicts.any { base == null || cleanupOverlapsImportant(base, it) }) {
                     GoAutomationMetrics(app).recordCleanupPreSearch("READER_DISCARD", "cleanup_protection_unavailable")
                     if (!discardProgress.hold(key)) {
                         stop("整理の保留を保存できませんでした")
@@ -1036,13 +1084,15 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             }
             val held = discardQueries.indices.count { discardProgress.isHeld(it.toString()) }
             val message = buildString {
-                if (held > 0)
+                if (pendingConflicts.isNotEmpty())
+                    append("同じ検索条件の個体${pendingConflicts.size}件を保留しました。整理保留${held}件。個体値で区別できる場合は「検索 自動入力」で再開できます")
+                else if (held > 0)
                     append("自動整理を終了しました。整理${held}件を保留しました")
                 else append("今回の厳選・send付与・お気に入り解除が完了しました。要確認個体は保持しています")
                 if (skippedGroups > 0) append("。未解除の前回タグが${skippedGroups}グループ残っています")
             }
             stop(message)
-            if (held == 0) finishOnSendResults(session, message)
+            if (held == 0 && pendingConflicts.isEmpty()) finishOnSendResults(session, message)
         }
         retryAction={startAutomationBatch()}
         inputPending = true
@@ -1064,7 +1114,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         if (session < 0 || !tagPlanSafe()) return
         val items = store.items(id = session, filter = OverlayQueueStore.Filter.ALL)
         val olderPending = olderPendingKeepTags(session)
-        if (!independentCandidatesSafe(items)) return
+        val conflicts = searchConflicts(items)
         val migrationConfirmed = placement.getBoolean("mankey_subprev_migrated_v1", false)
         val plan = mutableListOf<Triple<Int, OverlayQueuePresentation.Step, List<String>>>()
         var unverifiedGroups = 0
@@ -1074,7 +1124,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 step.prevSources.none { SelectionTagPolicy.ambiguousMankeySource(it, step.target) }
             val queries = if (safeTarget) verifiedPrevQueries(step.prevSources, SelectionTagPolicy.tagForTarget(step.target))
                 else null
-            if (queries == null) unverifiedGroups++ else plan.add(Triple(index, step, queries))
+            if (queries == null || resetTouchesConflict(step, conflicts)) unverifiedGroups++ else plan.add(Triple(index, step, queries))
         }
         val prefs = app.getSharedPreferences("overlay_import_prev_v1", Context.MODE_PRIVATE)
         val checkpointKey = "session_${session}_index_v2"
@@ -1908,8 +1958,17 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             requestManualInput(item, search) // No tag writes, including in old sessions.
             return
         }
-        if (!tagPlanSafe() ||
-            !independentCandidatesSafe(store.items(id = session, filter = OverlayQueueStore.Filter.ALL), item.id)) return
+        if (!tagPlanSafe()) return
+        val conflicts = searchConflicts(store.items(id = session, filter = OverlayQueueStore.Filter.ALL))
+        val collision = item.id in conflicts.ids
+        if (collision && (item.id !in conflicts.canAppraise || individualChecks == GoIndividualChecks.NONE ||
+                manualHandoffs || (directlyStarted && !search))) {
+            stopContinuous()
+            setInputStatus(if (item.id in conflicts.canAppraise)
+                "同じ検索条件です。「ゆるめ」または「厳しめ」の検索 自動入力から個体値を照合してください"
+            else "同じ検索条件で個体値が同じか不明のため、この個体の名前・タグを保留しました")
+            return
+        }
         if (SelectionTagPolicy.ambiguousMankeySource(item.search, item.targetName)) {
             setInputStatus("マンキー系統の進化先が不明のため処理を停止しました")
             return
@@ -1936,7 +1995,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         setInputStatus(null)
         refreshInputControls()
         var delivered = false
-        val accepted = individualRequester(item, target) { ok, message ->
+        val accepted = individualRequester(if (collision) item.copy(requireUniqueIvMatch = true) else item, target) { ok, message ->
             if (delivered || runGeneration != continuousGeneration) return@individualRequester
             delivered = true
             inputPending = false
@@ -1980,6 +2039,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     }
     /** Advance from verified individuals to the final cleanup section. */
     private fun continueWithNextStep(session: Long) {
+        val conflicts = searchConflicts(itemsById.values)
         while(cursor.position<steps.size) {
             val index=cursor.position
             val step=steps[index]
@@ -1988,10 +2048,16 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 (item.nickname.isBlank() || store.workflowCompleted(item.id,false))) {
                 cursor.next(steps.size);continue
             }
+            if (item != null && item.id in conflicts.ids &&
+                (item.id !in conflicts.canAppraise || individualChecks == GoIndividualChecks.NONE)) {
+                cursor.next(steps.size)
+                continue
+            }
             if (step.prevSources.isNotEmpty()) {
                 if (!tagPlanSafe()) return
                 if (prevGroupDone(index, step)) { cursor.next(steps.size); continue }
-                if (prevSequenceAuthorized && !groupAlreadyTagged(step, itemsById.values, olderPendingKeepTags(session)) &&
+                if (prevSequenceAuthorized && !resetTouchesConflict(step, conflicts) &&
+                    !groupAlreadyTagged(step, itemsById.values, olderPendingKeepTags(session)) &&
                     (placement.getBoolean("mankey_subprev_migrated_v1", false) ||
                         !SelectionTagPolicy.isIndependentTarget(step.target)) &&
                     verifiedPrevQueries(step.prevSources, SelectionTagPolicy.tagForTarget(step.target)) != null) {
@@ -2047,6 +2113,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         val progress = overlayCleanupProgress()
         val previousHold = steps.indexOfFirst { progress.isHeld(it.cleanupProgressKey) }
         val important = store.items(id = session, filter = OverlayQueueStore.Filter.ALL).filter { it.nickname.isNotBlank() }
+        val pendingCollisions = searchConflicts(important).rows.filterNot { store.keepTagCompleted(it.id) }
         var nextIndex = if (previousHold < 0) index else minOf(index, previousHold)
         sequenceRunning = true
         val generation = continuousGeneration
@@ -2108,9 +2175,13 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             retryAction = null
             stopContinuous()
             val held = steps.indices.filter { progress.isHeld(steps[it].cleanupProgressKey) }
-            cursor.moveTo(held.firstOrNull() ?: steps.size, steps.size)
+            val firstPending = pendingCollisions.mapNotNull { itemPositions[it.id] }.minOrNull()
+            cursor.moveTo(firstPending ?: held.firstOrNull() ?: steps.size, steps.size)
             saveFlow()
-            if (held.isNotEmpty()) {
+            if (pendingCollisions.isNotEmpty()) {
+                refresh(reload = false)
+                setInputStatus("同じ検索条件の個体${pendingCollisions.size}件と整理${held.size}件を保留しました")
+            } else if (held.isNotEmpty()) {
                 refresh(reload = false)
                 setInputStatus("自動整理を終了しました。整理${held.size}件を保留しました")
             } else finishOnSendResults(session, "自動整理とsendタグ・お気に入りの確認が完了しました")

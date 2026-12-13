@@ -637,6 +637,11 @@ internal class GoIndividualWorkflow(
         else -> false
     }
     fun start() {
+        if (item.requireUniqueIvMatch && (target != GoTextInputAccessibilityService.Target.SEARCH ||
+                checks == null || checks == GoIndividualChecks.NONE || item.ivs.isNullOrBlank())) {
+            finish(false, "同じ検索条件のため、個体値を照合できる検索から再開してください")
+            return
+        }
         if (verifyMutation && (target != GoTextInputAccessibilityService.Target.SEARCH ||
                 !GoSearchIntent.isIndividualQuery(item.search))) {
             finish(false, "名前・タグ操作の前に個体の検索式を照合してください")
@@ -1202,11 +1207,17 @@ internal class GoIndividualWorkflow(
         }
         val eligible = scene.cards.indices.filter { policy.eligibleCp(scene.cards[it].cp, cp) }
         if (eligible.isEmpty()) { finish(false, "検索結果のCPが対象CPと一致しません"); return }
+        // A single visible result may be another entry from the same query. Do not
+        // fall through to the relaxed singleton shortcut or add an appraisal.
+        if (item.requireUniqueIvMatch && !policy.needsIvs(eligible.size)) {
+            finish(false, "同じ検索条件の個体を一覧で区別できないため、名前とタグを保留しました")
+            return
+        }
         if (eligible.size > 1 && (!policy.needsIvs(eligible.size) || item.ivs.isNullOrBlank())) {
             finish(false, "複数候補を特定できません。Pokémon GOで対象個体を開いて手動設定から実行してください")
             return
         }
-        if (originalCandidates?.let { !GoWorkflowPolicy.sameResults(it, scene, compareLabels = false, allowUnknownCount = true) } == true) {
+        if (originalCandidates?.let { !GoWorkflowPolicy.sameResults(it, scene, compareLabels = item.requireUniqueIvMatch, allowUnknownCount = true) } == true) {
             finish(false, "個体値確認中に候補一覧が変わりました"); return
         }
         val index = if (eligible.size == 1) eligible.single() else eligible.firstOrNull { it >= candidateIndex }

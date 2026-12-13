@@ -1795,6 +1795,83 @@ class OverlayAutoInputTest {
         )
     }
 
+
+    private fun clickCollisionSearch(c: OverlayCopyQueueController, nickname: String) {
+        val list = c.javaClass.getDeclaredField("list").apply { isAccessible = true }
+            .get(c) as android.widget.ListView
+        val pos = (0 until list.adapter.count).first {
+            (list.adapter.getItem(it) as OverlayQueuePresentation.Step).item?.nickname == nickname
+        }
+        buttons(list.adapter.getView(pos, null, list)).single { it.text.toString() == "検索 自動入力" }.performClick()
+    }
+
+    @Test fun distinctExactIvCollisionRequiresLiveAppraisalAndProtectsOnlyRelatedPrev() {
+        store.importPairs(listOf(
+            OverlayPair("Quagsire&0attack&3defense&cp500", "One", "0/11/12", "ヌオー"),
+            OverlayPair("195&3defense&0attack&cp500", "Two", "0/12/12", "ヌオー"),
+            OverlayPair("Mew&cp600", "Other", "0/14/15", "ミュウ")
+        ))
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        c.goLocaleProvider = { java.util.Locale.ENGLISH }
+        c.goForegroundForPrev = { true }
+        val resets = mutableListOf<String>()
+        c.prevResetRequester = { query, done -> resets += query; done(true, "解除済み"); true }
+        val requests = mutableListOf<OverlayQueueStore.Item>()
+        c.individualRequester = { item, _, _ -> requests += item; true }
+        c.openPanel()
+        c.startPrevGroup(0)
+        drainNext()
+        assertTrue(resets.isEmpty())
+        c.startPrevPreparation()
+        drainNext()
+        assertEquals(listOf("Mew&#prev&!shadow&!Mewtwo"), resets)
+        clickCollisionSearch(c, "One")
+        assertTrue(requests.single().requireUniqueIvMatch)
+        assertEquals("0/11/12", requests.single().ivs)
+        assertEquals(0, store.progress().complete)
+    }
+
+    @Test fun sameExactIvWithDifferentIntentNeverDispatchesEvenWithZeroPadding() {
+        store.importPairs(listOf(
+            OverlayPair("Quagsire&cp500", "One", "0/11/12", "ヌオー"),
+            OverlayPair("195&cp500", "Two", "00/11/12", "ヌオー")
+        ))
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        c.individualRequester = { _, _, _ -> error("same exact IV cannot distinguish the target") }
+        c.openPanel()
+        clickCollisionSearch(c, "One")
+        assertEquals(0, store.progress().complete)
+    }
+
+    @Test fun collisionDoesNotAuthorizeRelatedDiscardOrPrevInReaderBatch() {
+        val source = com.example.pokemonivreader.ReaderAutomationStore(context)
+        source.beginReading()
+        val (nonce, digest) = source.prepare("synthetic-collision")
+        assertTrue(source.accept("""{
+            "format":"pokemoniv-automation-v1","nonce":"$nonce","digest":"$digest",
+            "keep":{"format":"pokemoniv-overlay-v2","items":[
+                {"search":"Quagsire&cp500","nickname":"One","ivs":"0/11/12","target_name":"ヌオー"},
+                {"search":"Quagsire&cp500","nickname":"Two","ivs":"0/11/12","target_name":"ヌオー"}
+            ]},
+            "discard":["Quagsire&0attack&3defense&4hp&cp600&!shadow",
+                       "Clefable&0attack&3defense&4hp&cp600&!shadow"]
+        }"""))
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        c.goLocaleProvider = { java.util.Locale.ENGLISH }
+        c.automationEntryRequester = { _, _, done -> done(true, "一覧"); true }
+        c.prevResetRequester = { _, _ -> error("unresolved previous tags must not be reset") }
+        c.sendLandingRequester = { error("a held item must not finish the batch") }
+        val sent = mutableListOf<String>()
+        c.cleanupRequester = { batch, _, done -> sent += batch.query; done(true, "完了"); true }
+        c.startAutomationBatch()
+        drainNext()
+        assertTrue(sent.single().startsWith("36&"))
+        assertEquals(0, store.progress().complete)
+        assertTrue(CleanupProgress(context.getSharedPreferences("automation_apply_v1", 0), "discard_v1").isHeld("0"))
+    }
 }
 
 

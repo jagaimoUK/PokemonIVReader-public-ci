@@ -1873,6 +1873,41 @@ class GoIndividualWorkflowTest {
     wf.cancel()
    }
   }
+
+ @Test fun knownSearchCollisionNeverTakesRelaxedSingletonShortcut() {
+  for (policy in listOf(GoIndividualChecks.RELAXED, GoIndividualChecks.NONE)) {
+   val p = strictPort(list()).apply { preset = policy; chained = true }
+   val result = mutableListOf<Boolean>()
+   val ivItem = item.copy(ivs = "12/12/2", requireUniqueIvMatch = true)
+   val wf = GoIndividualWorkflow(Handler(Looper.getMainLooper()), ivItem, search, p) { ok, _ -> result += ok }
+   wf.start(); tick(3)
+   assertEquals(listOf(false), result)
+   assertTrue(p.taps.isEmpty())
+   assertTrue(p.entered.none { it.first == name })
+   assertEquals(0, p.keepTagReservations)
+  }
+ }
+
+ @Test fun knownCollisionUsesUniqueLiveIvMatchBeforeOpeningForName() {
+  val scene = list(2)
+  val p = strictPort(scene).apply { preset = GoIndividualChecks.RELAXED }
+  val result = mutableListOf<Boolean>()
+  val ivItem = item.copy(ivs = "12/12/2", requireUniqueIvMatch = true)
+  val wf = GoIndividualWorkflow(Handler(Looper.getMainLooper()), ivItem, search, p) { ok, _ -> result += ok }
+  wf.start(); tick(3)
+  for (ivs in listOf("12/11/2", "12/12/2")) {
+   p.scene = detail().copy(observedIvs = ivs); tick()
+   p.scene = detail().copy(menu = detailMenu); tick()
+   p.scene = scene; tick(2)
+  }
+  assertEquals(scene.cards[1].box, p.taps.last())
+  assertEquals(2, p.taps.count { it == scene.cards[1].box })
+  assertTrue(p.entered.none { it.first == name })
+  p.scene = detail(nick = "Other").copy(menu = detailMenu); tick()
+  assertEquals(listOf(search to item.search, name to item.nickname), p.entered)
+  assertTrue(result.isEmpty())
+  wf.cancel()
+ }
 }
 
 
