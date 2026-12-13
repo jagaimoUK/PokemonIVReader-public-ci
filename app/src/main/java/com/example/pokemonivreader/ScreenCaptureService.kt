@@ -2013,8 +2013,9 @@ class ScreenCaptureService : Service() {
                 "mergedLines=${rawSpans.count { it > 1 }} positioned=${positionedCp.size} " +
                 "outside(L/R/Y)=$leftExcluded/$rightExcluded/${positionedCp.size - inGridBand.size} " +
                 "columnsAssigned:Kept(L/M/R)=$columnCounts"
+            val buttonTop = ((height * .84f).roundToInt() - ocrTop).coerceAtLeast(0)
             val rows = BoxGridCpReader.withOccupiedSlots(
-                recognizedRows, gridLines, r - l, ocrBottom - ocrTop, obscured,
+                recognizedRows, gridLines, r - l, ocrBottom - ocrTop, obscured, bottomButtonZoneY = buttonTop,
             ) { x, y -> scanBitmap.getPixel(l + x, y) }
             val occupancy = rows.lastOrNull()?.occupancy?.joinToString("/") { it.name } ?: "unknown"
             val fullLines = rawLines.map { line ->
@@ -2041,7 +2042,6 @@ class ScreenCaptureService : Service() {
                     tx to ty.coerceIn(t + 10f, (b + topPad).coerceAtMost(height - 10).toFloat())
                 }
                 val gridWidth = r - l
-                val buttonTop = ((height * .84f).roundToInt() - ocrTop).coerceAtLeast(0)
                 val visibleGrid = Rect(0, t - ocrTop, gridWidth, minOf(b - ocrTop, buttonTop))
                 val badgeReasons = mutableMapOf<BoxGridCpReader.Slot, BoxStatusBadge.Reason>()
                 val badgeScores = mutableListOf<String>()

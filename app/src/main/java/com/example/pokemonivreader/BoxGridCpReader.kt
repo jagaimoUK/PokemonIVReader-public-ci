@@ -286,6 +286,7 @@ internal object BoxGridCpReader {
         width: Int,
         height: Int,
         obscured: List<Rect> = emptyList(),
+        bottomButtonZoneY: Int = Int.MAX_VALUE,
         pixel: (Int, Int) -> Int,
     ): List<BoxRow> {
         if (width < 30 || height < 30) return rows
@@ -304,11 +305,32 @@ internal object BoxGridCpReader {
             )
             if (index < 0) anchors.add(updated) else anchors[index] = updated
         }
-        val sorted = anchors.sortedBy { it.centerY }
-        // A row between observed labels can be located using the row pitch measured in this image.
+        // The learned grid can be narrower than the actual BOX. A lone CP label on
+        // the sort button must not turn every real row interval into two slots.
+        val numeric = rows.filter { it.cps.count { cp -> cp != null } >= 2 }.sortedBy { it.centerY }
+        val intervals = numeric.zipWithNext { a, b -> b.centerY - a.centerY }
+            .filter { it in (columnWidth * .45f).toInt()..(columnWidth * 1.5f).toInt() }
+        val clusters = intervals.map { seed -> intervals.filter { abs(it - seed) <= labelRadius } }
+        val best = clusters.maxByOrNull { it.size }
+        val consensus = best?.takeIf { group ->
+            group.size >= 2 && clusters.none { other ->
+                other.size == group.size && abs(other.average() - group.average()) > labelRadius
+            }
+        }?.average()?.roundToInt()
+        val sorted = anchors.sortedBy { it.centerY }.filterNot { row ->
+            // Exclude only a lone label wedged too close to a corroborated CP row
+            // in the control band. Never discard a numeric or original OCR row.
+            consensus != null && row.centerY >= bottomButtonZoneY &&
+                row.cps.all { it == null } && row.occupancy?.count { it == Occupancy.OCCUPIED } == 1 &&
+                row.knownOccupied(2) && rows.none { it.centerY == row.centerY } &&
+                numeric.any { abs(it.centerY - row.centerY) < consensus - labelRadius }
+        }
         val gaps = sorted.zipWithNext { a, b -> b.centerY - a.centerY }
-        val pitch = gaps.filter { it in (columnWidth * .45f).toInt()..(columnWidth * 1.15f).toInt() }
-            .minOrNull()
+        // Keep the existing single-interval fallback for sparse pages (including
+        // genuine covered rows). Only widen the range with independent support.
+        val pitch = consensus ?: gaps.filter {
+            it in (columnWidth * .45f).toInt()..(columnWidth * 1.15f).toInt()
+        }.minOrNull()
         val candidates = sorted.toMutableList()
         if (pitch != null) {
             for ((index, gap) in gaps.withIndex()) {

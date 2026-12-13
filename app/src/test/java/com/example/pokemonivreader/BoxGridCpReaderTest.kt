@@ -266,6 +266,49 @@ class BoxGridCpReaderTest {
             BoxGridCpReader.missingSlots(occupied))
     }
 
+    @Test fun tallRowsIgnoreHalfPitchSortLabelAndPreserveUniqueScrollOverlap() {
+        val width = 1035
+        val height = 2246
+        val values = listOf(810, 810, 808, 807, 806, 805, 804, 803, 802, 801, 800, 799)
+        val centers = listOf(544, 985, 1426, 1867)
+        val lines = values.mapIndexed { index, cp ->
+            val y = centers[index / 3]
+            val x = index % 3 * 345 + 70
+            BoxGridCpReader.RecognizedLine("CP$cp", x, y - 12, x + 120, y + 12)
+        } + BoxGridCpReader.RecognizedLine("CP", 910, 2075, 980, 2099)
+        val elements = BoxGridCpReader.extractElementsFromLines(lines, width, height)
+        val rows = BoxGridCpReader.extractRowsFromElements(elements, width, height)
+        val visible = BoxGridCpReader.withOccupiedSlots(rows, lines, width, height,
+            listOf(Rect(0, 0, width, height)), bottomButtonZoneY = 1812) { _, _ -> error("covered") }
+        assertEquals(centers, visible.map { it.centerY })
+        assertEquals(values, visible.flatMap { it.cps })
+        val collector = BoxGridCpReader.Collector()
+        collector.appendPage(listOf(BoxGridCpReader.BoxRow(listOf(813, 812, 811), 100)) + rows.take(2))
+        assertEquals(2, collector.appendPage(visible, requireOverlap = true))
+        assertEquals(listOf(813, 812, 811) + values, collector.flattenedCps())
+        assertTrue(BoxGridCpReader.missingSlots(visible).isEmpty())
+    }
+
+    @Test fun tallGridPreservesObscuredMissingRowAndRealBottomEvidence() {
+        val rows = listOf(100, 541, 982, 1864).mapIndexed { i, y ->
+            BoxGridCpReader.BoxRow(listOf(710 - i, 610 - i, 510 - i), y)
+        }
+        val covered = listOf(Rect(0, 0, 1035, 2246))
+        val visible = BoxGridCpReader.withOccupiedSlots(rows, emptyList(), 1035, 2246, covered,
+            bottomButtonZoneY = 1812) { _, _ -> error("covered") }
+        assertEquals(listOf(100, 541, 982, 1423, 1864), visible.map { it.centerY })
+        assertEquals(3, BoxGridCpReader.missingSlots(visible).size)
+        val actualLabel = BoxGridCpReader.RecognizedLine("CP", 40, 1854, 85, 1874)
+        val labeled = BoxGridCpReader.withOccupiedSlots(rows.take(3) + visible[3].copy(cps = listOf(510, 410, 310)),
+            listOf(actualLabel), 1035, 2246, covered, bottomButtonZoneY = 1812) { _, _ -> error("covered") }
+        assertEquals(1864, labeled.last().centerY)
+        assertTrue(labeled.last().knownOccupied(0))
+        val partial = BoxGridCpReader.BoxRow(listOf(null, null, 205), 2085)
+        val numeric = BoxGridCpReader.withOccupiedSlots(rows + partial, emptyList(), 1035, 2246, covered,
+            bottomButtonZoneY = 1812) { _, _ -> error("covered") }
+        assertEquals(205, numeric.last().cps[2])
+    }
+
     @Test fun interpolatedRowIsDroppedOnlyWhenAllThreeSlotsAreProvenEmpty() {
         val rows = listOf(
             BoxGridCpReader.BoxRow(listOf(500, 400, 300), 100),
