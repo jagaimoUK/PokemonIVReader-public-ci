@@ -1375,6 +1375,94 @@ class OverlayAutoInputTest {
         assertEquals(0, store.progress().complete)
     }
 
+    @Test fun verifiedMissingDexCleanupResumesOnlyTheKnownUnambiguousSource() {
+        val session = store.importPairs(listOf(
+            OverlayPair("Ditto&cp500&!shadow&!purified", "Keeper"),
+            OverlayPair("Mew&cp550", "Other"),
+            OverlayPair("SyntheticUnknown&cp600", "Unknown"),
+        ))
+        val (ditto, other, unknown) = items()
+        store.recordKeepTag(other.id)
+        store.recordKeepTag(unknown.id)
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        val calls = mutableListOf<String>()
+        c.cleanupRequester = { batch, _, done ->
+            calls += checkNotNull(batch.protectedQuery)
+            done(true, "確認済み")
+            true
+        }
+        c.sendLandingRequester = { error("An unknown source must stay pending") }
+        c.openPanel()
+        val list = c.javaClass.getDeclaredField("list").apply { isAccessible = true }.get(c) as android.widget.ListView
+        fun resume() {
+            val first = (0 until list.adapter.count).first {
+                (list.adapter.getItem(it) as OverlayQueuePresentation.Step).expression != null
+            }
+            buttons(list.adapter.getView(first, null, list))
+                .single { it.text.toString().startsWith("自動整理") }.performClick()
+            drainNext()
+        }
+        resume()
+        assertEquals("+Mew", calls.single().substringBefore('&'))
+        assertTrue(store.reserveKeepTag(ditto.id, session))
+        assertTrue(store.recordKeepTagCompletion(ditto.id, session))
+        resume()
+        val terms = calls.last().split('&')
+        assertEquals("132", terms.first())
+        assertTrue(terms.containsAll(SelectionTagPolicy.cleanupGuards + listOf("!shadow", "!purified")))
+        resume()
+        assertEquals(2, calls.size)
+        assertEquals("Ditto&cp500&!shadow&!purified", items().first().search)
+        val status = c.javaClass.getDeclaredField("inputStatus").apply { isAccessible = true }.get(c) as android.widget.TextView
+        assertTrue(status.text.contains("種名・図鑑番号・対象範囲が不明：1件"))
+    }
+
+    @Test fun missingDexSupplementCannotAuthorizePrevOrInventForms() {
+        val catalog = com.example.pokemonivreader.PokemonCatalog.get(context)
+        assertNull(catalog.goSearchDexNumber("Ditto"))
+        assertNull(CleanupOverlapScope.parse("Ditto&!shadow", catalog))
+        assertNull(catalog.missingCleanupDex("Minior", emptyList()))
+        assertNull(catalog.missingCleanupDex("Basculegion", listOf("male")))
+        assertNull(catalog.missingCleanupDex("Ditto", listOf("alola")))
+        assertNull(catalog.missingCleanupDex("Ditto (Shadow)", emptyList()))
+        assertNull(catalog.missingCleanupDex("Flabébé", emptyList()))
+        assertNull(CleanupOverlapScope.parse("+Ditto&!shadow", catalog, allowSupplement = true))
+        assertNull(CleanupOverlapScope.parse("Ditto&shadow&purified", catalog, allowSupplement = true))
+        assertNull(CleanupOverlapScope.parse("Ditto&unsupported", catalog, allowSupplement = true))
+    }
+
+    @Test fun readerDiscardMissingDexPreservesExactIvCpAndGuards() {
+        val source = com.example.pokemonivreader.ReaderAutomationStore(context)
+        source.beginReading()
+        val (nonce, digest) = source.prepare("synthetic-legacy")
+        assertTrue(source.accept("""{
+            "format":"pokemoniv-automation-v1","nonce":"$nonce","digest":"$digest",
+            "keep":{"format":"pokemoniv-overlay-v2","items":[]},
+            "discard":["メタモン&0attack&3defense&4hp&cp600&!shadow&!purified",
+                       "Ditto&0attack&3defense&cp600&!shadow",
+                       "Minior&0attack&3defense&4hp&cp600&!shadow"]
+        }"""))
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        c.automationEntryRequester = { _, _, done -> done(true, "一覧"); true }
+        c.sendLandingRequester = { error("Unresolved form or absent IV bucket must stay held") }
+        val queries = mutableListOf<String>()
+        c.cleanupRequester = { batch, _, done ->
+            queries += checkNotNull(batch.protectedQuery)
+            done(true, "確認済み")
+            true
+        }
+        c.startAutomationBatch()
+        drainNext()
+        assertEquals(listOf("132&0attack&3defense&4hp&cp600&!shadow&!purified&" +
+            SelectionTagPolicy.cleanupGuards.joinToString("&")), queries)
+        val progress = CleanupProgress(context.getSharedPreferences("automation_apply_v1", 0), "discard_v1")
+        assertTrue(progress.isComplete("0"))
+        assertTrue(progress.isHeld("1"))
+        assertTrue(progress.isHeld("2"))
+    }
+
     @Test fun pendingCleanupSurvivesReopenAndDoesNotRepeatAnAlreadyCompletedLaterRow() {
         val session = store.importPairs(listOf(
             OverlayPair("SyntheticMissingForm&cp500", "AFirst"),

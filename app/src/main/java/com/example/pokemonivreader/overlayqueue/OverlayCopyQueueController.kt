@@ -811,6 +811,11 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         // Names can also match GO nicknames. Use the exact number for automatic
         // tag/favorite edits. An existing positive number needs no catalog lookup.
         val dex = rawToken.toIntOrNull()?.takeIf { it > 0 } ?: catalog.goSearchDexNumber(rawToken, filters)
+            ?: catalog.missingCleanupDex(rawToken, filters)?.takeIf {
+                // Only newly resolved exact sources. Do not widen unsupported or
+                // contradictory filters that were previously held.
+                CleanupOverlapScope.parse(expression, catalog, allowSupplement = true) != null
+            }
         val extraFilters = filters + catalog.cleanupSourceRegionalFilters(dex, filters)
         return CleanupScope(
             (listOf(token) + extraFilters).distinctBy { it.lowercase(java.util.Locale.ROOT) }.joinToString("&"),
@@ -827,14 +832,25 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         return SelectionTagPolicy.cleanupSearchWithGuards(query, transferGuards + exclusions)
     }
 
+    private fun heldCleanupMessage(held: Int, unresolvedSpecies: Int) = buildString {
+        append("整理${held}件を保留しました。")
+        if (unresolvedSpecies > 0) append("種名・図鑑番号・対象範囲が不明：${unresolvedSpecies}件。")
+        if (held > unresolvedSpecies) append("検索条件・保護条件が不足または競合：${held - unresolvedSpecies}件。")
+        append("検索式を確認し、必要なら厳選結果を再取り込みしてください。")
+    }
+
     private fun cleanupBatch(query: String?, batchId: String, mode: GoSendWorkflow.Mode) =
         query?.let { GoSendWorkflow.Batch(it, batchId, true, mode) }?.takeIf { it.protectedQuery != null }
 
-    private fun cleanupOverlapsImportant(query: String, item: OverlayQueueStore.Item): Boolean {
+    // Prev-reset checks keep the original conservative catalog, even when an
+    // ordinary species number is available for the automatic cleanup stage.
+    private fun cleanupOverlapsImportant(
+        query: String, item: OverlayQueueStore.Item, allowSupplement: Boolean = false,
+    ): Boolean {
         val catalog = PokemonCatalog.get(app)
-        val cleanup = CleanupOverlapScope.parse(query, catalog) ?: return true
+        val cleanup = CleanupOverlapScope.parse(query, catalog, allowSupplement) ?: return true
         val importantBase = OverlayCleanupSearch.overlapBase(item.search) ?: return true
-        val important = CleanupOverlapScope.parse(importantBase, catalog) ?: return true
+        val important = CleanupOverlapScope.parse(importantBase, catalog, allowSupplement) ?: return true
         return cleanup.overlaps(important)
     }
 
@@ -960,6 +976,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         val discardQueries by lazy { source.discards() }
         val discardProgress = CleanupProgress(progress, "discard_v1")
         var nextDiscard = 0
+        var unresolvedSpecies = 0
         val migrationConfirmed = placement.getBoolean("mankey_subprev_migrated_v1", false)
         val orderedPlan = taggedSteps(items).withIndex().filter {
             it.value.prevSources.isNotEmpty() || it.value.item != null
@@ -1064,7 +1081,10 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 val scope = cleanupSourceScope(discardQueries[index], consolidateFamily = false)
                 val batch = cleanupBatch(scope.automatic, batchId, GoSendWorkflow.Mode.READER_DISCARD)
                 val base = batch?.let { OverlayCleanupSearch.overlapBase(it.query) }
-                if (batch == null || pendingConflicts.any { base == null || cleanupOverlapsImportant(base, it) }) {
+                if (batch == null || pendingConflicts.any {
+                        base == null || cleanupOverlapsImportant(base, it, allowSupplement = true)
+                    }) {
+                    if (scope.automatic == null) unresolvedSpecies++
                     GoAutomationMetrics(app).recordCleanupPreSearch("READER_DISCARD", "cleanup_protection_unavailable")
                     if (!discardProgress.hold(key)) {
                         stop("整理の保留を保存できませんでした")
@@ -1088,7 +1108,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 if (pendingConflicts.isNotEmpty())
                     append("同じ検索条件の個体${pendingConflicts.size}件を保留しました。整理保留${held}件。個体値で区別できる場合は「検索 自動入力」で再開できます")
                 else if (held > 0)
-                    append("自動整理を終了しました。整理${held}件を保留しました")
+                    append(heldCleanupMessage(held, unresolvedSpecies))
                 else append("今回の厳選・send付与・お気に入り解除が完了しました。要確認個体は保持しています")
                 if (skippedGroups > 0) append("。未解除の前回タグが${skippedGroups}グループ残っています")
             }
@@ -2137,6 +2157,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         val important = store.items(id = session, filter = OverlayQueueStore.Filter.ALL).filter { it.nickname.isNotBlank() }
         val pendingCollisions = searchConflicts(important).rows.filterNot { store.keepTagCompleted(it.id) }
         val blockedKeepIds = mutableSetOf<Long>()
+        var unresolvedSpecies = 0
         var nextIndex = if (previousHold < 0) index else minOf(index, previousHold)
         sequenceRunning = true
         val generation = continuousGeneration
@@ -2158,7 +2179,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 if (progress.isComplete(key)) continue
                 val liveQuery = row.automaticCleanup?.let { cleanupSourceScope(it).automatic }
                 val blockedBy = if (liveQuery == null) emptyList() else important.filter {
-                    !store.keepTagCompleted(it.id) && cleanupOverlapsImportant(liveQuery, it)
+                    !store.keepTagCompleted(it.id) && cleanupOverlapsImportant(liveQuery, it, allowSupplement = true)
                 }
                 if (blockedBy.isNotEmpty()) {
                     blockedBy.mapTo(blockedKeepIds) { it.id }
@@ -2171,6 +2192,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 }
                 val batch = cleanupBatch(liveQuery, batchId, GoSendWorkflow.Mode.OVERLAY_CLEANUP)
                 if (batch == null) {
+                    if (liveQuery == null) unresolvedSpecies++
                     metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "cleanup_protection_unavailable")
                     if (!progress.hold(key)) {
                         stop("整理の保留を保存できませんでした")
@@ -2216,7 +2238,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 setInputStatus("同じ検索条件の個体${pendingCollisions.size}件と整理${held.size}件を保留しました")
             } else if (held.isNotEmpty()) {
                 refresh(reload = false)
-                setInputStatus("自動整理を終了しました。整理${held.size}件を保留しました")
+                setInputStatus(heldCleanupMessage(held.size, unresolvedSpecies))
             } else finishOnSendResults(session, "自動整理とsendタグ・お気に入りの確認が完了しました")
         }
         retryAction = { requestCommand(step, index) }
