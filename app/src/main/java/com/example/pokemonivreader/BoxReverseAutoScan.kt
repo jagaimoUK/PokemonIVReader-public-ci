@@ -1819,17 +1819,15 @@ internal class BoxReverseAutoScan(
             val latest = page.frame ?: port.frame()
 
             fun finishManualPage(finalPage: BoxPageResult, offset: Int) {
-                val anyTargetOnScreen = missingBeforeIndices.any { idx ->
-                    val r = idx / 3 - offset
-                    r in finalPage.rows.indices
-                }
+                fun onPage(index: Int) = index / 3 - offset in finalPage.rows.indices
+                val priorTargetOnScreen = missingBeforeIndices.any(::onPage)
                 val corrections = collector.repairPageWithCorrections(
                     finalPage.rows,
                     offset,
                     allowOverrideOccupied = true,
                     // A page without the requested gap is not a reason to
                     // rewrite already known CPs in a possibly damaged plan.
-                    overwriteConflicts = before == 0 || anyTargetOnScreen,
+                    overwriteConflicts = before == 0 || priorTargetOnScreen,
                 )
                 if (corrections.isNotEmpty()) {
                     addAttemptStep(
@@ -1839,18 +1837,21 @@ internal class BoxReverseAutoScan(
                 reviewAfterUnplacedPage = false
                 sameTailPageStreak = 0
                 usePage(finalPage, latest, offset)
-                val remaining = unresolvedMissingCount()
-                val filled = (before - remaining).coerceAtLeast(0)
+                // Recollection can extend the plan. Count actual fills separately
+                // from new gaps, without letting new targets authorize overwrites.
+                val missingAfter = collectedCps.indices.filter { collectedCps[it] == null && it !in excludedSlots }
+                val remaining = missingAfter.size
+                val filled = missingBeforeIndices.count { collectedCps.getOrNull(it) != null }
+                val anyTargetOnScreen = priorTargetOnScreen || missingAfter.any(::onPage)
                 val correctedCount = corrections.size
                 val resultReason = when {
-                    (filled > 0 || correctedCount > 0) && remaining == 0 -> "OK"
+                    remaining == 0 -> "OK"
                     filled > 0 || correctedCount > 0 -> "PARTIAL_OK"
-                    !anyTargetOnScreen && before > 0 -> "TARGET_NOT_VISIBLE"
-                    before > 0 -> "NO_PROGRESS"
-                    else -> "OK"
+                    !anyTargetOnScreen -> "TARGET_NOT_VISIBLE"
+                    else -> "NO_PROGRESS"
                 }
                 addAttemptStep("recollect offset=$offset filled=$filled corrected=$correctedCount missing=$before->$remaining onScreen=$anyTargetOnScreen result=$resultReason")
-                emitAttempt("BOX_RECOLLECT", Stage.READING_BOX_PAGE, resultReason, failed = filled == 0 && correctedCount == 0 && before > 0)
+                emitAttempt("BOX_RECOLLECT", Stage.READING_BOX_PAGE, resultReason, failed = filled == 0 && correctedCount == 0 && remaining > 0)
                 if (checkingBottom && collector.reachesTail(finalPage.rows, offset)) {
                     checkingBottom = false
                     collectionComplete = true
@@ -1878,9 +1879,10 @@ internal class BoxReverseAutoScan(
                             listOfNotNull(prefixMsg, "未認識のCPはありません。収集を続けるか、個体値読み取りを開始できます。").joinToString("\n")
                         filled > 0 || correctedCount > 0 ->
                             listOfNotNull(prefixMsg, if (remaining > 0) "残りの赤枠を表示して再読み取りできます。" else null).joinToString("\n")
+                        remaining == 0 -> "未認識のCPはありません。"
                         !anyTargetOnScreen ->
                             "表示中の範囲に対象の未認識枠が含まれていません。\n" +
-                                missingTargetGuide(missingBeforeIndices, offset, finalPage.rows.size) +
+                                missingTargetGuide(missingAfter, offset, finalPage.rows.size) +
                                 "\nミニマップの目印周辺を表示して「この画面を再読み取り」を押してください。"
                         else ->
                             "対象枠のCPを読み取れませんでした（拡大・補正後も未認識）。通知や重なりを外すか少し動かして「この画面を再読み取り」、または「CP手入力」を行ってください。"
