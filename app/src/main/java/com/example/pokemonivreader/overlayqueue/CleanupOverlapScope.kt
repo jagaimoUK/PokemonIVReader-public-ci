@@ -24,7 +24,7 @@ internal class CleanupOverlapScope private constructor(
         // conservative overlap estimate; keep them unchanged in the actual query.
         private val narrowOnly = Regex("(?:cp(?:[0-9]{1,5}(?:-[0-9]{0,5})?|-[0-9]{1,5})|[0-4](?:-[0-4])?(?:attack|defense|hp)|[0-4]\\*|favorite)")
 
-        fun parse(query: String, catalog: PokemonCatalog): CleanupOverlapScope? {
+        fun parse(query: String, catalog: PokemonCatalog, allowSupplement: Boolean = false): CleanupOverlapScope? {
             if (query.any { it in ",;:|\r\n" }) return null
             val terms = query.split('&').map(String::trim)
             val filters = terms.drop(1).map { it.lowercase(Locale.ROOT) }.toSet()
@@ -43,7 +43,10 @@ internal class CleanupOverlapScope private constructor(
             val regions = candidates(regional + "ordinary") ?: return null
             candidates(genders) ?: return null
             candidates(sizes + "ordinary") ?: return null
-            val dexes = catalog.goSearchCleanupDexScope(terms.first()) ?: return null
+            val dexes = catalog.goSearchCleanupDexScope(terms.first()) ?: run {
+                if (!allowSupplement) return null
+                setOf(catalog.missingCleanupScope(terms.first(), terms.drop(1)) ?: return null)
+            }
             return CleanupOverlapScope(dexes, statuses, regions)
         }
     }

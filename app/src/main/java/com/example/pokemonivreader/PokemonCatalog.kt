@@ -137,6 +137,25 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
         return matches.filter { it.gender == expectedGender }.map { dexById[it.id] }.distinct().singleOrNull()
     }
 
+    /** Fill only a missing ordinary source number. Never infer a form or expand it to a family. */
+    internal fun missingCleanupDex(token: String, filters: List<String>): Int? {
+        if (filters.any { it.trim().lowercase(java.util.Locale.ROOT) in setOf("alola", "galar", "hisui", "paldea") })
+            return null
+        val name = token.trim()
+        val source = goSearchSpeciesMatches(name).singleOrNull() ?: return null
+        if (source.id in dexById || source.form != "normal") return null
+        val (number, ja, en) = cleanupSupplement[source.id] ?: return null
+        if (number in knownDexNumbers || source.japanese != ja || source.englishNames.firstOrNull() != en)
+            return null
+        return number.takeIf { name == ja || name.equals(en, true) }
+    }
+
+    internal fun missingCleanupScope(token: String, filters: List<String>): Int? {
+        val numeric = token.toIntOrNull() ?: return missingCleanupDex(token, filters)
+        val source = cleanupSupplement.values.singleOrNull { it.first == numeric } ?: return null
+        return missingCleanupDex(source.second, filters)
+    }
+
     private fun goSearchSpeciesMatches(name: String): List<Species> {
         val english = normalizeEnglish(name)
         val japanese = normalize(name)
@@ -620,6 +639,66 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
     }
 
     companion object {
+        // Cleanup-only supplement for bundled rows skipped by the released-battle-species feed.
+        // PokeAPI/pokeapi@8ad646541e6b13fd4a51734ea7444bfd4da224be, data/v2/csv:
+        // pokemon_species_names (JA 11 + EN 9 exact same unique ID), one pokemon, one
+        // pokemon_forms row, normal local form only. No display qualifiers or ':'.
+        private val cleanupSupplement = mapOf(
+            "archaludon" to Triple(1018, "ブリジュラス", "Archaludon"),
+            "arctovish" to Triple(883, "ウオチルドン", "Arctovish"),
+            "arctozolt" to Triple(881, "パッチルドン", "Arctozolt"),
+            "brutebonnet" to Triple(986, "アラブルタケ", "Brute Bonnet"),
+            "capsakid" to Triple(951, "カプサイジ", "Capsakid"),
+            "chewtle" to Triple(833, "カムカメ", "Chewtle"),
+            "chi_yu" to Triple(1004, "イーユイ", "Chi-Yu"),
+            "chien_pao" to Triple(1002, "パオジアン", "Chien-Pao"),
+            "cosmoem" to Triple(790, "コスモウム", "Cosmoem"),
+            "cosmog" to Triple(789, "コスモッグ", "Cosmog"),
+            "cufant" to Triple(878, "ゾウドウ", "Cufant"),
+            "cyclizar" to Triple(967, "モトトカゲ", "Cyclizar"),
+            "ditto" to Triple(132, "メタモン", "Ditto"),
+            "dracovish" to Triple(882, "ウオノラゴン", "Dracovish"),
+            "dracozolt" to Triple(880, "パッチラゴン", "Dracozolt"),
+            "farigiraf" to Triple(981, "リキキリン", "Farigiraf"),
+            "fezandipiti" to Triple(1016, "キチキギス", "Fezandipiti"),
+            "finizen" to Triple(963, "ナミイルカ", "Finizen"),
+            "fluttermane" to Triple(987, "ハバタクカミ", "Flutter Mane"),
+            "glastrier" to Triple(896, "ブリザポス", "Glastrier"),
+            "gouging_fire" to Triple(1020, "ウガツホムラ", "Gouging Fire"),
+            "greattusk" to Triple(984, "イダイナキバ", "Great Tusk"),
+            "iron_boulder" to Triple(1022, "テツノイワオ", "Iron Boulder"),
+            "iron_crown" to Triple(1023, "テツノカシラ", "Iron Crown"),
+            "iron_leaves" to Triple(1010, "テツノイサハ", "Iron Leaves"),
+            "ironbundle" to Triple(991, "テツノツツミ", "Iron Bundle"),
+            "ironhands" to Triple(992, "テツノカイナ", "Iron Hands"),
+            "ironjugulis" to Triple(993, "テツノコウベ", "Iron Jugulis"),
+            "ironmoth" to Triple(994, "テツノドクガ", "Iron Moth"),
+            "ironthorns" to Triple(995, "テツノイバラ", "Iron Thorns"),
+            "irontreads" to Triple(990, "テツノワダチ", "Iron Treads"),
+            "ironvaliant" to Triple(1006, "テツノブジン", "Iron Valiant"),
+            "manaphy" to Triple(490, "マナフィ", "Manaphy"),
+            "milcery" to Triple(868, "マホミル", "Milcery"),
+            "munkidori" to Triple(1015, "マシマシラ", "Munkidori"),
+            "okidogi" to Triple(1014, "イイネイヌ", "Okidogi"),
+            "pecharunt" to Triple(1025, "モモワロウ", "Pecharunt"),
+            "phione" to Triple(489, "フィオネ", "Phione"),
+            "pincurchin" to Triple(871, "バチンウニ", "Pincurchin"),
+            "pyukumuku" to Triple(771, "ナマコブシ", "Pyukumuku"),
+            "rabsca" to Triple(954, "ベラカス", "Rabsca"),
+            "raging_bolt" to Triple(1021, "タケルライコ", "Raging Bolt"),
+            "rellor" to Triple(953, "シガロコ", "Rellor"),
+            "roaringmoon" to Triple(1005, "トドロクツキ", "Roaring Moon"),
+            "sandyshocks" to Triple(989, "スナノケガワ", "Sandy Shocks"),
+            "screamtail" to Triple(985, "サケブシッポ", "Scream Tail"),
+            "shedinja" to Triple(292, "ヌケニン", "Shedinja"),
+            "slitherwing" to Triple(988, "チヲハウハネ", "Slither Wing"),
+            "spectrier" to Triple(897, "レイスポス", "Spectrier"),
+            "ting_lu" to Triple(1003, "ディンルー", "Ting-Lu"),
+            "veluza" to Triple(976, "ミガルーサ", "Veluza"),
+            "walking_wake" to Triple(1009, "ウネルミナモ", "Walking Wake"),
+            "wo_chien" to Triple(1001, "チオンジェン", "Wo-Chien"),
+        )
+
         @Volatile private var cached: PokemonCatalog? = null
         fun get(context: Context): PokemonCatalog = cached ?: synchronized(this) {
             cached ?: PokemonCatalog(context.applicationContext).also { cached = it }

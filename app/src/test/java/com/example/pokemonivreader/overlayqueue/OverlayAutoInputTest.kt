@@ -416,6 +416,124 @@ class OverlayAutoInputTest {
     }
     private fun drainNext() = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
 
+
+    private fun overlayList() = controller!!.javaClass.getDeclaredField("list").apply { isAccessible = true }
+        .get(controller) as android.widget.ListView
+
+    private fun overlayStatus() = (controller!!.javaClass.getDeclaredField("inputStatus").apply { isAccessible = true }
+        .get(controller) as android.widget.TextView).text.toString()
+
+    @Test fun failedMidQueueSearchKeepsRowActionsInSyncUntilExplicitBack() {
+        val (calls, callbacks) = startContinuous(1)
+        val queue = overlayList()
+        fun at(index: Int) = queue.adapter.getItem(index) as OverlayQueuePresentation.Step
+        fun row(index: Int) = buttons(queue.adapter.getView(index, null, queue))
+        val ids = items().map { it.id }
+        callbacks.single()(false, "中止")
+        drainNext()
+        assertEquals(ids[1], at(0).item?.id)
+        val retry = row(0).single { it.text == "検索 自動入力" }
+        assertTrue(retry.isEnabled)
+        retry.performClick()
+        assertEquals(listOf(ids[1], ids[1]), calls.map { it.first })
+        assertTrue(overlayStatus().contains("検索中"))
+        retry.performClick()
+        assertEquals(2, calls.size)
+        buttons(panel()!!).single { it.text == "停止" }.performClick()
+        assertTrue(overlayStatus().contains("停止"))
+        callbacks.last()(true, "停止後の遅延完了")
+        drainNext()
+        assertEquals(0, store.progress().complete)
+        assertEquals(ids[1], at(0).item?.id)
+        val back = buttons(panel()!!).single { it.text == "戻る" }
+        repeat(2) { back.performClick() }
+        assertEquals(ids[0], at(0).item?.id)
+        row(0).single { it.text == "検索 自動入力" }.performClick()
+        assertEquals(listOf(ids[1], ids[1], ids[0]), calls.map { it.first })
+    }
+
+    @Test fun failedLaterPrevStillBindsItsOwnResetButtonAndIndividualSearch() {
+        store.importPairs(listOf(OverlayPair("Mew&cp500", "AMew"), OverlayPair("Quagsire&cp600", "AQuag")))
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        val resets = mutableListOf<String>()
+        val searches = mutableListOf<Long>()
+        c.goForegroundForPrev = { true }
+        c.prevResetRequester = { query, done -> resets += query; done(false, "中止"); true }
+        c.individualRequester = { item, _, _ -> searches += item.id; true }
+        c.openPanel(); drainNext()
+        val queue = overlayList()
+        fun step(i: Int) = queue.adapter.getItem(i) as OverlayQueuePresentation.Step
+        fun row(i: Int) = buttons(queue.adapter.getView(i, null, queue))
+        val lastReset = (0 until queue.adapter.count).last { step(it).prevSources.isNotEmpty() }
+        val selected = step(lastReset)
+        row(lastReset).single { it.text.startsWith("prev解除") }.performClick(); drainNext()
+        assertEquals(selected, step(0))
+        row(0).single { it.text.startsWith("prev解除") }.performClick(); drainNext()
+        assertEquals(List(2) { "Quagsire&#prev&!shadow" }, resets)
+        row(1).single { it.text == "検索 自動入力" }.performClick()
+        assertEquals(listOf(items().last().id), searches)
+        assertEquals(2, resets.size)
+    }
+
+    @Test fun newImportDuringSearchRejectsOldRowAndCannotReplayItsRetry() {
+        val (calls, callbacks) = startContinuous()
+        val c = controller!!
+        val queue = overlayList()
+        fun search() = buttons(queue.adapter.getView((0 until queue.adapter.count).first {
+            (queue.adapter.getItem(it) as OverlayQueuePresentation.Step).item != null
+        }, null, queue)).single { it.text == "検索 自動入力" }
+        val stale = search()
+        store.importPairs(listOf(OverlayPair("Grimer&cp100", "AGri")))
+        c.onImported(); drainNext()
+        stale.performClick()
+        callbacks.first()(true, "旧入力")
+        drainNext()
+        assertEquals(1, calls.size)
+        assertTrue(overlayStatus().contains("一覧"))
+        assertFalse(inputMenu().let { menu -> (0 until menu.size()).map(menu::getItem).single { it.title == "再試行" }.isEnabled })
+        assertTrue(search().isEnabled)
+        search().performClick()
+        assertEquals(items().single().id, calls.last().first)
+        assertEquals(2, calls.size)
+        assertEquals(0, store.progress().complete)
+    }
+
+
+    @Test fun failedSendLandingRetriesOnlyLandingFromVisibleCleanupRow() {
+        store.importPairs(listOf(OverlayPair("Quagsire&cp500", "AQuag")))
+        store.recordKeepTag(items().single().id)
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        var cleanups = 0
+        var landings = 0
+        c.cleanupRequester = { _, _, done -> cleanups++; done(true, "完了"); true }
+        c.sendLandingRequester = { done ->
+            landings++
+            done(landings == 2, if (landings == 2) "完了" else "中止")
+            true
+        }
+        c.openPanel(); drainNext()
+        fun cleanup() {
+            val queue = overlayList()
+            val index = (0 until queue.adapter.count).first {
+                (queue.adapter.getItem(it) as OverlayQueuePresentation.Step).expression != null
+            }
+            val action = buttons(queue.adapter.getView(index, null, queue)).single { it.text.startsWith("自動整理") }
+            assertTrue(action.isEnabled)
+            action.performClick()
+            drainNext()
+        }
+        cleanup()
+        assertEquals(1, cleanups)
+        assertEquals(1, landings)
+        assertNotNull(panel())
+        cleanup()
+        assertEquals(1, cleanups) // No duplicate favorite / send mutations.
+        assertEquals(2, landings)
+        assertNull(panel())
+    }
+
     @Test fun explicitContinuousOffSurvivesRecreationWithoutStartingWork() {
         store.importPairs(listOf(OverlayPair("Mew&cp500", "AMew")))
         ShadowSettings.setCanDrawOverlays(true)
@@ -1255,6 +1373,94 @@ class OverlayAutoInputTest {
         actions().single { it.text.toString().startsWith("自動整理") }.performClick()
         assertEquals(listOf(query), automatic)
         assertEquals(0, store.progress().complete)
+    }
+
+    @Test fun verifiedMissingDexCleanupResumesOnlyTheKnownUnambiguousSource() {
+        val session = store.importPairs(listOf(
+            OverlayPair("Ditto&cp500&!shadow&!purified", "Keeper"),
+            OverlayPair("Mew&cp550", "Other"),
+            OverlayPair("SyntheticUnknown&cp600", "Unknown"),
+        ))
+        val (ditto, other, unknown) = items()
+        store.recordKeepTag(other.id)
+        store.recordKeepTag(unknown.id)
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        val calls = mutableListOf<String>()
+        c.cleanupRequester = { batch, _, done ->
+            calls += checkNotNull(batch.protectedQuery)
+            done(true, "確認済み")
+            true
+        }
+        c.sendLandingRequester = { error("An unknown source must stay pending") }
+        c.openPanel()
+        val list = c.javaClass.getDeclaredField("list").apply { isAccessible = true }.get(c) as android.widget.ListView
+        fun resume() {
+            val first = (0 until list.adapter.count).first {
+                (list.adapter.getItem(it) as OverlayQueuePresentation.Step).expression != null
+            }
+            buttons(list.adapter.getView(first, null, list))
+                .single { it.text.toString().startsWith("自動整理") }.performClick()
+            drainNext()
+        }
+        resume()
+        assertEquals("+Mew", calls.single().substringBefore('&'))
+        assertTrue(store.reserveKeepTag(ditto.id, session))
+        assertTrue(store.recordKeepTagCompletion(ditto.id, session))
+        resume()
+        val terms = calls.last().split('&')
+        assertEquals("132", terms.first())
+        assertTrue(terms.containsAll(SelectionTagPolicy.cleanupGuards + listOf("!shadow", "!purified")))
+        resume()
+        assertEquals(2, calls.size)
+        assertEquals("Ditto&cp500&!shadow&!purified", items().first().search)
+        val status = c.javaClass.getDeclaredField("inputStatus").apply { isAccessible = true }.get(c) as android.widget.TextView
+        assertTrue(status.text.contains("種名・図鑑番号・対象範囲が不明：1件"))
+    }
+
+    @Test fun missingDexSupplementCannotAuthorizePrevOrInventForms() {
+        val catalog = com.example.pokemonivreader.PokemonCatalog.get(context)
+        assertNull(catalog.goSearchDexNumber("Ditto"))
+        assertNull(CleanupOverlapScope.parse("Ditto&!shadow", catalog))
+        assertNull(catalog.missingCleanupDex("Minior", emptyList()))
+        assertNull(catalog.missingCleanupDex("Basculegion", listOf("male")))
+        assertNull(catalog.missingCleanupDex("Ditto", listOf("alola")))
+        assertNull(catalog.missingCleanupDex("Ditto (Shadow)", emptyList()))
+        assertNull(catalog.missingCleanupDex("Flabébé", emptyList()))
+        assertNull(CleanupOverlapScope.parse("+Ditto&!shadow", catalog, allowSupplement = true))
+        assertNull(CleanupOverlapScope.parse("Ditto&shadow&purified", catalog, allowSupplement = true))
+        assertNull(CleanupOverlapScope.parse("Ditto&unsupported", catalog, allowSupplement = true))
+    }
+
+    @Test fun readerDiscardMissingDexPreservesExactIvCpAndGuards() {
+        val source = com.example.pokemonivreader.ReaderAutomationStore(context)
+        source.beginReading()
+        val (nonce, digest) = source.prepare("synthetic-legacy")
+        assertTrue(source.accept("""{
+            "format":"pokemoniv-automation-v1","nonce":"$nonce","digest":"$digest",
+            "keep":{"format":"pokemoniv-overlay-v2","items":[]},
+            "discard":["メタモン&0attack&3defense&4hp&cp600&!shadow&!purified",
+                       "Ditto&0attack&3defense&cp600&!shadow",
+                       "Minior&0attack&3defense&4hp&cp600&!shadow"]
+        }"""))
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        c.automationEntryRequester = { _, _, done -> done(true, "一覧"); true }
+        c.sendLandingRequester = { error("Unresolved form or absent IV bucket must stay held") }
+        val queries = mutableListOf<String>()
+        c.cleanupRequester = { batch, _, done ->
+            queries += checkNotNull(batch.protectedQuery)
+            done(true, "確認済み")
+            true
+        }
+        c.startAutomationBatch()
+        drainNext()
+        assertEquals(listOf("132&0attack&3defense&4hp&cp600&!shadow&!purified&" +
+            SelectionTagPolicy.cleanupGuards.joinToString("&")), queries)
+        val progress = CleanupProgress(context.getSharedPreferences("automation_apply_v1", 0), "discard_v1")
+        assertTrue(progress.isComplete("0"))
+        assertTrue(progress.isHeld("1"))
+        assertTrue(progress.isHeld("2"))
     }
 
     @Test fun pendingCleanupSurvivesReopenAndDoesNotRepeatAnAlreadyCompletedLaterRow() {
