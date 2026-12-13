@@ -2,10 +2,20 @@ package com.example.pokemonivreader.overlayqueue
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 
 /** Bring GO's launcher task forward from a browser/share receiver or the overlay. */
 internal object GoGameLaunch {
     const val PACKAGE = "com.nianticlabs.pokemongo"
+
+    // Treat missing dimensions and freeform/split windows as unconfirmed.
+    internal fun isFullscreen(bounds: Rect, display: Rect, pictureInPicture: Boolean): Boolean {
+        if (pictureInPicture || bounds.isEmpty || display.isEmpty) return false
+        val visible = Rect(bounds)
+        if (!visible.intersect(display)) return false
+        return visible.width() >= display.width() * .94f &&
+            visible.height() >= display.height() * .88f
+    }
 
     fun open(context: Context): Boolean = runCatching {
         val launch = context.packageManager.getLaunchIntentForPackage(PACKAGE) ?: return false

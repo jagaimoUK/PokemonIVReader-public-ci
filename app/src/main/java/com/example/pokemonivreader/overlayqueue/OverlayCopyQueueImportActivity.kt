@@ -233,13 +233,12 @@ class OverlayCopyQueueImportActivity : Activity() {
             if (!gameLaunched) {
                 notifyUser("保存済みのリストを使うには、ホーム画面からPokémon GOを開いてください")
             }
-            if (displayedOrScheduled) {
-                finishAndRemoveTask()
-                @Suppress("DEPRECATION")
-                overridePendingTransition(0, 0)
-            } else {
-                ensureManualUi()
+            if (!displayedOrScheduled) {
+                notifyUser("GOの全画面を確認できません。検索リストは保存済みです。")
             }
+            finishAndRemoveTask()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
             return
         }
         val displayed = if (cleanup) controller.showReaderCleanup() else controller.onImported()

@@ -1697,21 +1697,16 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
 
     /**
      * When returning from Web selection to Pokémon GO, bind the search overlay reveal to
-     * Accessibility's actual GO-foreground event (when available) so it neither flashes
-     * over the browser nor relies on fixed sleeps/polling. Falls back immediately when
-     * Accessibility is disabled or GO cannot be launched.
+     * Accessibility's observed full-screen GO window; a launch request and a
+     * focused small window are not proof. No fixed sleeps or polling.
      */
     fun showAfterGameForeground(cleanup: Boolean = false, launchGame: () -> Boolean): Boolean {
         if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(app)) return false
-        clearForegroundReveal()
-        stopContinuous()
-        val launched = launchGame()
-        if (launched && foregroundRevealScheduler {
-                if (cleanup) showReaderCleanup() else onImported()
-            }) {
-            return true
+        hide()
+        launchGame()
+        return foregroundRevealScheduler {
+            if (cleanup) showReaderCleanup() else onImported()
         }
-        return if (cleanup) showReaderCleanup() else onImported()
     }
     private fun refresh(reload: Boolean = true) {
         val position = list?.firstVisiblePosition ?: 0

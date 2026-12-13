@@ -290,27 +290,46 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     private var nameEditorEpoch = 0
     private var nameWriteEpoch = 0
     @Volatile private var activeNameWriteText: String? = null
-    @Volatile private var pendingGameForegroundAction: (() -> Unit)? = null
+    private var pendingGameForegroundAction: (() -> Unit)? = null
+    private var postedGameForegroundAction: (() -> Unit)? = null
 
     private fun scheduleGameForegroundAction(action: () -> Unit) {
-        pendingGameForegroundAction = null
-        if (gameInForeground()) {
-            main.post { action() }
-        } else {
-            pendingGameForegroundAction = action
-        }
+        clearGameForegroundAction()
+        pendingGameForegroundAction = action
+        dispatchPendingGameForegroundActionIfReady()
     }
 
     private fun clearGameForegroundAction() {
         pendingGameForegroundAction = null
+        postedGameForegroundAction = null
     }
 
     private fun dispatchPendingGameForegroundActionIfReady() {
         val action = pendingGameForegroundAction ?: return
-        if (!gameInForeground()) return
-        pendingGameForegroundAction = null
-        main.post { action() }
+        if (postedGameForegroundAction === action || !isGameFullscreenForeground()) return
+        postedGameForegroundAction = action
+        main.post {
+            if (postedGameForegroundAction !== action) return@post
+            postedGameForegroundAction = null
+            if (pendingGameForegroundAction !== action || !isGameFullscreenForeground()) return@post
+            pendingGameForegroundAction = null
+            action()
+        }
     }
+
+    private fun isGameFullscreenForeground(): Boolean = runCatching {
+        if (!gameInForeground() || gameIsInSmallWindow()) return@runCatching false
+        val manager = getSystemService(WindowManager::class.java) ?: return@runCatching false
+        @Suppress("DEPRECATION")
+        val screen = if (Build.VERSION.SDK_INT >= 30) manager.maximumWindowMetrics.bounds else {
+            val size = android.graphics.Point().also { manager.defaultDisplay.getRealSize(it) }
+            Rect(0, 0, size.x, size.y)
+        }
+        val window = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+            (it.isActive || it.isFocused) && it.root?.packageName?.toString() == GO_PACKAGE }
+            ?: return@runCatching false
+        GoGameLaunch.isFullscreen(Rect().also(window::getBoundsInScreen), screen, window.isInPictureInPictureMode)
+    }.getOrDefault(false)
     private var verifiedEditorInfo: EditorInfo? = null
     private var verifiedEditorTarget: Target? = null
     private data class SearchSubmission(
