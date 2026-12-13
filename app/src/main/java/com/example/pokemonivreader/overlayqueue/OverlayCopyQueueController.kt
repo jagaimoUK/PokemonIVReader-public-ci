@@ -534,16 +534,17 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     private fun verifiedPrevCount(searches: List<String>, tagName: String): Int? =
         verifiedPrevQueries(searches, tagName)?.size
 
-    private fun independentCandidatesSafe(items: List<OverlayQueueStore.Item>): Boolean {
+    private fun independentCandidatesSafe(items: List<OverlayQueueStore.Item>, focusedItemId: Long? = null): Boolean {
         val catalog = com.example.pokemonivreader.PokemonCatalog.get(app)
         val conflict = items.filter { it.nickname.isNotBlank() }.groupBy { item ->
             val parts = OverlayGoSearch.normalize(item.search).split('&')
             val species = parts.first().trim()
-            val identity = catalog.goSearchDexNumber(species)?.toString() ?: GoWorkflowPolicy.normalized(species)
+            val identity = catalog.goSearchDexNumber(species, parts.drop(1))?.toString() ?: GoWorkflowPolicy.normalized(species)
             val filters = parts.drop(1).map(GoWorkflowPolicy::normalized).distinct().sorted()
             identity to filters
         }.values.any { group ->
-            group.map { SelectionTagPolicy.tagForTarget(it.targetName) to it.nickname }.distinct().size > 1
+            (focusedItemId == null || group.any { it.id == focusedItemId }) &&
+                group.map { SelectionTagPolicy.tagForTarget(it.targetName) to it.nickname }.distinct().size > 1
         }
         if (!conflict) return true
         stopContinuous()
@@ -1870,8 +1871,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             requestManualInput(item, search) // No tag writes, including in old sessions.
             return
         }
-        if (!tagPlanSafe() || (directlyStarted &&
-            !independentCandidatesSafe(store.items(id = session, filter = OverlayQueueStore.Filter.ALL)))) return
+        if (!tagPlanSafe() ||
+            !independentCandidatesSafe(store.items(id = session, filter = OverlayQueueStore.Filter.ALL), item.id)) return
         if (SelectionTagPolicy.ambiguousMankeySource(item.search, item.targetName)) {
             setInputStatus("マンキー系統の進化先が不明のため処理を停止しました")
             return

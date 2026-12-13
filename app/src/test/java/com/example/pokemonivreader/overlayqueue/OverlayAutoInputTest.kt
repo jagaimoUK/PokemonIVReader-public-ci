@@ -609,6 +609,27 @@ class OverlayAutoInputTest {
         assertEquals(0, store.progress().nicknameDone)
     }
 
+    @Test fun unrelatedDuplicateNameConflictDoesNotBlockExactOinkologneInput() {
+        val expected = "Oinkologne&female&0attack&3defense&3hp&cp1490&!shadow"
+        store.importPairs(listOf(
+            OverlayPair("Quagsire&0attack&3defense&cp500", "FirstQuag", targetName = "ヌオー"),
+            OverlayPair("195&3defense&0attack&cp500", "SecondQuag", targetName = "ヌオー"),
+            OverlayPair(expected, "OinkologneOne", targetName = "パフュートン"),
+        ))
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        val requests = mutableListOf<String>()
+        c.individualRequester = { item, _, _ -> requests += item.search; true }
+        c.openPanel()
+        val list = c.javaClass.getDeclaredField("list").apply { isAccessible = true }
+            .get(c) as android.widget.ListView
+        val pos = (0 until list.adapter.count).first {
+            (list.adapter.getItem(it) as OverlayQueuePresentation.Step).item?.nickname == "OinkologneOne"
+        }
+        buttons(list.adapter.getView(pos, null, list)).single { it.text.toString() == "検索 自動入力" }.performClick()
+        assertEquals(listOf(expected), requests)
+    }
+
     @Test fun individualSearchButtonNeverDispatchesPrevResetEvenWhenContinuousIsOn() {
         val exact = "Mankey&0attack&3defense&3hp&cp500&!shadow"
         store.importPairs(listOf(OverlayPair(exact,"APrime",targetName="オコリザル")))
