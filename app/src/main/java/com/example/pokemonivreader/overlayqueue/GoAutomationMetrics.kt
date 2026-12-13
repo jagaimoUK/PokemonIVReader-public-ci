@@ -350,6 +350,10 @@ internal class GoAutomationMetrics(context: Context) {
             detailPatterns.firstOrNull { (_, patterns) -> patterns.any(message::contains) }?.first
                 ?: if (stage == GoIndividualWorkflow.Stage.RESULTS) "results_unclassified" else "unspecified"
 
+        fun windowPilotEndReason(ok: Boolean, captureIssue: String?, message: String,
+                                 stage: GoIndividualWorkflow.Stage?): String =
+            if (ok) "verified" else captureIssue ?: failureDetail(message, stage)
+
         fun failureEvent(message:String):String {
             val detail = failureDetail(message)
             return when {

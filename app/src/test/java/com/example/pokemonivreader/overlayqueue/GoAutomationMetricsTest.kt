@@ -110,7 +110,12 @@ class GoAutomationMetricsTest {
   )
   for ((message, code) in cases) {
    assertEquals(code, GoAutomationMetrics.failureDetail("確認できず停止：$message", GoIndividualWorkflow.Stage.RESULTS))
+   assertEquals(code, GoAutomationMetrics.windowPilotEndReason(false, null, "確認できず停止：$message",
+    GoIndividualWorkflow.Stage.RESULTS))
   }
+  assertEquals("foreground_unconfirmed", GoAutomationMetrics.windowPilotEndReason(false, "foreground_unconfirmed",
+   "その他の理由", GoIndividualWorkflow.Stage.RESULTS))
+  assertEquals("verified", GoAutomationMetrics.windowPilotEndReason(true, null, "", GoIndividualWorkflow.Stage.RESULTS))
  }
 
  @Test fun stopLogItemsReturnsNewestFirstWithRelativeTimes() {
