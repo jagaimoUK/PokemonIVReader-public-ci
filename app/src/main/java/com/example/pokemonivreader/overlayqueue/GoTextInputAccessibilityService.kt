@@ -2238,8 +2238,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         }
         cancelRequest("新しい個体操作に切り替えました")
         val pilot = beginIndividualWindowPilot(windowPilot)
-        fun result(ok: Boolean, message: String, phase: String = tracePhase()) {
-            val report = finishIndividualWindowPilot(pilot, ok, message, phase)
+        fun result(ok: Boolean, message: String, stage: GoIndividualWorkflow.Stage? = null) {
+            val report = finishIndividualWindowPilot(pilot, ok, message, stage)
             releaseVisualOverlay()
             onResult(ok, report)
         }
@@ -2335,7 +2335,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         skipUnreadableCp: Boolean, checks: GoIndividualChecks?,
         manualTagging: Boolean, resumeSavedName: Boolean, checkpointNameSaved: () -> Boolean,
         startedAt: Long, trace: GoAutomationTrace,
-        reserveKeepTag: () -> Boolean, result: (Boolean, String, String) -> Unit,
+        reserveKeepTag: () -> Boolean, result: (Boolean, String, GoIndividualWorkflow.Stage) -> Unit,
     ) {
         val editorText = item.nickname.takeIf { checks == null }
         fun matchesNameConnection(info: EditorInfo): Boolean {
@@ -2490,7 +2490,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 offerNameOkRecovery = inNameSave && !reason.startsWith(USER_STOP) &&
                     (nameKeyboardBlocked || scene?.rename == true && scene.ok == null)
                 metrics.recordStop(target.name, stage.name, GoAutomationMetrics.failureEvent(reason),
-                    scene, trace, GoAutomationMetrics.failureDetail(reason))
+                    scene, trace, GoAutomationMetrics.failureDetail(reason, stage))
             }
             override fun metric(event: String, elapsed: Long, success: Boolean) {
                 metrics.record(event, elapsed, success)
@@ -2554,6 +2554,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     traceEvent("SEARCH_CONFIRM_BLOCKED", "reason=unverified_go_dialog")
                     return "Pokémon GOの入力画面下部にある検索確定ボタンを確認できません"
                 }
+                if (checks != null && scene.searchSuggestions && verifiedSearchGeneration == generation)
+                    return null // The RESULTS stage can dismiss the sheet using this frame.
                 if (!scene.list || (checks == null && !searchStillActive(scene))) {
                     traceEvent("SEARCH_CONFIRM_BLOCKED", "reason=results_not_visible")
                     return "Pokémon GOの検索結果一覧を確認中"
@@ -2647,6 +2649,16 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 traceEvent("GO_EXIT_TAP", "accepted=$sent")
                 return sent
             }
+            override fun tapSearchSuggestionsClose(box: GoWorkflowPolicy.Box): Boolean {
+                val point = Rect(box.cx, box.cy, box.cx + 1, box.cy + 1)
+                if (cleanupImeVisibility() != false || blockingOverlayOverlaps(point)) {
+                    traceEvent("SEARCH_SUGGESTIONS_CLOSE", "reason=ime_or_target_occluded")
+                    return false
+                }
+                val sent = tapDetectedLabel(Rect(box.left, box.top, box.right, box.bottom))
+                traceEvent("SEARCH_SUGGESTIONS_CLOSE", "accepted=$sent")
+                return sent
+            }
             override fun tapResult(box: GoWorkflowPolicy.Box) = tapDetectedLabel(Rect(box.left,box.top,box.right,box.bottom),true)
             override fun choose(scene: GoWorkflowPolicy.Scene, result: (GoWorkflowPolicy.Choice?) -> Unit) =
                 chooseResult(scene, checkNotNull(GoWorkflowPolicy.expectedCp(item.search)), result)
@@ -2664,19 +2676,18 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
         }
         run = GoIndividualWorkflow(main, item, target, port) { ok, message ->
-            val completedPhase = run.lastActiveStage.name
             metrics.record("workflow_${target.name}", SystemClock.elapsedRealtime()-startedAt, ok)
             if(!ok)metrics.record(GoAutomationMetrics.failureEvent(message),0,false)
             if (checks != null && pilot == null) {
                 trace.add(SystemClock.elapsedRealtime(), tracePhase(), "RUN_END",
-                    "ok=$ok reason=${if (ok) "completed" else GoAutomationMetrics.failureDetail(message)}")
+                    "ok=$ok reason=${if (ok) "completed" else GoAutomationMetrics.failureDetail(message, run.lastActiveStage)}")
                 metrics.recordIndividualRun(trace, ok, pilot = false)
             }
             endTrace(trace)
             workflow = null
             releaseVisualOverlay()
             OverlayCopyQueueController.showWorkflowHint(message, null)
-            result(ok, message, completedPhase)
+            result(ok, message, run.lastActiveStage)
             if (offerNameOkRecovery && gameInForeground()) {
                 val logExcerpt = trace.report().lines().takeLast(5).joinToString("\n")
                 OverlayCopyQueueController.showNameOkRecovery(message, logExcerpt, nameKeyboardBlocked)
@@ -3486,14 +3497,14 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     }
 
     private fun finishIndividualWindowPilot(
-        pilot: IndividualWindowPilot?, ok: Boolean, message: String, phase: String = tracePhase(),
+        pilot: IndividualWindowPilot?, ok: Boolean, message: String, stage: GoIndividualWorkflow.Stage? = null,
     ): String {
         if (pilot == null || pilot !== individualWindowPilot) return message
         pilot.foregroundWatchdog?.close()
         individualWindowPilot = null
-        val reason = if (ok) "verified" else pilot.captureIssue ?: GoAutomationMetrics.failureDetail(message)
+        val reason = GoAutomationMetrics.windowPilotEndReason(ok, pilot.captureIssue, message, stage)
         val trace = pilot.trace ?: GoAutomationTrace("INDIVIDUAL_WINDOW_PILOT", SystemClock.elapsedRealtime())
-        trace.add(SystemClock.elapsedRealtime(), phase, "WINDOW_PILOT_END", "ok=$ok reason=$reason")
+        trace.add(SystemClock.elapsedRealtime(), stage?.name ?: tracePhase(), "WINDOW_PILOT_END", "ok=$ok reason=$reason")
         metrics.recordIndividualRun(trace, ok, pilot = true)
         if (ok || message.startsWith(USER_STOP)) return message
         return "$message。従来方式に戻すには「その他 → 自動入力 → 個体撮影：従来方式に戻す」を選んでください"
@@ -4187,6 +4198,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             sendWorkflow?.needsClose() == true
         val needsMenu = workflow?.needsMenu() == true || readerCancelled != null || sendWorkflow?.needsMenu() == true
         val individualStage = workflow?.stage
+        val needsSuggestionsClose = workflow?.needsSearchSuggestionsClose() == true
         val needsPencilHint = workflow?.needsPencilHint() == true
         val individualIvsNeeded = workflow?.needsIndividualIvs() == true
         val appraisalPanelExpected = workflow?.appraisalPanelExpected() == true
@@ -4435,6 +4447,16 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             var closeEvidence: String? = null
             var closeFromShape = false
+            val suggestionsClose = if (needsSuggestionsClose) {
+                GoWorkflowPolicy.searchSuggestionsCloseRegion(tagged)?.let { region ->
+                    val labels = GoWorkflowPolicy.searchSuggestionsCloseLabels(tagged, region)
+                    if (labels.isEmpty()) {
+                        GoDetailCloseShape.find(bitmap, region).box?.let {
+                            GoWorkflowPolicy.Box(it.left, it.top, it.right, it.bottom)
+                        }
+                    } else labels.singleOrNull()
+                }
+            } else null
             val close = if (needsClose && base.detail && !tagged.tagList) {
                 val started = SystemClock.elapsedRealtime()
                 val labels = GoWorkflowPolicy.detailCloseLabels(base)
@@ -4505,6 +4527,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                             GoWorkflowPolicy.Box(it.left, it.top, it.right, it.bottom)
                         },
                         tagCancel=if (individualStage != null) GoWorkflowPolicy.tagPickerCancel(tagged)?.let(::map) else null,
+                        searchSuggestionsClose=suggestionsClose?.let(::map),
                         ok=nameOkNode?.let { GoWorkflowPolicy.Box(it.left, it.top, it.right, it.bottom) }
                             ?: (base.ok ?: nameOkImage)?.let(::map),
                         width=resources.displayMetrics.widthPixels,height=resources.displayMetrics.heightPixels,

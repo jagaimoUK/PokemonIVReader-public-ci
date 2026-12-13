@@ -947,6 +947,30 @@ class GoIndividualWorkflowTest {
   assertEquals(submits,p.submits);assertEquals(listOf(card),p.taps);w.cancel()
  }
 
+ @Test fun closedImeSuggestionSheetUsesOneExitAfterSearchConfirmation(){
+  val shiftedClose = close.copy(left = 660, right = 760, top = 2070, bottom = 2170)
+  val sheet = list().copy(list = false, searchSuggestions = true, cards = emptyList(),
+   searchSuggestionsClose = shiftedClose)
+  val p = Port(sheet.copy(keyboard = true)).apply {
+   preset = GoIndividualChecks.RELAXED
+   pendingSearchConfirmation = "keyboard"
+  }
+  val workflow = run(p, search)
+  tick(3)
+  assertTrue(p.taps.isEmpty())
+  p.scene = sheet
+  tick(3)
+  assertTrue(p.taps.isEmpty())
+  p.pendingSearchConfirmation = null
+  tick(5)
+  assertEquals(listOf(shiftedClose), p.taps)
+  assertEquals(0, p.submits)
+  p.scene = list()
+  tick(3)
+  assertEquals(listOf(shiftedClose, card), p.taps)
+  workflow.cancel()
+ }
+
  @Test fun continuousSearchWaitsThroughThePreviousDetailTransition() {
   val p=Port(detail(cp=999));p.sequence=true
   val r=mutableListOf<Boolean>();val w=run(p,search,r);tick(3)
@@ -1434,6 +1458,35 @@ class GoIndividualWorkflowTest {
    assertEquals(listOf(false), result)
    assertEquals(GoIndividualWorkflow.Stage.STOPPED, wf.stage)
    assertTrue(messages.single().contains("0件"))
+  }
+
+  @Test fun matchingSingletonContinuesDespiteExtraHpBarDetections() {
+   for (bars in 2..3) {
+    val p = Port(list().copy(visualCount = bars)).apply { preset = GoIndividualChecks.RELAXED }
+    val workflow = run(p, search)
+    tick(3)
+    assertEquals(listOf(card), p.taps)
+    assertEquals(0, p.submits)
+    workflow.cancel()
+   }
+  }
+
+  @Test fun extraHpBarsStillRequireCorroborationForAOneCardResult() {
+   val candidate = list().cards.single()
+   val ambiguous = listOf(
+    list().copy(count = null, visualCount = 2),
+    list(2).copy(cards = listOf(candidate), visualCount = 2),
+    list(2).copy(count = 1, visualCount = 2),
+    list().copy(cards = listOf(candidate.copy(cp = null)), visualCount = 2),
+    list().copy(cards = listOf(candidate.copy(cp = 132)), visualCount = 2),
+   )
+   for (scene in ambiguous) {
+    val p = Port(scene).apply { preset = GoIndividualChecks.RELAXED }
+    val workflow = run(p, search)
+    tick(3)
+    assertTrue("unexpected tap for $scene", p.taps.isEmpty())
+    workflow.cancel()
+   }
   }
 
   @Test fun relaxedAndNoneSkipTagMenuWhenDetailAlreadyShowsPrevChip() {

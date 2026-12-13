@@ -24,7 +24,7 @@ internal object GoDetailCloseShape {
     private const val CACHE_LIMIT = 4
 
     private val ready by lazy { runCatching { OpenCVLoader.initLocal() }.getOrDefault(false) }
-    private val geometryCache = LinkedHashMap<Int, Geometry>(CACHE_LIMIT, .75f, true)
+    private val geometryCache = LinkedHashMap<Pair<Int, Int>, Geometry>(CACHE_LIMIT, .75f, true)
 
     data class Result(val box: GoButtonMatcher.Box?, val score: Double?, val reason: String)
     private data class Center(val x: Double, val y: Double) {
@@ -64,17 +64,23 @@ internal object GoDetailCloseShape {
     private data class Scored(val circle: Circle, val patch: Patch, val score: Double)
     private data class Ring(val radius: Double, val xOffsets: IntArray, val yOffsets: IntArray)
 
-    fun find(bitmap: Bitmap): Result {
+    fun find(bitmap: Bitmap): Result = find(bitmap, null)
+
+    fun find(bitmap: Bitmap, searchRegion: GoWorkflowPolicy.Box?): Result {
         if (!ready) return Result(null, null, "opencv_unavailable")
-        return runCatching { recognize(bitmap) }.getOrElse { Result(null, null, "opencv_error") }
+        return runCatching { recognize(bitmap, searchRegion) }.getOrElse { Result(null, null, "opencv_error") }
     }
 
-    private fun recognize(bitmap: Bitmap): Result = Mats().use { mats ->
+    private fun recognize(bitmap: Bitmap, searchRegion: GoWorkflowPolicy.Box?): Result = Mats().use { mats ->
         val width = bitmap.width
-        val left = (.35 * width).roundToInt()
-        val top = (.80 * bitmap.height).roundToInt()
-        val roiWidth = (.65 * width).roundToInt() - left
-        val roiHeight = bitmap.height - top
+        // The extra pixels support the circle and the edge filter, not additional tap centers.
+        val margin = (.09 * width).roundToInt()
+        val left = searchRegion?.let { (it.left - margin).coerceAtLeast(0) } ?: (.35 * width).roundToInt()
+        val top = searchRegion?.let { (it.top - margin).coerceAtLeast(0) } ?: (.80 * bitmap.height).roundToInt()
+        val right = searchRegion?.let { (it.right + margin).coerceAtMost(width) } ?: (.65 * width).roundToInt()
+        val roiWidth = right - left
+        val bottom = searchRegion?.let { (it.bottom + margin).coerceAtMost(bitmap.height) } ?: bitmap.height
+        val roiHeight = bottom - top
         if (roiWidth < 3 || roiHeight < 3) return@use Result(null, null, "unsupported_frame")
 
         val source = IntArray(roiWidth * roiHeight)
@@ -118,9 +124,13 @@ internal object GoDetailCloseShape {
             maxOf(10, (26.0 * width / 1220).roundToInt()).toDouble(),
             maxOf(1, (.028 * width).roundToInt()), maxOf(2, (.082 * width).roundToInt()),
         )
-        fun inCenterBand(center: Center): Boolean =
-            center.x + left in (.43 * width)..(.57 * width) &&
-                center.y + top in (.84 * bitmap.height)..(.98 * bitmap.height)
+        fun inCenterBand(center: Center): Boolean {
+            val x = center.x + left
+            val y = center.y + top
+            return if (searchRegion != null) {
+                x >= searchRegion.left && x < searchRegion.right && y >= searchRegion.top && y < searchRegion.bottom
+            } else x in (.43 * width)..(.57 * width) && y in (.84 * bitmap.height)..(.98 * bitmap.height)
+        }
 
         val circles = FloatArray(circleOutput.total().toInt() * 3).also {
             if (it.isNotEmpty()) circleOutput.get(0, 0, it)
@@ -238,9 +248,10 @@ internal object GoDetailCloseShape {
 
     @Synchronized
     private fun geometry(width: Int, roiWidth: Int): Geometry {
-        geometryCache[width]?.let { return it }
+        val key = width to roiWidth
+        geometryCache[key]?.let { return it }
         return Geometry(width, roiWidth).also {
-            geometryCache[width] = it
+            geometryCache[key] = it
             if (geometryCache.size > CACHE_LIMIT) geometryCache.remove(geometryCache.keys.first())
         }
     }

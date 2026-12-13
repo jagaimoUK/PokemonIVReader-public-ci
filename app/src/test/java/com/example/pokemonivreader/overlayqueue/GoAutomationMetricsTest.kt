@@ -99,6 +99,25 @@ class GoAutomationMetricsTest {
   }
  }
 
+ @Test fun resultStopsKeepSpecificAnonymizedDetailCodes() {
+  val cases = mapOf(
+   "検索候補画面の閉じる×を確認中" to "search_suggestions_close_missing",
+   "検索候補画面の閉じる×をタップできませんでした" to "search_suggestions_close_rejected",
+   "検索候補画面の閉じる×の後も結果一覧に切り替わりません" to "search_suggestions_still_visible",
+   "検索結果の候補数と位置を確認中" to "results_candidate_geometry",
+   "Pokémon GOの検索結果一覧を確認中" to "results_list_missing",
+   "その他の理由" to "results_unclassified",
+  )
+  for ((message, code) in cases) {
+   assertEquals(code, GoAutomationMetrics.failureDetail("確認できず停止：$message", GoIndividualWorkflow.Stage.RESULTS))
+   assertEquals(code, GoAutomationMetrics.windowPilotEndReason(false, null, "確認できず停止：$message",
+    GoIndividualWorkflow.Stage.RESULTS))
+  }
+  assertEquals("foreground_unconfirmed", GoAutomationMetrics.windowPilotEndReason(false, "foreground_unconfirmed",
+   "その他の理由", GoIndividualWorkflow.Stage.RESULTS))
+  assertEquals("verified", GoAutomationMetrics.windowPilotEndReason(true, null, "", GoIndividualWorkflow.Stage.RESULTS))
+ }
+
  @Test fun stopLogItemsReturnsNewestFirstWithRelativeTimes() {
   val c = RuntimeEnvironment.getApplication()
   val metrics = GoAutomationMetrics(c)

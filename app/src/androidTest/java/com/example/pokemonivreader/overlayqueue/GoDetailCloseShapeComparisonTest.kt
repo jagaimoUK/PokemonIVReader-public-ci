@@ -103,6 +103,8 @@ class GoDetailCloseShapeComparisonTest {
         val disk: Int = Color.rgb(42, 84, 64),
         val foreground: Int = Color.rgb(231, 252, 231),
         val expected: Boolean = true,
+        val glyphScale: Double = 1.0,
+        val searchClear: Boolean = false,
     ) {
         val height = (width * 2.12).roundToInt()
         val cx = (width * x).toFloat()
@@ -115,8 +117,8 @@ class GoDetailCloseShapeComparisonTest {
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
             fun button(x: Float, y: Float, kind: Glyph) {
                 val r = (radius * width).toFloat()
-                val arm = (.012 * width).toFloat()
-                val stroke = (.004 * width).toFloat()
+                val arm = (.012 * width * glyphScale).toFloat()
+                val stroke = (.004 * width * glyphScale).toFloat()
                 if (kind != Glyph.X_WITHOUT_DISK) {
                     paint.color = disk
                     canvas.drawCircle(x, y, r, paint)
@@ -155,7 +157,57 @@ class GoDetailCloseShapeComparisonTest {
                 button(cx - .06f * width, cy, Glyph.X)
                 button(cx + .06f * width, cy, Glyph.X)
             } else button(cx, cy, glyph)
+            if (searchClear) button(.88f * width, .15f * height, Glyph.X)
             return bitmap
+        }
+    }
+
+    @Test fun suggestionCloseTracksPositionSizeAndResolutionWithSearchClearPresent() {
+        assertTrue(OpenCVLoader.initLocal())
+        val fixtures = listOf(
+            NativeFixture("small_shifted_up_left", width = 360, x = .36, y = .74, radius = .044,
+                glyphScale = .92, searchClear = true),
+            NativeFixture("mid_resolution_shifted_right", width = 640, x = .63, y = .88, radius = .056,
+                searchClear = true),
+            NativeFixture("large_shifted_down", width = 1220, x = .51, y = .955, radius = .072,
+                glyphScale = 1.24, searchClear = true),
+        )
+        for (fixture in fixtures) {
+            val result = detectSuggestionClose(fixture)
+            val box = result.box
+            assertTrue("${fixture.name}: ${result.reason}", box != null &&
+                abs(box.cx - fixture.cx) < fixture.width * .025f &&
+                abs(box.cy - fixture.cy) < fixture.width * .025f)
+        }
+    }
+
+    @Test fun suggestionCloseRejectsClearOnlyCompetingControlsAndLookalikes() {
+        assertTrue(OpenCVLoader.initLocal())
+        val fixtures = listOf(
+            NativeFixture("clear_only", glyph = Glyph.DISK, searchClear = true),
+            NativeFixture("above_sheet_footer", y = .68),
+            NativeFixture("outside_sheet_center_band", x = .73),
+            NativeFixture("two_controls", glyph = Glyph.TWO_X, radius = .044, searchClear = true),
+            NativeFixture("plus", glyph = Glyph.PLUS),
+            NativeFixture("menu", glyph = Glyph.MENU),
+            NativeFixture("slash", glyph = Glyph.SLASH),
+            NativeFixture("cross_without_circle", glyph = Glyph.X_WITHOUT_DISK),
+        )
+        for (fixture in fixtures) {
+            val result = detectSuggestionClose(fixture)
+            assertTrue("${fixture.name}: ${result.reason} ${result.box}", result.box == null)
+            if (fixture.glyph == Glyph.TWO_X) assertEquals("ambiguous", result.reason)
+        }
+    }
+
+    private fun detectSuggestionClose(fixture: NativeFixture): GoDetailCloseShape.Result {
+        val bitmap = fixture.render()
+        return try {
+            val scene = GoWorkflowPolicy.Scene(searchSuggestions = true, width = bitmap.width, height = bitmap.height)
+            val region = checkNotNull(GoWorkflowPolicy.searchSuggestionsCloseRegion(scene))
+            GoDetailCloseShape.find(bitmap, region)
+        } finally {
+            bitmap.recycle()
         }
     }
 
