@@ -2,6 +2,7 @@ package com.example.pokemonivreader.overlayqueue
 
 import android.content.Context
 import android.os.Build
+import com.example.pokemonivreader.DiagnosticUpload
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -12,6 +13,7 @@ internal class GoAutomationMetrics(context: Context) {
         val info = runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
         "${info?.versionName ?: "unknown"} (${info?.longVersionCode ?: "unknown"})"
     }
+    private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences("go_automation_metrics_v1", Context.MODE_PRIVATE)
     @Synchronized fun record(event: String, elapsed: Long = 0, success: Boolean = true) {
         if (event !in events) return
@@ -86,6 +88,12 @@ internal class GoAutomationMetrics(context: Context) {
         for (i in maxOf(0, old.length()-49) until old.length()) old.optJSONObject(i)?.let { kept.put(it) }
         kept.put(entry)
         prefs.edit().putString("stops_v1", kept.toString()).apply()
+        if (reason != "reason_cancel" && DiagnosticUpload.enabled) {
+            DiagnosticUpload.offer(appContext,"AUTOMATION",stage,reason,trace?.operationId,
+                detail.takeIf { it in failureDetails } ?: "unspecified",trace?.uploadEventCountOmitted() ?: 0) {
+                trace?.uploadEvents().orEmpty()
+            }
+        }
     }
     private fun runEntries() = runCatching {
         JSONArray(prefs.getString("individual_runs_v1", "[]"))

@@ -73,6 +73,12 @@ internal class ReaderDiagnostics(private val context: Context) {
             old.optJSONObject(i)?.let { kept.put(it) }
         kept.put(entry)
         prefs.edit().putString("records_v1",kept.toString()).apply()
+        if (DiagnosticUpload.enabled && (type == "SETUP" || type == "STOP" || type == "CAPTURE" && reason != "REVIEW") &&
+            reason !in setOf("USER_STOP","COMPLETED")) {
+            DiagnosticUpload.offer(appContext,"READER",stage,reason) {
+                listOf(DiagnosticUpload.Event("SUMMARY",stage,saved=saved,automatic=automatic))
+            }
+        }
     }
     @Synchronized fun captureResult(phase:OverlayIvProcessor.Phase, elapsed:Long, automatic:Boolean,
                                     cpSeen:Boolean=false, ivSeen:Boolean=false, cpAmbiguous:Boolean=false, formAmbiguous:Boolean=false) {
@@ -143,6 +149,13 @@ internal class ReaderDiagnostics(private val context: Context) {
         }
         kept.put(entry)
         prefs.edit().putString("box_events_v1", kept.toString()).apply()
+        if (DiagnosticUpload.enabled && input.failed && !input.userStop) {
+            DiagnosticUpload.offer(appContext,"BOX",cleanStage,cleanReason,
+                DiagnosticUpload.boxOperation(cleanAttempt,cleanSession)) {
+                listOf(DiagnosticUpload.Event(input.kind,cleanStage,collected=input.collected,
+                    missing=input.missing,saved=input.saved,automatic=input.automatic))
+            }
+        }
     }
 
     private fun label(counter:String)=when(counter){
