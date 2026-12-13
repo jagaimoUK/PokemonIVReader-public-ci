@@ -830,6 +830,8 @@ internal class BoxReverseAutoScan(
                     return
                 }
                 if (checkingResumeTarget) {
+                    // The previous reader lease and its screen buffers are released at Stop.
+                    // The saved plan retains badge evidence but no live association with an open detail.
                     if (!frame.appraisal && !checkedResumeViewport && slotStatusEvidence.isNotEmpty()) {
                         checkedResumeViewport = true
                         restoreCollectionPosition(onCacheMiss = {
@@ -848,6 +850,8 @@ internal class BoxReverseAutoScan(
                                 stop("再開する個体はCP${expectedCp}です。GOで開いている個体はCP${observedCp}です",
                                     StopReason.INDIVIDUAL_CHANGED)
                             } else {
+                                if (slotStatusEvidence[cpIndex]?.badge() != null)
+                                    addAttemptStep("resume_box_status=stored_position_unverified")
                                 checkingResumeTarget = false
                                 schedule(0L)
                             }
@@ -1419,7 +1423,12 @@ internal class BoxReverseAutoScan(
             val ready = page != null && frame != null && currentFrame?.sameBoxViewport(frame) == true && offset != null &&
                 when {
                     repairEmptyTailOnly -> collector.canRepairEmptyTail(page.rows, offset)
-                    onCacheMiss != null -> collectionComplete && page.rows.flatMap { it.cps }.filterNotNull().distinct().size > 1
+                    onCacheMiss != null -> collectionComplete && frame.at >= detailWaitSince &&
+                        !currentFrame.appraisal && page.rows.flatMapIndexed { row, boxRow ->
+                            boxRow.cps.filterIndexed { column, cp ->
+                                cp != null && cp == collectedCps.getOrNull((offset + row) * 3 + column)
+                            }
+                        }.distinct().size > 1
                     collectionComplete -> true
                     else -> collector.reachesTail(page.rows, offset) || collector.canRepairEmptyTail(page.rows, offset)
                 }
