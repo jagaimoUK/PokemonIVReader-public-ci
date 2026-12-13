@@ -990,7 +990,14 @@ internal class BoxReverseAutoScan(
     }
 
     private fun trimBottomButtonRow(page: BoxPageResult): BoxPageResult {
+        // A bottom confirmation must not extend a complete, anchored count with
+        // a hypothetical row supported only by the controls in the button band.
+        confirmedControlTail(page)?.let { return it }
         if (checkingBottom || !hasBottomButtonRow(page)) return page
+        return withoutBottomRow(page)
+    }
+
+    private fun withoutBottomRow(page: BoxPageResult): BoxPageResult {
         val last = page.rows.last()
         val trimmed = page.rows.dropLast(1)
         val trimmedLast = trimmed.last()
@@ -1008,10 +1015,33 @@ internal class BoxReverseAutoScan(
         return page.copy(rows = trimmed, lastTapPoint = nextTap, recover = wrappedRecover)
     }
 
+    // Recognized CPs, CP labels, and ambiguous/changed viewports are not removable
+    // by this path. Only an inferred edge after the uniquely matched plan tail is.
+    private fun confirmedControlTail(page: BoxPageResult): BoxPageResult? {
+        if (uncollectedPage || !hasBottomButtonRow(page)) return null
+        val last = page.rows.last()
+        if (!last.inferredEdge || last.cps.any { it != null }) return null
+        if (!collectionComplete && expectedTotalCount != collectedCps.size) return null
+        if (expectedTotalCount?.let { it != collectedCps.size } == true ||
+            collectedCps.isEmpty() || collectedCps.any { it == null }) return null
+        val prefix = page.rows.dropLast(1)
+        val offset = collector.locatePage(prefix) ?: return null
+        if (!collector.reachesTail(prefix, offset)) return null
+        val anchors = prefix.flatMapIndexed { row, r ->
+            r.cps.mapIndexedNotNull { col, cp ->
+                cp?.takeIf { collectedCps.getOrNull((offset + row) * 3 + col) == it }
+            }
+        }
+        if (anchors.size < 4 || anchors.distinct().size < 3 ||
+            prefix.last().cps.count { it != null } < 2) return null
+        return withoutBottomRow(page)
+    }
+
     // Manual/cached recovery must not extend an unfinished plan with the same
     // bottom-button row that auto collection deferred. Keep real known rows
     // and confirmed bottom pages eligible for the existing repair logic.
     private fun trimRecollectionPage(page: BoxPageResult): BoxPageResult {
+        confirmedControlTail(page)?.let { return it }
         if (collectionComplete || checkingBottom || !hasBottomButtonRow(page)) return page
         if (collector.locatePage(page.rows, allowOverrideOccupied = true) != null ||
             collector.locatePageAllowingMinorConflicts(page.rows, allowOverrideOccupied = true) != null) {
