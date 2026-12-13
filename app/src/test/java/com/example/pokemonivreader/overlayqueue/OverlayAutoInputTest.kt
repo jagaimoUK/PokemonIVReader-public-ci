@@ -1060,6 +1060,32 @@ class OverlayAutoInputTest {
         assertEquals(0,calls)
         assertEquals(0,items().size)
     }
+    @Test fun webBatchWaitsForFullscreenAndOlderRequestsCannotStartIt() {
+        val source = com.example.pokemonivreader.ReaderAutomationStore(context)
+        source.beginReading()
+        val request = source.prepare("web-fullscreen-snapshot")
+        val payload = org.json.JSONObject().put("format", "pokemoniv-automation-v1")
+            .put("nonce", request.first).put("digest", request.second)
+            .put("keep", org.json.JSONObject().put("format", "pokemoniv-overlay-v2").put("items", org.json.JSONArray()))
+            .put("discard", org.json.JSONArray()).toString()
+        assertTrue(source.accept(payload))
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        val callbacks = mutableListOf<() -> Unit>()
+        c.foregroundRevealScheduler = { callback -> callbacks.add(callback) }
+        var entries = 0
+        c.automationEntryRequester = { _, _, _ -> entries++; true }
+        assertTrue(c.startAutomationBatchAfterGameForeground(source.batchId) { true })
+        assertNull(panel())
+        assertEquals(0, entries)
+        assertTrue(c.startAutomationBatchAfterGameForeground(source.batchId) { true })
+        callbacks[0]()
+        assertNull(panel())
+        assertEquals(0, entries)
+        callbacks[1]()
+        assertNotNull(panel())
+        assertEquals(1, entries)
+    }
     @Test fun automationEmptyVerifiedResultFinishesWithoutOpeningIndividual() {
         val source=com.example.pokemonivreader.ReaderAutomationStore(context)
         source.beginReading();val request=source.prepare("test-snapshot")
