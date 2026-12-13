@@ -44,6 +44,8 @@ internal object BoxGridCpReader {
         val centerY: Int,
         val occupiedCount: Int = cps.indexOfLast { it != null } + 1,
         val occupancy: List<Occupancy>? = null,
+        // True only for a neighboring row inferred without a CP label.
+        val inferredEdge: Boolean = false,
     ) {
         fun knownOccupied(column: Int): Boolean =
             cps.getOrNull(column) != null || occupancy?.getOrNull(column) == Occupancy.OCCUPIED
@@ -406,7 +408,7 @@ internal object BoxGridCpReader {
 
         if (pitch != null && sorted.isNotEmpty()) {
             for (y in listOf(sorted.first().centerY - pitch, sorted.last().centerY + pitch)) {
-                val neighbor = evaluate(BoxRow(List(3) { null }, y))
+                val neighbor = evaluate(BoxRow(List(3) { null }, y, inferredEdge = true))
                 if (neighbor.occupancy?.contains(Occupancy.OCCUPIED) == true) candidates.add(neighbor)
             }
         }

@@ -1607,6 +1607,7 @@ class ScreenCaptureService : Service() {
                     }
                 }, cachedFallbackDelayMs)
             }
+            override fun canRepositionBox() = readerControl === control && control.canRepositionBox()
             override fun scrollBoxDown(result: (Boolean) -> Unit) = control.scrollBox(false, false, result)
             override fun scrollBox(up: Boolean, careful: Boolean, result: (Boolean) -> Unit) =
                 control.scrollBox(up, careful, result)

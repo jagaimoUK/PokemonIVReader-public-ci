@@ -405,6 +405,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         fun readOpenIndividualCp(result: (Int?) -> Unit)
         fun swipeLeft(result: (Boolean) -> Unit)
         fun swipeRight(result: (Boolean) -> Unit)
+        fun canRepositionBox(): Boolean = false
         fun scrollBox(up: Boolean, careful: Boolean, result: (Boolean) -> Unit)
         fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit)
         fun close()
@@ -576,6 +577,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 }
                 gesture(path, 400L, result)
             }
+            override fun canRepositionBox() = foreground() && !keyboardVisible() && !gameIsInSmallWindow()
             override fun scrollBox(up: Boolean, careful: Boolean, result: (Boolean) -> Unit) {
                 val bounds = readerGameBounds()
                 if (!foreground() || bounds == null) { result(false); return }

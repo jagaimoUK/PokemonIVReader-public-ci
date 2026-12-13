@@ -172,6 +172,7 @@ internal class BoxReverseAutoScan(
         fun frame(): ReaderAutoScan.Frame?
         fun readBoxPage(result: (BoxPageResult) -> Unit)
         fun boxSelection(marked: BoxGridSelection.Marked, after: Long): List<Pair<Float, Float>>? = null
+        fun canRepositionBox(): Boolean = false
         fun scrollBoxDown(result: (Boolean) -> Unit)
         fun scrollBox(up: Boolean, careful: Boolean, result: (Boolean) -> Unit) {
             if (up) result(false) else scrollBoxDown(result)
@@ -786,6 +787,7 @@ internal class BoxReverseAutoScan(
                     val prev = candidate
                     if (prev != null && prev.signature.same(frame.signature) && frame.at - prev.at >= 350L) {
                         candidate = null
+                        nudge?.let { return readNudgedPage(it, frame) }
                         stage = Stage.SCAN_BOX
                         schedule(0L)
                     } else {
@@ -796,6 +798,7 @@ internal class BoxReverseAutoScan(
                     candidate = null
                     if (unchangedAt == 0L) unchangedAt = frame.at
                     if (frame.at - unchangedAt >= 600L && now() - actionAt >= 750L) {
+                        if (nudge != null) return nudgeReview("unchanged")
                         if (hasReliableBottomProof(frame) ||
                             (sameTailPageStreak >= 1 && currentPage != null && currentPageOffset != null &&
                                 !unplacedCurrentPage && !uncollectedPage && !hasUnresolvedMissingCps() &&
@@ -990,7 +993,14 @@ internal class BoxReverseAutoScan(
     }
 
     private fun trimBottomButtonRow(page: BoxPageResult): BoxPageResult {
+        // A bottom confirmation must not extend a complete, anchored count with
+        // a hypothetical row supported only by the controls in the button band.
+        confirmedControlTail(page)?.let { return it }
         if (checkingBottom || !hasBottomButtonRow(page)) return page
+        return withoutBottomRow(page)
+    }
+
+    private fun withoutBottomRow(page: BoxPageResult): BoxPageResult {
         val last = page.rows.last()
         val trimmed = page.rows.dropLast(1)
         val trimmedLast = trimmed.last()
@@ -1008,10 +1018,33 @@ internal class BoxReverseAutoScan(
         return page.copy(rows = trimmed, lastTapPoint = nextTap, recover = wrappedRecover)
     }
 
+    // Recognized CPs, CP labels, and ambiguous/changed viewports are not removable
+    // by this path. Only an inferred edge after the uniquely matched plan tail is.
+    private fun confirmedControlTail(page: BoxPageResult): BoxPageResult? {
+        if (uncollectedPage || !hasBottomButtonRow(page)) return null
+        val last = page.rows.last()
+        if (!last.inferredEdge || last.cps.any { it != null }) return null
+        if (!collectionComplete && expectedTotalCount != collectedCps.size) return null
+        if (expectedTotalCount?.let { it != collectedCps.size } == true ||
+            collectedCps.isEmpty() || collectedCps.any { it == null }) return null
+        val prefix = page.rows.dropLast(1)
+        val offset = collector.locatePage(prefix) ?: return null
+        if (!collector.reachesTail(prefix, offset)) return null
+        val anchors = prefix.flatMapIndexed { row, r ->
+            r.cps.mapIndexedNotNull { col, cp ->
+                cp?.takeIf { collectedCps.getOrNull((offset + row) * 3 + col) == it }
+            }
+        }
+        if (anchors.size < 4 || anchors.distinct().size < 3 ||
+            prefix.last().cps.count { it != null } < 2) return null
+        return withoutBottomRow(page)
+    }
+
     // Manual/cached recovery must not extend an unfinished plan with the same
     // bottom-button row that auto collection deferred. Keep real known rows
     // and confirmed bottom pages eligible for the existing repair logic.
     private fun trimRecollectionPage(page: BoxPageResult): BoxPageResult {
+        confirmedControlTail(page)?.let { return it }
         if (collectionComplete || checkingBottom || !hasBottomButtonRow(page)) return page
         if (collector.locatePage(page.rows, allowOverrideOccupied = true) != null ||
             collector.locatePageAllowingMinorConflicts(page.rows, allowOverrideOccupied = true) != null) {
@@ -1334,12 +1367,154 @@ internal class BoxReverseAutoScan(
             val remaining = offset != null && missing.any {
                 collectedCps.getOrNull((offset + it.row) * 3 + it.column) == null
             }
-            afterRecovery(remaining || unplacedCurrentPage)
+            afterRecovery(remaining || unplacedCurrentPage,
+                allowNudge = fresh.selection == null && latest != null && latest === currentPageFrame)
         }
         if (busy) schedule()
     }
 
-    private fun afterRecovery(needsReview: Boolean = false) {
+    // A corrective scroll is not proof of progress or bottom. Re-locate the
+    // moved rows before touching the plan, even when we return to the same spot.
+    private data class Nudge(val up: Boolean, val offset: Int?)
+    private var nudge: Nudge? = null
+    private var lastNudgeKnown = 0
+    private var nudges = 0
+    private var forwardOrigin: Int? = null
+
+    private fun canNudge(frame: ReaderAutoScan.Frame): Boolean =
+        !frame.appraisal && frame.boxViewport != null && now() - frame.at in 0..900 &&
+            port.foreground() && port.canRepositionBox()
+
+    private fun tryNudge(): Boolean {
+        if (stage != Stage.READING_BOX_PAGE || !collectingCps || uncollectedPage || nudges >= 6 ||
+            excludedSlots.isNotEmpty() || readSlots.isNotEmpty() || nudge != null) return false
+        val page = currentPage ?: return false
+        val observed = currentPageFrame ?: return false
+        val live = port.frame() ?: return false
+        val known = collectedCps.count { it != null }
+        if (known <= lastNudgeKnown || observed.appraisal || observed.boxViewport == null ||
+            page.selection != null || !observed.sameBoxViewport(live) || !canNudge(live) ||
+            page.rows.count { row -> row.cps.count { it != null } >= 2 } < 2) return false
+        val offset = currentPageOffset
+        val up = if (offset == null) {
+            // Only undo a known forward scroll; never search for an unknown BOX.
+            if (forwardOrigin == null || scrollBaseline?.sameBoxViewport(live) != false ||
+                observed.at <= actionAt || checkingBottom) return false
+            true
+        } else {
+            if (!collector.reachesTail(page.rows, offset)) return false
+            val gap = collectedCps.indices.firstOrNull { collectedCps[it] == null &&
+                it / 3 - offset in page.rows.indices } ?: return false
+            val relativeRow = gap / 3 - offset
+            val upper = relativeRow * 2 < page.rows.lastIndex
+            if (upper && relativeRow == 0 && offset == 0) return false
+            // At a proven bottom a further forward gesture cannot expose the
+            // tail. Re-establish overlap above, then re-enter the last row once.
+            (upper || collectionComplete) && offset > 0
+        }
+        if (collectionComplete && (!up || expectedTotalCount?.let { it != collectedCps.size } == true)) return false
+        lastNudgeKnown = known
+        startNudge(Nudge(up, offset), live)
+        return true
+    }
+
+    private fun startNudge(move: Nudge, before: ReaderAutoScan.Frame) {
+        nudge = move
+        nudges++
+        checkingBottom = false
+        sameTailPageStreak = 0
+        bottomConfirmRetries = 0
+        scrollBaseline = before
+        addAttemptStep("box_nudge up=" + move.up + " count=$nudges")
+        port.hint("ボックスの読み取り位置を調整中…")
+        performBoxScroll(move)
+    }
+
+    private fun nudgeReview(reason: String) {
+        nudge = null
+        if (reason !in setOf("unchanged", "unresolved", "tail_not_visible")) {
+            currentPageFrame = null
+            currentPageOffset = null
+            lastTapPoint = null
+            unplacedCurrentPage = true
+            reviewAfterUnplacedPage = true
+        }
+        addAttemptStep("box_nudge stopped=$reason")
+        emitAttempt("BOX_PAGE", Stage.READING_BOX_PAGE,
+            if (unplacedCurrentPage) "PLACEMENT_FAILED" else "MISSING_CP", failed = true)
+        reviewBoxCps("自動調整で位置またはCPを確認できませんでした。取得済みのCPは保持しています。")
+    }
+
+    private fun readNudgedPage(move: Nudge, settled: ReaderAutoScan.Frame) {
+        if (!canNudge(settled)) return nudgeReview("screen")
+        stage = Stage.READING_BOX_PAGE
+        busy = true
+        handler.postDelayed(captureTimeout, 20_000L)
+        port.recaptureBoxPage { raw ->
+            if (stage != Stage.READING_BOX_PAGE || nudge !== move) return@recaptureBoxPage
+            handler.removeCallbacks(captureTimeout)
+            busy = false
+            if (!port.foreground()) {
+                stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
+                return@recaptureBoxPage
+            }
+            val fresh = raw.frame
+            val live = port.frame()
+            if (fresh == null || live == null || fresh.at < settled.at || fresh.appraisal ||
+                fresh.boxViewport == null || !settled.sameBoxViewport(fresh) ||
+                !fresh.sameBoxViewport(live) || !canNudge(live) || raw.selection != null) {
+                return@recaptureBoxPage nudgeReview("changed")
+            }
+            val page = if (collectionComplete) confirmedControlTail(raw) ?: raw else trimBottomButtonRow(raw)
+            val rows = page.rows
+            val offset = collector.locatePage(rows, allowExtend = !collectionComplete)
+                ?: return@recaptureBoxPage nudgeReview("alignment")
+            val origin = move.offset
+            if ((origin != null && (if (move.up) origin - offset else offset - origin) !in 0..2) ||
+                (origin == null && offset < (forwardOrigin ?: Int.MAX_VALUE))) {
+                return@recaptureBoxPage nudgeReview("direction")
+            }
+            val anchors = rows.flatMapIndexed { r, row ->
+                row.cps.mapIndexedNotNull { c, cp -> cp?.takeIf { collectedCps.getOrNull((offset + r) * 3 + c) == it } }
+            }
+            val end = offset + rows.size
+            val size = collector.rowCount()
+            val overlap = minOf(size - offset, rows.size)
+            val newRows = rows.drop(overlap)
+            if (anchors.size < 4 || anchors.distinct().size < 3 ||
+                (end >= size && rows[overlap - 1].occupiedCount != (collectedCps.size - 1) % 3 + 1) ||
+                (end > size && (collectionComplete || (move.up && origin != null) || collectedCps.size % 3 != 0 ||
+                    collectedCps.indices.any { i -> collectedCps[i] == null &&
+                        rows.getOrNull(i / 3 - offset)?.cps?.getOrNull(i % 3) == null } ||
+                    newRows.any { it.occupiedCount == 0 || it.cps.take(it.occupiedCount).any { cp -> cp == null } } ||
+                    newRows.dropLast(1).any { it.occupiedCount != 3 } ||
+                    expectedTotalCount?.let { (end - 1) * 3 + rows.last().occupiedCount > it } == true))) {
+                return@recaptureBoxPage nudgeReview("weak_or_tail")
+            }
+            // Strict alignment only, no manual corrections or truncation. A new
+            // suffix must be fully recognized. Saved/excluded slots block entry.
+            if (end > size) collector.repairPage(rows, offset)
+            else rows.forEachIndexed { r, row ->
+                row.cps.forEachIndexed { c, cp -> if (cp != null) collector.fill((offset + r) * 3 + c, cp) }
+            }
+            usePage(page, fresh, offset)
+            addAttemptStep("box_nudge matched=$offset remaining=" + unresolvedMissingCount())
+            if (!collector.reachesTail(rows, offset)) {
+                val onlyLastRowMissing = collectedCps.indices.none { collectedCps[it] == null && it / 3 < end }
+                if (move.up && end == size - 1 && nudges < 6 && onlyLastRowMissing && canNudge(live)) {
+                    startNudge(Nudge(false, offset), live)
+                } else nudgeReview("tail_not_visible")
+                return@recaptureBoxPage
+            }
+            if (hasUnresolvedMissingCps()) return@recaptureBoxPage nudgeReview("unresolved")
+            nudge = null
+            emitAttempt("BOX_PAGE", Stage.READING_BOX_PAGE, "REPOSITIONED", failed = false)
+            afterRecovery()
+        }
+        if (busy) schedule()
+    }
+
+    private fun afterRecovery(needsReview: Boolean = false, allowNudge: Boolean = true) {
         if (!port.foreground()) {
             stop("GOが前面でなくなったため停止しました", StopReason.FOREGROUND_LOST)
             return
@@ -1358,6 +1533,7 @@ internal class BoxReverseAutoScan(
         val shouldReview = needsReview || unplacedCurrentPage ||
             (collectionComplete && (hasMissing || uncollectedPage))
         if (shouldReview) {
+            if (allowNudge && tryNudge()) return
             if (unplacedCurrentPage) reviewAfterUnplacedPage = true
             emitAttempt(
                 kind = "BOX_PAGE",
@@ -1462,13 +1638,17 @@ internal class BoxReverseAutoScan(
         return "$anchor\nPokémon GOで同じBOXと並び順を表示し、ミニマップの目印と前後のCPが見える位置で「この画面を再読み取り」を押してください。".trimStart()
     }
 
-    private fun performBoxScroll() {
+    private fun performBoxScroll(move: Nudge? = null) {
         scrollAttempts++
         busy = true
-        port.scrollBox(up = false, careful = carefulScroll) { ok ->
-            if (stage == Stage.STOPPED) return@scrollBox
+        if (move == null) forwardOrigin = currentPageOffset
+        else handler.postDelayed(captureTimeout, SCROLL_TIMEOUT_MS)
+        port.scrollBox(up = move?.up ?: false, careful = move != null || carefulScroll) { ok ->
+            if (stage == Stage.STOPPED || move !== nudge || !busy) return@scrollBox
+            if (move != null) handler.removeCallbacks(captureTimeout)
             busy = false
             if (!ok) {
+                if (move != null) return@scrollBox nudgeReview("gesture")
                 stop("ボックスのスクロールに失敗しました", StopReason.SCROLL_FAILED)
                 return@scrollBox
             }
@@ -1666,6 +1846,10 @@ internal class BoxReverseAutoScan(
         currentPageOffset = null
         pagesScanned = 0
         scrollAttempts = 0
+        nudge = null
+        lastNudgeKnown = 0
+        nudges = 0
+        forwardOrigin = null
         bottomConfirmRetries = 0
         sameTailPageStreak = 0
         scanWaitSince = -1L

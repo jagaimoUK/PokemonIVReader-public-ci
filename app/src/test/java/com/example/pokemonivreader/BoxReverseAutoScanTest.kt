@@ -938,6 +938,152 @@ class BoxReverseAutoScanTest {
         override fun hint(message: String) {}
     }
 
+    private inner class NudgePort : PartialBoxPort() {
+        val full = (0..3).map { i ->
+            BoxGridCpReader.BoxRow(List(3) { 900 - 3 * i - it }, 150 + i * 430)
+        }
+        val gap = full.dropLast(1) + full.last().setCp(1, null)
+        val gestures = mutableListOf<Pair<Boolean, Boolean>>()
+        var available = true
+        var inFront = true
+        var freeze = false
+        var moved = full.drop(1)
+        var returning: List<BoxGridCpReader.BoxRow>? = null
+        var delayed: (() -> Unit)? = null
+        var delayRead = false
+        var pageAfterScroll: List<BoxGridCpReader.BoxRow>? = null
+        val scan = BoxReverseAutoScan(Handler(Looper.getMainLooper()), this) { _, _ -> }
+        init {
+            rows = gap
+            recaptured = gap
+            expectedGap = BoxGridCpReader.Slot(3, 1)
+        }
+        override fun foreground() = inFront
+        override fun canRepositionBox() = available
+        override fun frame() = ReaderAutoScan.Frame(signature, SystemClock.elapsedRealtime(), false, signature)
+        override fun scrollBox(up: Boolean, careful: Boolean, result: (Boolean) -> Unit) {
+            gestures += up to careful
+            if (careful && !freeze) {
+                val restore = returning?.takeIf { !up }
+                signature = signature(if (restore == null) 0x11111111 else 0x44444444)
+                recaptured = restore ?: moved
+            } else if (!careful && gestures.size == 1 && pageAfterScroll != null) {
+                signature = signature(0x77777777)
+                rows = pageAfterScroll!!
+            }
+            result(true)
+        }
+        override fun recaptureBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+            super.recaptureBoxPage { page ->
+                val fresh = page.copy(frame = frame())
+                if (delayRead && gestures.isNotEmpty()) delayed = { result(fresh) }
+                else result(fresh)
+            }
+        }
+        override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+            taps++
+            scan.cancel()
+            result(true)
+        }
+        fun runScan() {
+            scan.start(expectedTotalCount = 12)
+            advance(9_000)
+        }
+    }
+
+    @Test fun autoNudgeRepairsLowerGapThenUsesUsualBottomProof() {
+        val p = NudgePort()
+        p.runScan()
+        assertEquals(listOf(false to true, false to false), p.gestures)
+        assertEquals(2, p.recaptures)
+        assertEquals(p.full.flatMap { it.cps }, p.checkpoint?.collectedCps)
+        assertNull(p.review)
+        assertEquals(1, p.taps)
+    }
+
+    @Test fun autoNudgeReacquiresCleanOverlapAfterFailedForwardPlacement() {
+        val p = NudgePort().apply {
+            rows = full
+            pageAfterScroll = full.map { it.copy(cps = listOf(301, 302, 303)) }
+        }
+        p.runScan()
+        assertEquals(listOf(false to false, true to true, false to false), p.gestures)
+        assertEquals(1, p.recaptures)
+        assertEquals(1, p.taps)
+    }
+
+    @Test fun autoNudgeFrozenOrConflictingPageKeepsKnownCpsAndStopsMoving() {
+        for (case in 0..2) {
+            val p = NudgePort().apply {
+                if (case == 0) freeze = true
+                if (case == 1) moved = listOf(full[1].setCp(0, 222)) + full.takeLast(2)
+                if (case == 2) moved = gap.drop(1)
+            }
+            p.runScan()
+            assertEquals(listOf(false to true), p.gestures)
+            assertEquals(if (case == 0) 1 else 2, p.recaptures)
+            assertEquals(p.gap.flatMap { it.cps }, p.checkpoint?.collectedCps)
+            assertNotNull(p.review)
+            assertEquals(0, p.taps)
+            p.scan.cancel()
+        }
+    }
+
+    @Test fun autoNudgeNeverRunsOnCleanPageOrWhenControlIsUnavailable() {
+        val clean = NudgePort().apply { rows = full }
+        clean.runScan()
+        assertEquals(listOf(false to false), clean.gestures)
+        assertEquals(0, clean.recaptures)
+        assertEquals(1, clean.taps)
+        val blocked = NudgePort().apply { available = false }
+        blocked.runScan()
+        assertTrue(blocked.gestures.isEmpty())
+        assertNotNull(blocked.review)
+        blocked.scan.cancel()
+    }
+
+    @Test fun autoNudgeAtKnownBottomRestoresOnlyAfterUniqueReturnToLastRow() {
+        val p = NudgePort()
+        val original = p.full.dropLast(1) + p.full.last().copy(cps = listOf(null, null, null))
+        p.rows = original.drop(1)
+        p.moved = p.full.dropLast(1)
+        p.returning = p.full.drop(1)
+        p.scan.start(candidatePlan = BoxReverseAutoScan.ResumeState(original.flatMap { it.cps }, 11, 0))
+        advance(8_000)
+        assertEquals(listOf(true to true, false to true), p.gestures)
+        assertEquals(p.full.flatMap { it.cps }, p.checkpoint?.collectedCps)
+        assertEquals(1, p.taps)
+    }
+
+    @Test fun autoNudgeRejectsWeakIdenticalCpAlignmentAndForgetsOldTap() {
+        val p = NudgePort().apply {
+            rows = gap.map { row -> row.copy(cps = row.cps.map { it?.let { 777 } }) }
+            recaptured = rows
+            moved = full.drop(1).map { it.copy(cps = listOf(777,777,777)) }
+        }
+        p.runScan()
+        assertEquals(1, p.gestures.size)
+        assertEquals(p.rows.flatMap { it.cps }, p.checkpoint?.collectedCps)
+        assertTrue(p.checkpoint!!.pendingPage)
+        p.signature = signature(0x44444444)
+        p.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.StartIv)
+        assertEquals(0, p.taps)
+        p.scan.cancel()
+    }
+
+    @Test fun autoNudgeDiscardsLateReadAfterCancelOrForegroundLoss() {
+        for (cancel in listOf(false, true)) {
+            val p = NudgePort().apply { delayRead = true }
+            p.runScan()
+            if (cancel) p.scan.cancel() else p.inFront = false
+            checkNotNull(p.delayed).invoke()
+            advance(3_000)
+            assertEquals(1, p.gestures.size)
+            assertEquals(0, p.taps)
+            assertEquals(p.gap.flatMap { it.cps }, p.checkpoint?.collectedCps)
+        }
+    }
+
     @Test fun statusHintsFollowSlotsWithIdenticalCpAndConflictFallsBackToUnknown() {
         val left = BoxGridCpReader.Slot(0, 0)
         val missing = BoxGridCpReader.Slot(0, 1)
@@ -2145,6 +2291,59 @@ class BoxReverseAutoScanTest {
         assertEquals("NO_PROGRESS", attemptLogs.last().reason)
 
         scan.cancel()
+    }
+
+    @Test fun completedBoxRecollectUsesAnchoredTailButNeverHidesRealOrAmbiguousRow() {
+        val cps = listOf(600, 590, 580, 570, 560, 550, 540, 530, 520)
+        val perRow = listOf(
+            BoxGridCpReader.BoxRow(cps.subList(3, 6), 1000),
+            BoxGridCpReader.BoxRow(cps.subList(6, 9), 1440),
+        )
+        val control = BoxGridCpReader.BoxRow(listOf(null, null, null), 1880, 3, inferredEdge = true)
+        val variants = listOf(
+            Triple(control, 9, true),
+            Triple(control, null, true),
+            Triple(control, 12, false),
+            Triple(control.copy(inferredEdge = false), 9, false),
+            Triple(control.copy(cps = listOf(510, null, null)), 9, false),
+        )
+        for ((row, expected, opensLast) in variants) {
+            val main = Handler(Looper.getMainLooper())
+            var decision: ((BoxReverseAutoScan.BoxCpDecision) -> Unit)? = null
+            var checkpoint: BoxReverseAutoScan.ResumeState? = null
+            val taps = mutableListOf<Pair<Float, Float>>()
+            val port = object : BoxReverseAutoScan.Port {
+                override fun foreground() = true
+                override fun frame() = ReaderAutoScan.Frame(signature(0x38383838), SystemClock.elapsedRealtime(), false)
+                override fun readBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {}
+                override fun readManualBoxPage(result: (BoxReverseAutoScan.BoxPageResult) -> Unit) {
+                    result(BoxReverseAutoScan.BoxPageResult(perRow + row, 900f to 2050f,
+                        cardTapPoint = { r, c -> (100f + c * 100f) to (1000f + r * 440f) },
+                        frame = frame(), bottomButtonZoneY = 1812))
+                }
+                override fun scrollBoxDown(result: (Boolean) -> Unit) = result(true)
+                override fun tapPoint(x: Float, y: Float, result: (Boolean) -> Unit) {
+                    taps.add(x to y); result(true)
+                }
+                override fun openAppraisal(result: (Boolean) -> Unit) = result(true)
+                override fun capture(recordId: String, cpOverride: Int?, result: (OverlayIvProcessor.Outcome) -> Unit) {}
+                override fun swipeRight(result: (Boolean) -> Unit) = result(true)
+                override fun saveCheckpoint(state: BoxReverseAutoScan.ResumeState) { checkpoint = state }
+                override fun reviewBoxCps(review: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
+                    decision = result
+                }
+                override fun hint(message: String) {}
+            }
+            val scan = BoxReverseAutoScan(main, port) { _, _ -> }
+            scan.start(BoxReverseAutoScan.ResumeState(cps, 8, 0, collectingCps = true,
+                collectionComplete = true, pendingPage = true), expectedTotalCount = expected)
+            decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+            advance(100)
+            assertEquals("row=$row expected=$expected", if (opensLast) listOf(300f to 1440f) else emptyList(), taps)
+            assertEquals(cps, checkpoint?.collectedCps)
+            assertEquals(8, checkpoint?.cpIndex)
+            scan.cancel()
+        }
     }
 
     @Test fun manualRecollectTrimsConfirmedEmptyTailSlotsAndStartsIv() {
