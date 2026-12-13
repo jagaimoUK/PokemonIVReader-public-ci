@@ -450,6 +450,7 @@ internal class GoIndividualWorkflow(
         fun stopped(stage: Stage, reason: String, scene: GoWorkflowPolicy.Scene?) {}
         fun metric(event: String, elapsed: Long, success: Boolean = true) {}
         fun foreground(): Boolean
+        fun nameEditorOpeningOnSameGameWindow(): Boolean = false
         fun requestForeground() {}
         fun taggingEnabled(): Boolean = false
         fun reserveKeepTag(): Boolean = true
@@ -754,6 +755,12 @@ internal class GoIndividualWorkflow(
     private fun awaitForeground(): Boolean {
         if (port.foreground()) { activeClock.resume(); return false }
         if ((verifyMutation || port.manualTagging()) && (opened || resultVerified || namePhase)) {
+            if (stage == Stage.NAME_INPUT && port.nameEditorOpeningOnSameGameWindow()) {
+                // The input pump still requires GO focus and a verified rename editor before writing.
+                activeClock.pause(); observationEpoch++
+                pump.schedule(250)
+                return true
+            }
             finish(false, "個体確認後にGOから離れたため、一覧から再試行してください")
             return true
         }
