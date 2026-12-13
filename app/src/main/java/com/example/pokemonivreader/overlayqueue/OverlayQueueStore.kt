@@ -14,7 +14,9 @@ class OverlayQueueStore(context: Context) :
     data class Item(
         val id: Long, val sequence: Int, val search: String, val nickname: String,
         val searchCopied: Boolean, val nicknameCopied: Boolean,
-        val searchCopyCount: Int, val nicknameCopyCount: Int, val ivs: String? = null, val targetName: String? = null
+        val searchCopyCount: Int, val nicknameCopyCount: Int, val ivs: String? = null, val targetName: String? = null,
+        // Dispatch-only. Recompute from the complete session, never from persisted progress.
+        val requireUniqueIvMatch: Boolean = false,
     ) {
         val complete: Boolean get() = searchCopied && nicknameCopied
         val speciesLabel: String get() = search.substringBefore('&').let { if (it == "669") "Flabébé" else it }.take(48)
