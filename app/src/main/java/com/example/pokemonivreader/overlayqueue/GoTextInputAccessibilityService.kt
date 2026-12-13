@@ -133,12 +133,13 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             checkpointNameSaved: () -> Boolean = { true },
             reserveKeepTag: () -> Boolean,
             recordKeepTagCompletion: () -> Boolean = { true },
+            keepTagPreviouslyCompleted: () -> Boolean = { false },
             result: (Boolean, String) -> Unit,
         ): Boolean {
             val service = active ?: return false
             service.startIndividual(item, target, continuingSequence, finishAfterName, skipUnreadableCp,
                 windowPilot, checks, manualTagging, resumeSavedName, checkpointNameSaved, reserveKeepTag,
-                recordKeepTagCompletion, result)
+                recordKeepTagCompletion, keepTagPreviouslyCompleted, result)
             return true
         }
 
@@ -2231,7 +2232,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         sourceItem: OverlayQueueStore.Item, target: Target, continuingSequence: Boolean, finishAfterName: Boolean,
         skipUnreadableCp: Boolean, windowPilot: Boolean, checks: GoIndividualChecks?,
         manualTagging: Boolean, resumeSavedName: Boolean, checkpointNameSaved: () -> Boolean,
-        reserveKeepTag: () -> Boolean, recordKeepTagCompletion: () -> Boolean, onResult: (Boolean, String) -> Unit,
+        reserveKeepTag: () -> Boolean, recordKeepTagCompletion: () -> Boolean,
+        keepTagPreviouslyCompleted: () -> Boolean, onResult: (Boolean, String) -> Unit,
     ) {
         // Defense in depth: reject a prev-reset expression at the service boundary,
         // even if a future UI accidentally calls the individual SEARCH route.
@@ -2258,7 +2260,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             val trace = startTrace("INDIVIDUAL", GoWorkflowPolicy.expectedCp(item.search))
             traceEvent("START", "target=NICKNAME")
             launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp, checks, manualTagging, resumeSavedName, checkpointNameSaved,
-                SystemClock.elapsedRealtime(), trace, reserveKeepTag, recordKeepTagCompletion, ::result)
+                SystemClock.elapsedRealtime(), trace, reserveKeepTag, recordKeepTagCompletion, keepTagPreviouslyCompleted, ::result)
             return
         }
         val catalog = com.example.pokemonivreader.PokemonCatalog.get(this)
@@ -2274,7 +2276,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 GoWorkflowPolicy.expectedCp(item.search))
             traceEvent("START", "target=${target.name}")
             launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp, checks, manualTagging, resumeSavedName, checkpointNameSaved,
-                SystemClock.elapsedRealtime(), trace, reserveKeepTag, recordKeepTagCompletion, ::result)
+                SystemClock.elapsedRealtime(), trace, reserveKeepTag, recordKeepTagCompletion, keepTagPreviouslyCompleted, ::result)
             return
         }
         val token = normalized.substringBefore('&').trim()
@@ -2296,7 +2298,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 GoWorkflowPolicy.expectedCp(item.search))
             traceEvent("START", "target=${target.name}")
             launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp, checks, manualTagging, resumeSavedName, checkpointNameSaved,
-                SystemClock.elapsedRealtime(), trace, reserveKeepTag, recordKeepTagCompletion, ::result)
+                SystemClock.elapsedRealtime(), trace, reserveKeepTag, recordKeepTagCompletion, keepTagPreviouslyCompleted, ::result)
             return
         }
         val startedAt = SystemClock.elapsedRealtime()
@@ -2329,7 +2331,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             }
             val item = sourceItem.copy(search = namedQuery)
             launchIndividualWorkflow(item, target, continuingSequence, finishAfterName, skipUnreadableCp, checks, manualTagging, resumeSavedName, checkpointNameSaved,
-                startedAt, trace, reserveKeepTag, recordKeepTagCompletion, ::result)
+                startedAt, trace, reserveKeepTag, recordKeepTagCompletion, keepTagPreviouslyCompleted, ::result)
         }
     }
 
@@ -2339,6 +2341,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         manualTagging: Boolean, resumeSavedName: Boolean, checkpointNameSaved: () -> Boolean,
         startedAt: Long, trace: GoAutomationTrace,
         reserveKeepTag: () -> Boolean, recordKeepTagCompletion: () -> Boolean,
+        keepTagPreviouslyCompleted: () -> Boolean,
         result: (Boolean, String, GoIndividualWorkflow.Stage) -> Unit,
     ) {
         val editorText = item.nickname.takeIf { checks == null }
@@ -2505,6 +2508,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             override fun requestForeground() = resumeGame()
             override fun individualChecks() = checks
             override fun taggingEnabled() = !finishAfterName
+            override fun recordKeepTagCompletion() = recordKeepTagCompletion.invoke()
+            override fun keepTagPreviouslyCompleted() = keepTagPreviouslyCompleted.invoke()
             override fun reserveKeepTag() = reserveKeepTag.invoke()
             override fun requireMutationProof() = !finishAfterName && !manualTagging && item.nickname.isNotBlank()
             override fun manualTagging() = manualTagging
@@ -2691,9 +2696,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             workflow = null
             releaseVisualOverlay()
             OverlayCopyQueueController.showWorkflowHint(message, null)
-            val recorded = !ok || !run.keepTagCompleted || recordKeepTagCompletion()
-            result(ok && recorded, if (recorded) message else "保護タグの実施結果を保存できませんでした",
-                run.lastActiveStage)
+            result(ok, message, run.lastActiveStage)
             if (offerNameOkRecovery && gameInForeground()) {
                 val logExcerpt = trace.report().lines().takeLast(5).joinToString("\n")
                 OverlayCopyQueueController.showNameOkRecovery(message, logExcerpt, nameKeyboardBlocked)
@@ -4205,6 +4208,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         val needsClose = automationEntry?.needsClose(base) == true || workflow?.needsClose(base) == true ||
             sendWorkflow?.needsClose() == true
         val needsMenu = workflow?.needsMenu() == true || readerCancelled != null || sendWorkflow?.needsMenu() == true
+        val confirmingAppraisalExit = automationEntry?.awaitingAppraisalExit() == true ||
+            workflow?.awaitingAppraisalExit() == true
         val individualStage = workflow?.stage
         val needsSuggestionsClose = workflow?.needsSearchSuggestionsClose() == true
         val needsPencilHint = workflow?.needsPencilHint() == true
@@ -4399,7 +4404,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             ) else GoSendRecognition.evidence(tagged, checked(sendRow), sendRow)
             val holdRow = if (needsPending && holdTarget != null) GoTagRecognition.row(tagged, holdTarget, learned) else null
             val holdSelected = checked(holdRow)
-            val detailGray = if ((needsClose || needsMenu) && base.detail && !keyboard) gray else null
+            val detailGray = if ((needsClose || needsMenu || confirmingAppraisalExit) && base.detail && !keyboard) gray else null
             val appraisalCandidates = if ((readerActive || needsMenu) && detailGray != null)
                 buttonTemplates.load(GoLearningTarget.APPRAISAL) + appraisalTemplates else emptyList()
             val appraisal = if (appraisalCandidates.isNotEmpty() && detailGray != null) {
@@ -4434,7 +4439,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     ?.let { "${it.attack}/${it.defense}/${it.hp}" }
             } else null
             val needReaderMenu = holdStage == GoHoldWorkflow.Stage.DETAIL || (readerActive && appraisal == null)
-            val allowMenuSearch = needsMenu && base.detail && !keyboard && !base.rename && !base.list &&
+            val allowMenuSearch = (needsMenu || confirmingAppraisalExit) && base.detail && !keyboard && !base.rename && !base.list &&
                 !tagged.tagList && (!readerActive || needReaderMenu)
             val menuShape = if (allowMenuSearch) GoDetailMenuShape.find(bitmap) else null
             val menuCandidates = if (allowMenuSearch && menuShape?.box == null &&

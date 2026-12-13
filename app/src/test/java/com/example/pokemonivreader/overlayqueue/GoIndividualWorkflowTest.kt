@@ -31,6 +31,14 @@ class GoIndividualWorkflowTest {
   var chained=false
   var sequence=false
   override fun continuingSequence()=sequence
+  var keepTagEvidence = false
+  var keepTagEvidenceWrites = 0
+  override fun recordKeepTagCompletion(): Boolean {
+   keepTagEvidenceWrites++
+   keepTagEvidence = true
+   return true
+  }
+  override fun keepTagPreviouslyCompleted() = keepTagEvidence
   override fun chainName()=chained
   var manualName = false
   var skipCp = false
@@ -129,12 +137,66 @@ class GoIndividualWorkflowTest {
   assertTrue(p.entered.isEmpty())
   p.scene = detail()
   tick(3)
+  assertEquals(listOf(bubble), p.taps)
+  p.scene = detail().copy(menu = detailMenu)
+  tick(2)
   assertEquals(listOf(bubble, close), p.taps)
   assertTrue(p.entered.isEmpty())
   p.scene = list()
   tick(2)
   assertEquals(listOf(search to item.search), p.entered)
   workflow.cancel()
+ }
+
+ @Test fun rejectedInitialAppraisalDismissalDoesNotReissueOrTapDetail() {
+  val bubble = GoWorkflowPolicy.Box(600, 2500, 602, 2502)
+  val port = Port(detail().copy(appraisalDismiss = bubble)).apply { loseFocusOnTap = true }
+  val outcome = mutableListOf<Boolean>()
+  run(port, search, outcome)
+  tick(3)
+  port.foreground = true
+  port.loseFocusOnTap = false
+  port.scene = detail().copy(menu = detailMenu)
+  tick(3)
+  assertEquals(listOf(false), outcome)
+  assertTrue(port.taps.isEmpty())
+  assertTrue(port.entered.isEmpty())
+ }
+
+ @Test fun relaxedTagEvidenceSurvivesListReturnFailureAndSkipsSecondTagWrite() {
+  val bubble = GoWorkflowPolicy.Box(600, 2500, 602, 2502)
+  val port = Port(detail().copy(appraisalDismiss = bubble)).apply {
+   preset = GoIndividualChecks.RELAXED
+   sequence = true
+   chained = true
+   tagging = true
+  }
+  val outcome = mutableListOf<Boolean>()
+  val first = run(port, search, outcome)
+  tick(2)
+  port.scene = detail().copy(menu = detailMenu); tick(2)
+  assertEquals(listOf(bubble, close), port.taps)
+  port.scene = scopedList()
+  tick(3)
+  port.scene = detail().copy(menu = detailMenu); tick(2)
+  port.scene = detail().copy(tag = menuTag); tick(2)
+  port.scene = picker(false); tick(2)
+  port.scene = picker(true); tick(2)
+  assertEquals(0, port.keepTagEvidenceWrites)
+  port.scene = detail(); tick(2)
+  assertEquals(GoIndividualWorkflow.Stage.RETURN, first.stage)
+  assertEquals(1, port.keepTagEvidenceWrites)
+  shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(9))
+  assertEquals(listOf(false), outcome)
+
+  port.scene = scopedList()
+  val second = run(port, search, outcome); tick(3)
+  port.scene = detail().copy(menu = detailMenu); tick(2)
+  port.scene = scopedList(); tick(2)
+  assertEquals(GoIndividualWorkflow.Stage.DONE, second.stage)
+  assertEquals(listOf(false, true), outcome)
+  assertEquals(1, port.keepTagEvidenceWrites)
+  assertEquals(1, port.taps.count { it == prevRow })
  }
  private val detailMenu = GoWorkflowPolicy.Box(980,2480,1140,2640)
  private val menuTag = GoWorkflowPolicy.Box(800,1600,1000,1720)
@@ -375,7 +437,7 @@ class GoIndividualWorkflowTest {
   multiWithIvs.scene = detail().copy(observedIvs = "1/1/1", close = appraisalClose)
   tick(4)
   assertEquals(listOf(card, appraisalClose), multiWithIvs.taps)
-  multiWithIvs.scene = detail()
+  multiWithIvs.scene = detail().copy(menu = detailMenu)
   tick(4)
   assertEquals(listOf(card, appraisalClose, close), multiWithIvs.taps)
   multiWithIvs.scene = scopedList(count=2).copy(cards = twoCards)
@@ -1156,7 +1218,7 @@ class GoIndividualWorkflowTest {
   assertTrue(p.taps.contains(detailMenu))
   p.scene = detail(cp = 999).copy(observedIvs = "12/12/2")
   tick()
-  p.scene = detail(cp = 999)
+  p.scene = detail(cp = 999).copy(menu = detailMenu)
   tick()
   assertEquals(listOf(true), result)
  }
@@ -1239,11 +1301,11 @@ class GoIndividualWorkflowTest {
   wf.start(); tick(3)
   assertEquals(listOf(card), p.taps)
   p.scene = detail().copy(observedIvs = "12/12/2"); tick()
-  p.scene = detail(); tick()
+  p.scene = detail().copy(menu = detailMenu); tick()
   p.scene = scene; tick(2)
   assertTrue(p.taps.contains(scene.cards[1].box))
   p.scene = detail().copy(observedIvs = "12/12/2"); tick()
-  p.scene = detail(); tick()
+  p.scene = detail().copy(menu = detailMenu); tick()
   assertEquals(listOf(false), result)
   assertEquals(listOf(search to item.search), p.entered)
  }
@@ -1421,7 +1483,7 @@ class GoIndividualWorkflowTest {
    tick(3)
    assertEquals(listOf(detailMenu, appraisalLabel, introduction, dismiss), p.taps)
    assertTrue(p.entered.isEmpty())
-   p.scene = detail(cp = 999, nick = "Other")
+   p.scene = detail(cp = 999, nick = "Other").copy(menu = detailMenu)
    tick(2)
    assertEquals(listOf(name to item.nickname), p.entered)
    wf.cancel()
@@ -1437,7 +1499,7 @@ class GoIndividualWorkflowTest {
    tick(2)
    assertEquals(listOf(detailMenu, dismiss), p.taps)
    assertTrue(result.isEmpty())
-   p.scene = detail()
+   p.scene = detail().copy(menu = detailMenu)
    tick(2)
    assertEquals(listOf(false), result)
    assertTrue(p.entered.isEmpty())
@@ -1793,7 +1855,7 @@ class GoIndividualWorkflowTest {
      p.scene = detail(nick = "Stunky").copy(observedIvs = "12/12/2")
      tick()
     }
-    p.scene = detail(nick = "Stunky")
+    p.scene = detail(nick = "Stunky").copy(menu = detailMenu)
     tick(2)
     assertEquals("policy=$policy", GoIndividualWorkflow.Stage.NAME_CONFIRM, wf.stage)
 

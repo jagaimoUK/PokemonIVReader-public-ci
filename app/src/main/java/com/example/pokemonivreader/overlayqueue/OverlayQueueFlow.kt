@@ -106,6 +106,17 @@ object OverlayCleanupSearch {
     ).map { (form, region) -> Regex("\\s*\\($form\\)", RegexOption.IGNORE_CASE) to region }
     private val shadowForm = Regex("\\s*\\(Shadow\\)", RegexOption.IGNORE_CASE)
 
+    internal fun overlapBase(search: String): String? {
+        val raw = OverlayGoSearch.normalize(search).split('&').drop(1)
+            .map { it.trim().lowercase(java.util.Locale.ROOT) }.toSet()
+        if (raw.any { "!$it" in raw } || raw.count(cp::matches) > 1 ||
+            raw.count(stars::matches) > 1 ||
+            listOf("attack", "defense", "hp").any { stat ->
+                raw.count { iv.matches(it) && it.endsWith(stat) } > 1
+            }) return null
+        return base(search)
+    }
+
     fun base(search: String): String? {
         val terms = OverlayGoSearch.normalize(search).split('&').map { it.trim() }
         // Keep unsupported compound expressions out of transfer shortcuts.

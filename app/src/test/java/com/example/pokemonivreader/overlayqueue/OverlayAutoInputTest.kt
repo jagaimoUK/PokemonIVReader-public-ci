@@ -300,8 +300,9 @@ class OverlayAutoInputTest {
         assertTrue(dialog.isShowing)
     }
 
-    @Test fun directCleanupStartsWithoutTaggingAndRestoresImportantRows() {
+    @Test fun directCleanupStartsAfterRecordedProtectionAndRestoresImportantRows() {
         store.importPairs(listOf(OverlayPair("Quagsire&0attack&3defense&3hp&cp717", "AQuag")))
+        items().forEach { store.recordKeepTag(it.id) }
         ShadowSettings.setCanDrawOverlays(true)
         val c = OverlayCopyQueueController.get(context).also { controller = it }
         var callback: ((Boolean, String) -> Unit)? = null
@@ -787,6 +788,57 @@ class OverlayAutoInputTest {
         assertNotNull(panel())
     }
 
+    @Test fun cleanupOverlapIncludesRegionalEvolutionBranchesAndRejectsUnknownScope() {
+        val catalog = com.example.pokemonivreader.PokemonCatalog.get(context)
+        fun scope(query: String) = checkNotNull(CleanupOverlapScope.parse(query, catalog))
+        assertTrue(scope("+Meowth&!shadow").overlaps(scope("Perrserker")))
+        assertTrue(scope("+Wooper&!shadow").overlaps(scope("Clodsire")))
+        assertFalse(scope("+Wooper&!paldea").overlaps(scope("Wooper&paldea")))
+        assertFalse(scope("+Meowth&!shadow").overlaps(scope("Perrserker&shadow")))
+        assertFalse(scope("+Meowth").overlaps(scope("Mew")))
+        assertNull(CleanupOverlapScope.parse("+Meowth&unknown", catalog))
+        assertNull(CleanupOverlapScope.parse("+Meowth&shadow&purified", catalog))
+        assertNull(CleanupOverlapScope.parse("+Meowth&!paldea&paldea", catalog))
+        assertNull(CleanupOverlapScope.parse("Mew,Meowth", catalog))
+    }
+
+    @Test fun directCleanupChecksTheSelectedAndEachLaterFamily() {
+        val session = store.importPairs(listOf(
+            OverlayPair("Mew&cp500", "AMew"),
+            OverlayPair("Quagsire&cp600", "AQuag"),
+        ))
+        val (mew, quagsire) = items()
+        ShadowSettings.setCanDrawOverlays(true)
+        val c = OverlayCopyQueueController.get(context).also { controller = it }
+        val requests = mutableListOf<String>()
+        c.cleanupRequester = { batch, _, done ->
+            requests += batch.query.substringBefore('&')
+            done(true, "整理済み")
+            true
+        }
+        c.sendLandingRequester = { done -> done(true, "終了"); true }
+        c.openPanel()
+        fun clickFirstCleanup() {
+            val list = c.javaClass.getDeclaredField("list").apply { isAccessible = true }.get(c) as android.widget.ListView
+            val first = (0 until list.adapter.count).first {
+                (list.adapter.getItem(it) as OverlayQueuePresentation.Step).expression != null
+            }
+            buttons(list.adapter.getView(first, null, list))
+                .single { it.text.toString().startsWith("自動整理") }.performClick()
+            drainNext()
+        }
+        clickFirstCleanup()
+        assertTrue(requests.isEmpty())
+        assertTrue(store.reserveKeepTag(mew.id, session))
+        assertTrue(store.recordKeepTagCompletion(mew.id, session))
+        clickFirstCleanup()
+        assertEquals(listOf("+Mew"), requests)
+        assertTrue(store.reserveKeepTag(quagsire.id, session))
+        assertTrue(store.recordKeepTagCompletion(quagsire.id, session))
+        clickFirstCleanup()
+        assertEquals(listOf("+Mew", "+Wooper"), requests)
+    }
+
     @Test fun continuousCleanupHoldsOnlyTheUnconfirmedFamilyAndResumesItAfterTagCompletion() {
         val (_, callbacks) = startContinuous(pairs = listOf(
             OverlayPair("Mew&cp500", "AMew"),
@@ -1109,6 +1161,7 @@ class OverlayAutoInputTest {
                 "species":"clefable","target_species":"clefable_mega","target_name":"メガピクシー","mega_level":3}
         ]}"""
         store.importPairs(OverlayPairParser.parse(payload))
+        items().forEach { store.recordKeepTag(it.id) }
         ShadowSettings.setCanDrawOverlays(true)
         val c = OverlayCopyQueueController.get(context).also { controller = it }
         val manual = mutableListOf<String>()
@@ -1140,6 +1193,7 @@ class OverlayAutoInputTest {
             OverlayPair("SyntheticMissingForm&cp500", "AFirst"),
             OverlayPair("Grimer&alola&shadow&cp600", "ASecond"),
         ))
+        items().forEach { store.recordKeepTag(it.id) }
         ShadowSettings.setCanDrawOverlays(true)
         var c = OverlayCopyQueueController.get(context).also { controller = it }
         val calls = mutableListOf<String>()
@@ -1243,6 +1297,7 @@ class OverlayAutoInputTest {
 
     @Test fun ordinaryWooperCleanupGetsGeneratedFormExclusionWithoutChangingIndividualSearch() {
         store.importPairs(listOf(OverlayPair("Wooper&cp500", "AWoop", targetName = "ドオー")))
+        items().forEach { store.recordKeepTag(it.id) }
         ShadowSettings.setCanDrawOverlays(true)
         val c = OverlayCopyQueueController.get(context).also { controller = it }
         val cleanupCalls = mutableListOf<String>()
@@ -1298,6 +1353,7 @@ class OverlayAutoInputTest {
 
     @Test fun explicitPaldeanWooperScopeAllowsAutomaticCleanup() {
         store.importPairs(listOf(OverlayPair("Wooper (Paldean)&cp500", "AWoop", targetName = "ドオー")))
+        items().forEach { store.recordKeepTag(it.id) }
         ShadowSettings.setCanDrawOverlays(true)
         val c = OverlayCopyQueueController.get(context).also { controller = it }
         c.goLocaleProvider = { java.util.Locale.ENGLISH }
@@ -1593,6 +1649,7 @@ class OverlayAutoInputTest {
             OverlayPair("Venusaur&0attack&3defense&3hp&cp1490&!shadow", "AVenu1", targetName = "フシギバナ (メガ)"),
             OverlayPair("Bulbasaur&0attack&3defense&4hp&cp300&shadow", "ASBulba", targetName = "フシギバナ"),
         ))
+        items().forEach { store.recordKeepTag(it.id) }
         ShadowSettings.setCanDrawOverlays(true)
         val c = OverlayCopyQueueController.get(context).also { controller = it }
         val cleanupCalls = mutableListOf<String>()

@@ -183,6 +183,9 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 recordKeepTagCompletion = {
                     checks == GoIndividualChecks.STRICT || store.recordKeepTagCompletion(item.id, session)
                 },
+                keepTagPreviouslyCompleted = {
+                    checks != GoIndividualChecks.STRICT && session == store.currentSessionId && store.keepTagCompleted(item.id)
+                },
                 result = result)
         }
     private val defaultPrevResetRequester: (String, (Boolean, String) -> Unit) -> Boolean =
@@ -766,39 +769,11 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         query?.let { GoSendWorkflow.Batch(it, batchId, true, mode) }?.takeIf { it.protectedQuery != null }
 
     private fun cleanupOverlapsImportant(query: String, item: OverlayQueueStore.Item): Boolean {
-        val base = OverlayCleanupSearch.base(item.search) ?: return true
-        val cleanupTerms = query.split('&')
-        val importantTerms = base.split('&')
-        fun shadow(terms: List<String>): Boolean? =
-            terms.drop(1).mapNotNull {
-                when {
-                    it.equals("shadow", true) -> true
-                    it.equals("!shadow", true) -> false
-                    else -> null
-                }
-            }.distinct().singleOrNull()
-        val cleanupShadow = shadow(cleanupTerms)
-        val importantShadow = shadow(importantTerms)
-        if (cleanupShadow != null && importantShadow != null && cleanupShadow != importantShadow) return false
-        val regions = setOf("alola", "galar", "hisui", "paldea")
-        val cleanupFilters = cleanupTerms.drop(1).map { it.lowercase(java.util.Locale.ROOT) }.toSet()
-        val importantFilters = importantTerms.drop(1).map { it.lowercase(java.util.Locale.ROOT) }.toSet()
-        val cleanupRegion = cleanupFilters.intersect(regions).singleOrNull()
-        val importantRegion = importantFilters.intersect(regions).singleOrNull()
-        if (cleanupRegion != null && ("!$cleanupRegion" in importantFilters ||
-                importantRegion != null && importantRegion != cleanupRegion)) return false
-        if (importantRegion != null && "!$importantRegion" in cleanupFilters) return false
         val catalog = PokemonCatalog.get(app)
-        val target = cleanupTerms.first()
-        val important = importantTerms.first()
-        if (target.startsWith("+")) {
-            val targetFamily = catalog.goSearchCleanupFamilyDex(target.drop(1), cleanupTerms.drop(1)) ?: return true
-            val importantFamily = catalog.goSearchCleanupFamilyDex(important, importantTerms.drop(1)) ?: return true
-            return targetFamily == importantFamily
-        }
-        val targetDex = catalog.goSearchDexNumber(target, cleanupTerms.drop(1)) ?: return true
-        val importantDex = catalog.goSearchDexNumber(important, importantTerms.drop(1)) ?: return true
-        return targetDex == importantDex
+        val cleanup = CleanupOverlapScope.parse(query, catalog) ?: return true
+        val importantBase = OverlayCleanupSearch.overlapBase(item.search) ?: return true
+        val important = CleanupOverlapScope.parse(importantBase, catalog) ?: return true
+        return cleanup.overlaps(important)
     }
 
     private fun manualDiscardFromLatestBatch() {
@@ -2018,7 +1993,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             if (incompletePrev > 0) append("。未解除のprev / subprevが${incompletePrev}グループ残っています")
         })
     }
-    private fun requestCommand(step: OverlayQueuePresentation.Step, index: Int, directlyStarted: Boolean = false) {
+    private fun requestCommand(step: OverlayQueuePresentation.Step, index: Int) {
         if (controlsLocked || readerCleanupMode || steps.getOrNull(index) != step) return
         val expression = step.expression ?: return
         val session = store.currentSessionId
@@ -2033,8 +2008,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         }
         val progress = overlayCleanupProgress()
         val previousHold = steps.indexOfFirst { progress.isHeld(it.cleanupProgressKey) }
-        val important = if (directlyStarted && previousHold < 0) emptyList() else
-            store.items(id = session, filter = OverlayQueueStore.Filter.ALL).filter { it.nickname.isNotBlank() }
+        val important = store.items(id = session, filter = OverlayQueueStore.Filter.ALL).filter { it.nickname.isNotBlank() }
         var nextIndex = if (previousHold < 0) index else minOf(index, previousHold)
         sequenceRunning = true
         val generation = continuousGeneration
@@ -2055,7 +2029,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 val key = row.cleanupProgressKey ?: continue
                 if (progress.isComplete(key)) continue
                 val liveQuery = row.automaticCleanup?.let { cleanupSourceScope(it).automatic }
-                if (liveQuery != null && (!directlyStarted || progress.isHeld(key)) && important.any {
+                if (liveQuery != null && important.any {
                     !store.keepTagCompleted(it.id) && cleanupOverlapsImportant(liveQuery, it)
                 }) {
                     metrics.recordCleanupPreSearch("OVERLAY_CLEANUP", "cleanup_keeps_unverified")
@@ -2103,7 +2077,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 setInputStatus("自動整理を終了しました。整理${held.size}件を保留しました")
             } else finishOnSendResults(session, "自動整理とsendタグ・お気に入りの確認が完了しました")
         }
-        retryAction = { requestCommand(step, index, directlyStarted) }
+        retryAction = { requestCommand(step, index) }
         next()
     }
     private fun inputCleanup(value: String) {
@@ -2292,7 +2266,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 h.action.contentDescription = "$display の整理"
                 h.action.setOnClickListener {
                     if (manualHandoffs) manualQuery?.let(::inputCleanup)
-                    else requestCommand(step, cursor.position + position, directlyStarted = true)
+                    else requestCommand(step, cursor.position + position)
                 }
                 h.manual.visibility = if (expression == null) View.GONE else View.VISIBLE
                 h.manual.text = "手動で博士送り（sendタグなし）"
