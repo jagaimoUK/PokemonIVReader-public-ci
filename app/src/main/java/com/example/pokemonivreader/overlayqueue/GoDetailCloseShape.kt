@@ -73,12 +73,14 @@ internal object GoDetailCloseShape {
 
     private fun recognize(bitmap: Bitmap, searchRegion: GoWorkflowPolicy.Box?): Result = Mats().use { mats ->
         val width = bitmap.width
+        // The extra pixels support the circle and the edge filter, not additional tap centers.
         val margin = (.09 * width).roundToInt()
         val left = searchRegion?.let { (it.left - margin).coerceAtLeast(0) } ?: (.35 * width).roundToInt()
         val top = searchRegion?.let { (it.top - margin).coerceAtLeast(0) } ?: (.80 * bitmap.height).roundToInt()
         val right = searchRegion?.let { (it.right + margin).coerceAtMost(width) } ?: (.65 * width).roundToInt()
         val roiWidth = right - left
-        val roiHeight = bitmap.height - top
+        val bottom = searchRegion?.let { (it.bottom + margin).coerceAtMost(bitmap.height) } ?: bitmap.height
+        val roiHeight = bottom - top
         if (roiWidth < 3 || roiHeight < 3) return@use Result(null, null, "unsupported_frame")
 
         val source = IntArray(roiWidth * roiHeight)
