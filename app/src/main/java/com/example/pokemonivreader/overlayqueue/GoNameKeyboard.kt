@@ -72,6 +72,32 @@ internal class GoNameKeyboard<T>(private val clock: () -> Long) {
             buttons.filter { proven != null && it.windowId == proven.windowId && it.node == proven.node }
                 .map { it.box }
 
+        /**
+         * Pure tap guard for GO's final rename confirmation OK.
+         * Distinguishes "no native OK visible" (empty list -> allowed) from
+         * "native controls unobservable" (null -> rejected), and keeps anonymous
+         * diagnostic reason codes free of PII/nicknames.
+         */
+        fun <T> nameOkRejectionReason(
+            workflowActive: Boolean,
+            gameInForeground: Boolean,
+            imeVisible: Boolean?,
+            writeProofRequired: Boolean,
+            writeProofValid: Boolean,
+            nativeButtons: () -> List<Control<T>>?,
+            provenNativeOk: Control<T>?,
+            targetBox: GoWorkflowPolicy.Box,
+        ): String? {
+            if (!workflowActive || !gameInForeground) return "workflow_or_foreground_changed"
+            if (imeVisible != false) return "ime_open_or_unknown"
+            if (writeProofRequired && !writeProofValid) return "write_proof_stale"
+            val buttons = nativeButtons() ?: return "native_controls_unknown"
+            if (!GoWorkflowPolicy.exposed(targetBox, remainingNativeOk(buttons, provenNativeOk))) {
+                return "verified_native_ok_still_visible"
+            }
+            return null
+        }
+
         fun <T> bars(editors: List<Control<T>>, buttons: List<Control<T>>): List<Bar<T>> =
             editors.flatMap { editor ->
                 buttons.filter { button ->

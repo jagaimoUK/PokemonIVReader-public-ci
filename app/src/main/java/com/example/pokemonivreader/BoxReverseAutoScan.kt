@@ -157,22 +157,14 @@ internal class BoxReverseAutoScan(
         val savedRecordSlots: Set<Int> = emptySet(),
         val savedHistoryStatuses: Map<Int, BoxSlotStatus> = emptyMap(),
     ) {
-        fun badgeLabel(index: Int): String? {
-            val cp = collectedCps.getOrNull(index) ?: return null
-            if (index in excludedSlots) return null
-            if (index in savedHistoryStatuses) return when (savedHistoryStatuses[index]) {
-                BoxSlotStatus.SHADOW -> "🔥"
-                BoxSlotStatus.PURIFIED -> "✦"
-                else -> null
-            }
-            val badge = slotStatuses[index]?.takeIf { it.cp == cp }?.badge()
-            if (index in unverifiedStatusSlots) return null
-            return when (badge) {
-                ShadowRecognizer.BoxEvidence.SHADOW -> "🔥"
-                ShadowRecognizer.BoxEvidence.PURIFIED -> "✦"
-                else -> null
-            }
-        }
+        fun badgeLabel(index: Int): String? = BoxSlotStatus.displayBadge(
+            collectedCps = collectedCps,
+            index = index,
+            excludedSlots = excludedSlots,
+            savedHistoryStatuses = savedHistoryStatuses,
+            slotStatuses = slotStatuses,
+            unverifiedStatusSlots = unverifiedStatusSlots,
+        )
     }
 
     interface Port {
@@ -270,10 +262,12 @@ internal class BoxReverseAutoScan(
     private var boxPositionVerified = false
     private var reopenedBadgeCps = emptySet<Int>()
     private val freshBadgeSlots = mutableMapOf<Int, Int>()
+    private val transientMissCounts = mutableMapOf<Int, Int>()
 
     private fun markReopenedBadges(cps: List<Int?>) {
         reopenedBadgeCps = BoxSlotStatus.duplicateBadgeCps(cps, slotStatusEvidence)
         freshBadgeSlots.clear()
+        transientMissCounts.clear()
     }
 
     private fun restoreSlotEvidence(cps: List<Int?>, evidence: Map<Int, BoxSlotStatus.Observation>) {
@@ -1213,6 +1207,7 @@ internal class BoxReverseAutoScan(
 
     private fun clearSlotStatus(index: Int) {
         freshBadgeSlots.remove(index)
+        transientMissCounts.remove(index)
         slotStatusEvidence.remove(index)
         slotReferences[index]?.let { slotReferences[index] = it.copy(observedStatus = null) }
     }
@@ -1231,6 +1226,9 @@ internal class BoxReverseAutoScan(
         slotReferences.keys.retainAll(collectedCps.indices)
         slotStatusEvidence.keys.retainAll(collectedCps.indices)
         slotStatusEvidence.entries.removeAll { (index, observation) -> collectedCps[index] != observation.cp }
+        freshBadgeSlots.keys.retainAll(collectedCps.indices)
+        freshBadgeSlots.entries.removeAll { (index, cp) -> collectedCps[index] != cp }
+        transientMissCounts.keys.retainAll(slotStatusEvidence.keys)
         savedRecords.keys.retainAll(validSavedRecords().keys)
         val snap = page.referenceSnapshot
         if (offset != null) {
@@ -1239,15 +1237,23 @@ internal class BoxReverseAutoScan(
                     val idx = (offset + row) * 3 + col
                     if (idx !in collectedCps.indices) continue
                     val cp = collectedCps[idx]
+                    val pageCp = page.rows[row].cps.getOrNull(col)
+                    val existing = slotStatusEvidence[idx]?.takeIf { it.cp == cp }
                     val observed = page.statuses[BoxGridCpReader.Slot(row, col)]
-                        ?.takeIf { it.cp == cp && it.cp == page.rows[row].cps.getOrNull(col) }
+                        ?.takeIf { it.cp == cp && it.cp == pageCp }
                     val hint = observed?.takeIf { it.evidence.isNotEmpty() }?.let {
+                        transientMissCounts.remove(idx)
                         val reopening = it.cp in reopenedBadgeCps && freshBadgeSlots[idx] != it.cp
-                        val earlier = slotStatusEvidence[idx].takeUnless { reopening && it?.badge() != ShadowRecognizer.BoxEvidence.CONFLICT }
+                        val earlier = existing.takeUnless { prev ->
+                            reopening && prev?.badge() != ShadowRecognizer.BoxEvidence.CONFLICT
+                        }
                         if (it.badge() != null) freshBadgeSlots[idx] = it.cp
                         it.withEarlier(earlier).also { combined ->
                             slotStatusEvidence[idx] = combined
                         }
+                    }
+                    if (observed != null && observed.evidence.isEmpty() && existing != null && existing.manualStatus == null) {
+                        transientMissCounts[idx] = (transientMissCounts[idx] ?: 0) + 1
                     }
                     val target = snap?.slotTargetRects?.get(row to col)
                     val label = snap?.slotLabelRects?.get(row to col)
@@ -1497,7 +1503,8 @@ internal class BoxReverseAutoScan(
                 savedHistoryStatuses = port.savedHistoryStatuses(validSavedRecords()),
                 unverifiedStatusSlots = slotStatusEvidence.filter { (index, observation) ->
                     unplacedCurrentPage ||
-                        (observation.cp in reopenedBadgeCps && freshBadgeSlots[index] != observation.cp)
+                        (observation.cp in reopenedBadgeCps && freshBadgeSlots[index] != observation.cp) ||
+                        (observation.manualStatus == null && (transientMissCounts[index] ?: 0) >= 2)
                 }.keys.toSet(),
             )
         ) { decision ->
@@ -1754,8 +1761,9 @@ internal class BoxReverseAutoScan(
         }
         if (status == BoxSlotStatus.UNKNOWN) clearSlotStatus(index)
         else {
+            transientMissCounts.remove(index)
             slotStatusEvidence[index] = BoxSlotStatus.Observation(cp, emptySet(), status)
-            if (onPlacedPage) freshBadgeSlots[index] = cp
+            if (onPlacedPage || !duplicate) freshBadgeSlots[index] = cp
             slotReferences[index]?.let { slotReferences[index] = it.copy(observedStatus = slotStatusEvidence[index]) }
         }
         reviewBoxCps("CP$cp の区分を${status.label}に変更しました。")
@@ -2153,7 +2161,7 @@ internal class BoxReverseAutoScan(
                 }
                 detailRetries++
                 if (detailRetries < MAX_RETRIES) {
-                    port.hint("評価を再読取中（${outcome.text}）")
+                    port.hint(listOfNotNull("評価を再読取中（${outcome.text}）", boxLabel).joinToString(" "))
                     stage = Stage.WAIT_DETAIL
                     detailWaitSince = now()
                     candidate = null

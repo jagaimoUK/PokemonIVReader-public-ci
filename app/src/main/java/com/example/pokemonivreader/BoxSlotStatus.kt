@@ -70,6 +70,34 @@ internal enum class BoxSlotStatus(val label: String) {
                 cps.getOrNull(index) == observed.cp && observed.badge() != null
             }
 
+        /**
+         * Display-only badge symbol for the BOX minimap. Kept strictly separate from
+         * [forReverseCapture] entity trust so UI continuity never inflates saved IV trust.
+         */
+        fun displayBadge(
+            collectedCps: List<Int?>,
+            index: Int,
+            excludedSlots: Set<Int>,
+            savedHistoryStatuses: Map<Int, BoxSlotStatus>,
+            slotStatuses: Map<Int, Observation>,
+            unverifiedStatusSlots: Set<Int>,
+        ): String? {
+            val cp = collectedCps.getOrNull(index) ?: return null
+            if (index in excludedSlots) return null
+            if (index in savedHistoryStatuses) return when (savedHistoryStatuses[index]) {
+                SHADOW -> "🔥"
+                PURIFIED -> "✦"
+                else -> null
+            }
+            val badge = slotStatuses[index]?.takeIf { it.cp == cp }?.badge()
+            if (index in unverifiedStatusSlots) return null
+            return when (badge) {
+                ShadowRecognizer.BoxEvidence.SHADOW -> "🔥"
+                ShadowRecognizer.BoxEvidence.PURIFIED -> "✦"
+                else -> null
+            }
+        }
+
         // A detector supplies positive evidence for this card only. A missing
         // marker is insufficient evidence for NORMAL.
         fun observe(

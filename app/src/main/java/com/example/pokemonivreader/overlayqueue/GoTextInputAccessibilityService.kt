@@ -91,6 +91,14 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         // Only the accessibility service can establish the currently focused GO window.
         // Do not mistake launcher activity resolution for game foreground state.
         internal fun isGameForeground(): Boolean = active?.gameInForeground() == true
+        internal fun runWhenGameForeground(action: () -> Unit): Boolean {
+            val service = active ?: return false
+            service.scheduleGameForegroundAction(action)
+            return true
+        }
+        internal fun clearPendingGameForegroundAction() {
+            active?.clearGameForegroundAction()
+        }
         internal fun detectedGoLocale(): java.util.Locale? = active?.let {
             it.detectedGoAccessibilityLocale() ?: it.lastObservedGoLocale
         }
@@ -273,10 +281,33 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         data class Node(val editor: AccessibilityNodeInfo) : NameEditorSource
     }
     private data class NameEditorProof(
-        val generation: Int, val epoch: Int, val source: NameEditorSource,
+        val generation: Int, val epoch: Int, val writeEpoch: Int, val source: NameEditorSource,
         val nativeEditor: AccessibilityNodeInfo?,
     )
     private var nameEditorEpoch = 0
+    private var nameWriteEpoch = 0
+    @Volatile private var activeNameWriteText: String? = null
+    @Volatile private var pendingGameForegroundAction: (() -> Unit)? = null
+
+    private fun scheduleGameForegroundAction(action: () -> Unit) {
+        pendingGameForegroundAction = null
+        if (gameInForeground()) {
+            main.post { action() }
+        } else {
+            pendingGameForegroundAction = action
+        }
+    }
+
+    private fun clearGameForegroundAction() {
+        pendingGameForegroundAction = null
+    }
+
+    private fun dispatchPendingGameForegroundActionIfReady() {
+        val action = pendingGameForegroundAction ?: return
+        if (!gameInForeground()) return
+        pendingGameForegroundAction = null
+        main.post { action() }
+    }
     private var verifiedEditorInfo: EditorInfo? = null
     private var verifiedEditorTarget: Target? = null
     private data class SearchSubmission(
@@ -2532,6 +2563,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             override fun enterName(text: String, hint: GoNicknameTrigger.Hint?, result: (Boolean, String) -> Unit) =
                 beginRequest(Target.NICKNAME, text, hint, verifyText = checks == null, onNameVerified = { proof ->
                     nameProof = proof
+                    activeNameWriteText = text
                     rememberNameEdit()
                 }, result = result)
             override fun submitSearch() = submitVerifiedSearch()
@@ -2548,6 +2580,11 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 nicknameKeyboard.step(nameKeyboardPort, imeVisible || keyboardVisible())
             }
             override fun verifiedNameEditor() = hasVerifiedNameEditor()
+            override fun verifiedNameWrite(): Boolean =
+                nameProof?.let { proof ->
+                    proof.generation == generation && proof.writeEpoch == nameWriteEpoch && gameInForeground()
+                } == true
+            override fun nameOkBlocked(reason: String) = traceEvent("NAME_OK_BLOCKED", "reason=$reason")
             override fun canRecoverNameEdit(): Boolean {
                 val edit = interruptedNameEdit ?: return false
                 return edit.item.id == item.id && edit.item.search == item.search && edit.item.nickname == item.nickname &&
@@ -2564,6 +2601,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
             override fun nameEditClosed() { interruptedNameEdit = null }
             override fun nameSaved() {
                 interruptedNameEdit = null
+                activeNameWriteText = null
                 traceEvent("NAME_SAVED", "detail_confirmed=true verification=" + (checks?.name ?: "LEGACY"))
             }
             override fun nameSaveEvidence(cpMatches: Boolean?, nicknameMatches: Boolean) =
@@ -2574,12 +2612,19 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     traceEvent("NAME_OK_BLOCKED", "reason=$reason")
                     return GoIndividualWorkflow.NameOkAction.REJECTED
                 }
-                if (workflow !== run || !gameInForeground()) return reject("workflow_or_foreground_changed")
-                if (cleanupImeVisibility() != false) return reject("ime_open_or_unknown")
-                if (checks != null && nameProof?.generation != generation) return reject("write_proof_stale")
-                val (_, buttons) = nativeNameControls(editorText) ?: return reject("native_controls_unknown")
-                if (!GoWorkflowPolicy.exposed(box, GoNameKeyboard.remainingNativeOk(buttons, verifiedNativeNameOk)))
-                    return reject("verified_native_ok_still_visible")
+                val proofValid = nameProof?.let { proof ->
+                    proof.generation == generation && proof.writeEpoch == nameWriteEpoch
+                } == true
+                GoNameKeyboard.nameOkRejectionReason(
+                    workflowActive = workflow === run,
+                    gameInForeground = gameInForeground(),
+                    imeVisible = cleanupImeVisibility(),
+                    writeProofRequired = checks != null || nameProof != null,
+                    writeProofValid = proofValid,
+                    nativeButtons = { nativeNameControls(editorText)?.second },
+                    provenNativeOk = verifiedNativeNameOk,
+                    targetBox = box,
+                )?.let(::reject)?.let { return it }
                 rememberNameEdit()
                 val bounds = Rect(box.left, box.top, box.right, box.bottom)
                 if (allowNode && clickNameOkNode(bounds)) return GoIndividualWorkflow.NameOkAction.NODE
@@ -2662,6 +2707,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     }
 
     private fun cancelRequest(message: String) {
+        activeNameWriteText = null
         catchTrial?.stop(message)
         val reading = readerCancelled; readerCancelled = null; readerLease++
         reading?.invoke()
@@ -2714,15 +2760,32 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event != null && event.eventType and WAKE_EVENTS != 0) {
             if (event.packageName?.toString() == GO_PACKAGE &&
-                event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) cleanupSearchChange?.invoke(event)
+                event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
+                cleanupSearchChange?.invoke(event)
+                if (replacement == null && verification == null && inputPump == null) {
+                    val expected = activeNameWriteText
+                    val edited = event.text?.joinToString("")
+                    val source = event.source
+                    if (expected != null && !edited.isNullOrEmpty() && edited != expected &&
+                        source?.isEditable == true && source.isVisibleToUser) {
+                        nameWriteEpoch++
+                    }
+                }
+            }
             if (event.packageName?.toString() == GO_PACKAGE && windows.any {
                     it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.id == event.windowId }) {
                 gameWindowIds.add(event.windowId)
             }
             if (replacement != null) replacement?.wake() else verification?.wake() ?: inputPump?.wake()
-            if (!gameInForeground()) {
+            val owner = foregroundOwner()
+            if (owner != GO_PACKAGE) {
                 interruptedNameEdit = null
                 nameEditorEpoch++
+                // Only a known foreign app invalidates a verified name write; transient
+                // null roots while closing the IME keep the verified write proof intact.
+                if (owner != null) nameWriteEpoch++
+            } else {
+                dispatchPendingGameForegroundActionIfReady()
             }
             pendingLocalePump?.wake(); automationEntry?.wake();workflow?.wake();bulkWorkflow?.wake();sendWorkflow?.wake()
         }
@@ -2742,10 +2805,13 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         // Keep the explicit request; onDestroy and the stop button still cancel it.
         clearVerifiedEditor()
         nameEditorEpoch++
+        nameWriteEpoch++
         pendingLocalePump?.wake(); replacement?.wake(); verification?.wake(); inputPump?.wake(); automationEntry?.wake();workflow?.wake();bulkWorkflow?.wake();sendWorkflow?.wake()
     }
 
     override fun onDestroy() {
+        clearGameForegroundAction()
+        activeNameWriteText = null
         cancelRequest("ユーザー補助が終了したため入力を中止しました")
         lastObservedGoLocale = null
         visionWorker.shutdownNow()
@@ -2837,7 +2903,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         is NameEditorSource.Connection -> nativeNameControls(value.takeIf { verifyText })?.first
                             ?.singleOrNull { it.node.isFocused }?.node
                     }
-                    onNameVerified(NameEditorProof(generation, nameEditorEpoch, nameSource, nativeEditor))
+                    onNameVerified(NameEditorProof(generation, nameEditorEpoch, nameWriteEpoch, nameSource, nativeEditor))
                 }
                 pendingFinish = null
                 searchSubmission = if (ok && checkedSearchEditor)

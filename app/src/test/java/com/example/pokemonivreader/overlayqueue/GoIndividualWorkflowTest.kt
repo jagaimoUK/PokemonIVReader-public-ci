@@ -83,6 +83,8 @@ class GoIndividualWorkflowTest {
   override fun closeNameKeyboard(imeVisible: Boolean){hides++; imeVisibilityAtClose += imeVisible}
   val imeVisibilityAtClose = mutableListOf<Boolean>()
   var editorMatches = false
+  var nameWriteVerified = false
+  val nameOkBlockedReasons = mutableListOf<String>()
   var interruptedNameEdit = false
   val recoveredNameEdits = mutableListOf<GoWorkflowPolicy.Box?>()
   var savedNames = 0
@@ -97,6 +99,8 @@ class GoIndividualWorkflowTest {
   var acceptNameOkNode = false
   val nameOkNodeAllowed = mutableListOf<Boolean>()
   override fun verifiedNameEditor() = editorMatches
+  override fun verifiedNameWrite() = nameWriteVerified
+  override fun nameOkBlocked(reason: String) { nameOkBlockedReasons += reason }
   override fun tapNameOk(box: GoWorkflowPolicy.Box, allowNode: Boolean, completed: (Boolean) -> Unit): GoIndividualWorkflow.NameOkAction {
    nameOkResult = completed
    nameOkNodeAllowed += allowNode
@@ -1507,6 +1511,235 @@ class GoIndividualWorkflowTest {
    assertEquals(GoIndividualWorkflow.Stage.STOPPED, stuckWf.stage)
    assertEquals(listOf(false), stuckResult)
    assertTrue(stuckMessages.single().contains("二重タップはしていません"))
+  }
+
+  @Test fun verifiedNameWriteAllowsSaveDialogOkTapWhenOcrMisreadsModalAndDetailCpIsUnknown() {
+   val titleLine = GoWorkflowPolicy.Line("ニックネームの変更", GoWorkflowPolicy.Box(260, 920, 960, 1000))
+   val port = strictPort(scopedList()).apply { nameWriteVerified = true }
+   val workflow = run(port, search)
+   tick(3)
+   port.scene = detail(nick = "Stunky")
+   tick(2)
+   assertEquals(GoIndividualWorkflow.Stage.NAME_CONFIRM, workflow.stage)
+
+   // Exact v1075/v1066 failure shape: IME closed, rename=true, ok found, detailCpMatch=unknown (cp=null),
+   // and modal OCR misread the written nickname even though WRITE_INPUT_CONNECTION verified it.
+   port.scene = GoWorkflowPolicy.Scene(
+    rename = true,
+    cp = null,
+    keyboard = false,
+    lines = listOf(titleLine, GoWorkflowPolicy.Line("ASku>Dewll", GoWorkflowPolicy.Box(200, 1100, 900, 1200))),
+    ok = ok,
+    width = 1220,
+    height = 2712,
+   )
+   tick(2)
+   assertEquals(1, port.taps.count { it == ok })
+   assertEquals(GoIndividualWorkflow.Stage.SAVE, workflow.stage)
+   // Recognition + tap must NOT claim saved before GO actually transitions back to the detail screen.
+   assertEquals(0, port.savedNames)
+   assertTrue(port.nameOkBlockedReasons.isEmpty())
+
+   port.nameOkResult!!(true)
+   tick(1)
+   assertEquals(0, port.savedNames)
+   assertEquals(GoIndividualWorkflow.Stage.SAVE, workflow.stage)
+
+   // Only after GO actually returns to detail with matching CP and nickname does save complete.
+   port.scene = detail().copy(menu = detailMenu)
+   tick(2)
+   assertEquals(1, port.savedNames)
+   assertEquals(GoIndividualWorkflow.Stage.TAG_MENU, workflow.stage)
+   workflow.cancel()
+  }
+
+  @Test fun verifiedNameWriteRejectsUnverifiedWriteWrongScreenCpMismatchAndInvalidOkPosition() {
+   val titleLine = GoWorkflowPolicy.Line("ニックネームの変更", GoWorkflowPolicy.Box(260, 920, 960, 1000))
+
+   // 1. Without verified write proof, OCR mismatch must still be blocked and traced.
+   val unverified = strictPort(scopedList()).apply { nameWriteVerified = false }
+   val wf1 = run(unverified, search)
+   tick(3)
+   unverified.scene = detail(nick = "Stunky")
+   tick(2)
+   unverified.scene = GoWorkflowPolicy.Scene(
+    rename = true, cp = null, keyboard = false,
+    lines = listOf(titleLine, GoWorkflowPolicy.Line("Unreadable", GoWorkflowPolicy.Box(200, 1100, 900, 1200))),
+    ok = ok, width = 1220, height = 2712,
+   )
+   tick(2)
+   assertEquals(0, unverified.taps.count { it == ok })
+   assertEquals(GoIndividualWorkflow.Stage.NAME_CONFIRM, wf1.stage)
+   assertTrue(unverified.nameOkBlockedReasons.contains("dialog_text_mismatch"))
+   wf1.cancel()
+
+   // 2. With verified write proof, wrong screens, IME open, and out-of-dialog OK bounds must never tap.
+   val guarded = strictPort(scopedList()).apply { nameWriteVerified = true }
+   val wf2 = run(guarded, search)
+   tick(3)
+   guarded.scene = detail(nick = "Stunky")
+   tick(2)
+   val unsafeScenes = listOf(
+    // Non-rename screen carrying a stray ok box
+    GoWorkflowPolicy.Scene(rename = false, detail = true, cp = 131, ok = ok, width = 1220, height = 2712),
+    // List screen carrying a stray ok box
+    GoWorkflowPolicy.Scene(rename = true, list = true, cp = 131, ok = ok, width = 1220, height = 2712),
+    // IME still open (IME OK must stay distinct from GO final confirmation OK)
+    GoWorkflowPolicy.Scene(rename = true, keyboard = true, cp = null, ok = ok, width = 1220, height = 2712),
+    // OK positioned above dialog title
+    GoWorkflowPolicy.Scene(
+     rename = true, cp = null, lines = listOf(titleLine),
+     ok = GoWorkflowPolicy.Box(400, 700, 800, 790), width = 1220, height = 2712,
+    ),
+    // OK outside dialog horizontal band
+    GoWorkflowPolicy.Scene(
+     rename = true, cp = null, lines = listOf(titleLine),
+     ok = GoWorkflowPolicy.Box(10, 1500, 120, 1590), width = 1220, height = 2712,
+    ),
+   )
+   for (unsafe in unsafeScenes) {
+    guarded.scene = unsafe
+    tick(2)
+   }
+   assertEquals(0, guarded.taps.count { it == ok })
+   assertEquals(GoIndividualWorkflow.Stage.NAME_CONFIRM, wf2.stage)
+
+   // 3. Visible CP mismatch must abort rather than tap OK.
+   val result = mutableListOf<Boolean>()
+   val cpMismatch = strictPort(scopedList()).apply { nameWriteVerified = true }
+   run(cpMismatch, search, result)
+   tick(3)
+   cpMismatch.scene = detail(nick = "Stunky")
+   tick(2)
+   cpMismatch.scene = GoWorkflowPolicy.Scene(
+    rename = true, cp = 999, keyboard = false,
+    lines = listOf(titleLine, GoWorkflowPolicy.Line("ASku>Dewll", GoWorkflowPolicy.Box(200, 1100, 900, 1200))),
+    ok = ok, width = 1220, height = 2712,
+   )
+   tick(2)
+   assertEquals(0, cpMismatch.taps.count { it == ok })
+   assertEquals(listOf(false), result)
+   wf2.cancel()
+  }
+
+  @Test fun nameOkTapGuardDistinguishesEmptyNativeControlsFromUnobservableAndChecksAllRejectionReasons() {
+   val goDialogOk = GoWorkflowPolicy.Box(400, 1500, 800, 1590)
+   val nativeImeOk = GoNameKeyboard.Control("ime_ok_node", 7, GoWorkflowPolicy.Box(900, 1400, 1180, 1500))
+   val overlappingNativeOk = GoNameKeyboard.Control("ime_ok_node", 7, GoWorkflowPolicy.Box(380, 1490, 820, 1600))
+
+   // 1. Observable native controls with NO native OK remaining (emptyList) MUST allow GO dialog OK tap.
+   assertNull(
+    GoNameKeyboard.nameOkRejectionReason(
+     workflowActive = true,
+     gameInForeground = true,
+     imeVisible = false,
+     writeProofRequired = true,
+     writeProofValid = true,
+     nativeButtons = { emptyList<GoNameKeyboard.Control<String>>() },
+     provenNativeOk = nativeImeOk,
+     targetBox = goDialogOk,
+    )
+   )
+
+   // 2. Unobservable native controls (null) MUST reject with native_controls_unknown.
+   assertEquals(
+    "native_controls_unknown",
+    GoNameKeyboard.nameOkRejectionReason(
+     workflowActive = true,
+     gameInForeground = true,
+     imeVisible = false,
+     writeProofRequired = true,
+     writeProofValid = true,
+     nativeButtons = { null },
+     provenNativeOk = nativeImeOk,
+     targetBox = goDialogOk,
+    )
+   )
+
+   // 3. Remaining proven native IME OK overlapping targetBox rejects; non-overlapping native OK allows GO dialog OK.
+   assertEquals(
+    "verified_native_ok_still_visible",
+    GoNameKeyboard.nameOkRejectionReason(
+     workflowActive = true,
+     gameInForeground = true,
+     imeVisible = false,
+     writeProofRequired = true,
+     writeProofValid = true,
+     nativeButtons = { listOf(overlappingNativeOk) },
+     provenNativeOk = overlappingNativeOk,
+     targetBox = goDialogOk,
+    )
+   )
+   assertNull(
+    GoNameKeyboard.nameOkRejectionReason(
+     workflowActive = true,
+     gameInForeground = true,
+     imeVisible = false,
+     writeProofRequired = true,
+     writeProofValid = true,
+     nativeButtons = { listOf(nativeImeOk) },
+     provenNativeOk = nativeImeOk,
+     targetBox = goDialogOk,
+    )
+   )
+
+   // 4. Earlier guards short-circuit without walking native controls, returning anonymous reason codes only.
+   var nativeWalks = 0
+   val countWalk: () -> List<GoNameKeyboard.Control<String>>? = { nativeWalks++; emptyList() }
+   assertEquals(
+    "workflow_or_foreground_changed",
+    GoNameKeyboard.nameOkRejectionReason(false, true, false, true, true, countWalk, null, goDialogOk)
+   )
+   assertEquals(
+    "workflow_or_foreground_changed",
+    GoNameKeyboard.nameOkRejectionReason(true, false, false, true, true, countWalk, null, goDialogOk)
+   )
+   assertEquals(
+    "ime_open_or_unknown",
+    GoNameKeyboard.nameOkRejectionReason(true, true, true, true, true, countWalk, null, goDialogOk)
+   )
+   assertEquals(
+    "ime_open_or_unknown",
+    GoNameKeyboard.nameOkRejectionReason(true, true, null, true, true, countWalk, null, goDialogOk)
+   )
+   assertEquals(
+    "write_proof_stale",
+    GoNameKeyboard.nameOkRejectionReason(true, true, false, true, false, countWalk, null, goDialogOk)
+   )
+   assertEquals(0, nativeWalks)
+  }
+
+  @Test fun allCheckPresetsPreventDoubleTapAndBlockTaggingUntilRenameDialogCloses() {
+   for (policy in listOf(null, GoIndividualChecks.NONE, GoIndividualChecks.RELAXED, GoIndividualChecks.STRICT)) {
+    val p = strictPort(scopedList()).apply {
+     preset = policy
+     strictMutation = policy == null
+     nameWriteVerified = true
+    }
+    val targetItem = if (policy == GoIndividualChecks.STRICT) item.copy(ivs = "12/12/2") else item
+    val wf = GoIndividualWorkflow(Handler(Looper.getMainLooper()), targetItem, search, p) { _, _ -> }.also { it.start() }
+    tick(3)
+    if (policy == GoIndividualChecks.STRICT) {
+     p.scene = detail(nick = "Stunky").copy(observedIvs = "12/12/2")
+     tick()
+    }
+    p.scene = detail(nick = "Stunky")
+    tick(2)
+    assertEquals("policy=$policy", GoIndividualWorkflow.Stage.NAME_CONFIRM, wf.stage)
+
+    p.scene = dialog(nick = "Different OCR").copy(cp = null)
+    tick(2)
+    // Exactly one NAME_OK tap sent; while gesture hasn't completed and dialog stays open, no double-tap and no tagging.
+    assertEquals("policy=$policy", 1, p.taps.count { it == ok })
+    assertEquals("policy=$policy", GoIndividualWorkflow.Stage.SAVE, wf.stage)
+    assertEquals("policy=$policy", 0, p.keepTagReservations)
+    assertEquals("policy=$policy", 0, p.savedNames)
+    tick(4)
+    assertEquals("policy=$policy", 1, p.taps.count { it == ok })
+    assertEquals("policy=$policy", GoIndividualWorkflow.Stage.SAVE, wf.stage)
+    assertEquals("policy=$policy", 0, p.keepTagReservations)
+    wf.cancel()
+   }
   }
 }
 

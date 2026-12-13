@@ -45,7 +45,9 @@
              after showing the search overlay and requesting GO's launcher task. -->
         <activity android:name="com.example.pokemonivreader.overlayqueue.OverlayCopyQueueImportActivity"
             android:label="厳選検索式を取り込む" android:exported="true"
-            android:taskAffinity="${applicationId}.overlayImport" android:launchMode="singleTask">
+            android:theme="@style/Theme.PokemonIVReader.AutomationReturn"
+            android:taskAffinity="${applicationId}.overlayImport" android:launchMode="singleTask"
+            android:excludeFromRecents="true">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

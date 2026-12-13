@@ -549,6 +549,16 @@ class GoButtonLearningTest {
         ReaderOverlayVisibility.register(null)
         ReaderOverlayVisibility.pause().invoke()
         assertEquals(1, paused)
+
+        ReaderOverlayVisibility.registerWebHider(null)
+        ReaderOverlayVisibility.hideForWebSelection()
+        var hiddenForWeb = 0
+        ReaderOverlayVisibility.registerWebHider { hiddenForWeb++ }
+        ReaderOverlayVisibility.hideForWebSelection()
+        assertEquals(1, hiddenForWeb)
+        ReaderOverlayVisibility.registerWebHider(null)
+        ReaderOverlayVisibility.hideForWebSelection()
+        assertEquals(1, hiddenForWeb)
     }
 
     @Test fun sharedLearningMenuSkipsDetachedOrLockedHostSafely() {
