@@ -1180,7 +1180,10 @@ internal class GoIndividualWorkflow(
             }
         }
         val count = scene.count ?: maxOf(scene.cards.size, scene.visualCount)
-        if (count <= 0 || count != scene.cards.size || scene.visualCount > count) {
+        // A matching CP on the only card corroborates an explicit one-result header.
+        // Raw mint pixel runs can overcount and cannot override all three signals.
+        val verifiedSingleton = scene.count == 1 && cp != null && scene.cards.singleOrNull()?.cp == cp
+        if (count <= 0 || count != scene.cards.size || (scene.visualCount > count && !verifiedSingleton)) {
             previousResults = null
             blocked("検索結果の候補数と位置を確認中"); return
         }

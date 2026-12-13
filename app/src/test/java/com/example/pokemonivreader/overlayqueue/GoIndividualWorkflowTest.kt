@@ -1460,6 +1460,35 @@ class GoIndividualWorkflowTest {
    assertTrue(messages.single().contains("0件"))
   }
 
+  @Test fun matchingSingletonContinuesDespiteExtraHpBarDetections() {
+   for (bars in 2..3) {
+    val p = Port(list().copy(visualCount = bars)).apply { preset = GoIndividualChecks.RELAXED }
+    val workflow = run(p, search)
+    tick(3)
+    assertEquals(listOf(card), p.taps)
+    assertEquals(0, p.submits)
+    workflow.cancel()
+   }
+  }
+
+  @Test fun extraHpBarsStillRequireCorroborationForAOneCardResult() {
+   val candidate = list().cards.single()
+   val ambiguous = listOf(
+    list().copy(count = null, visualCount = 2),
+    list(2).copy(cards = listOf(candidate), visualCount = 2),
+    list(2).copy(count = 1, visualCount = 2),
+    list().copy(cards = listOf(candidate.copy(cp = null)), visualCount = 2),
+    list().copy(cards = listOf(candidate.copy(cp = 132)), visualCount = 2),
+   )
+   for (scene in ambiguous) {
+    val p = Port(scene).apply { preset = GoIndividualChecks.RELAXED }
+    val workflow = run(p, search)
+    tick(3)
+    assertTrue("unexpected tap for $scene", p.taps.isEmpty())
+    workflow.cancel()
+   }
+  }
+
   @Test fun relaxedAndNoneSkipTagMenuWhenDetailAlreadyShowsPrevChip() {
    val prevChip = GoWorkflowPolicy.Line("#prev  tallest", GoWorkflowPolicy.Box(120, 1450, 420, 1520))
    val savedDetail = detail().copy(lines = detail().lines + prevChip, menu = detailMenu)
