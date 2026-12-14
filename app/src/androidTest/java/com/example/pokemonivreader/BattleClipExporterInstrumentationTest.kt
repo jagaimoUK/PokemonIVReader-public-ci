@@ -21,6 +21,7 @@ class BattleClipExporterInstrumentationTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val resolver = context.contentResolver
+        // Run bash tools/generate_battle_clip_fixture.sh before assembling the test APK.
         val original = instrumentation.context.assets.open("battle-clip-synthetic.mp4").use { it.readBytes() }
         val input = requireNotNull(resolver.insert(
             MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
