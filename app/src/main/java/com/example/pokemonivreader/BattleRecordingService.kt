@@ -28,7 +28,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Phase B feasibility sample. Video only; never touches ScreenCaptureService's projection or history. */
+/** Phase B feasibility sample. Never touches ScreenCaptureService's projection or history. */
 class BattleRecordingService : Service() {
     companion object {
         private const val NOTIFICATION = 16211
@@ -39,6 +39,7 @@ class BattleRecordingService : Service() {
         private const val ACTION_CANCEL = "battlerecording.CANCEL"
         const val CONSENT = "projection_consent"
         const val RESULT_CODE = "projection_code"
+        const val REQUEST_PLAYBACK = "capture_go_playback"
         const val PRIVATE_PREVIEW = "private_battle_preview"
         private const val STORAGE_LIMIT = 260_000_000L
         private const val MAX_MS = 480_000
@@ -63,6 +64,9 @@ class BattleRecordingService : Service() {
     private var display: VirtualDisplay? = null
     private var projection: MediaProjection? = null
     private var encoder: MediaRecorder? = null
+    private var playback: BattlePlaybackCapture? = null
+    private var soundRequested = false
+    private var videoStartNanos = 0L
     private var started = false
     private var finalizing = false
     private val projectionCallback = object : MediaProjection.Callback() {
@@ -91,9 +95,10 @@ class BattleRecordingService : Service() {
         val consent = intent.getParcelableExtra(CONSENT, Intent::class.java)
         if (consent == null) { stopSelf(); return }
         active = true
+        soundRequested = intent.getBooleanExtra(REQUEST_PLAYBACK, false)
         try {
             createChannel()
-            startForeground(NOTIFICATION, notification("録画中（映像のみ）", ACTION_END, "停止して自動切り出し"),
+            startForeground(NOTIFICATION, notification(if (soundRequested) "録画中（GO内部音声を取得）" else "録画中（映像のみ）", ACTION_END, "停止して自動切り出し"),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             val ps = requireNotNull(getSystemService(MediaProjectionManager::class.java))
                 .getMediaProjection(intent.getIntExtra(RESULT_CODE, 0), consent)
@@ -106,7 +111,8 @@ class BattleRecordingService : Service() {
             val width = ((dm.widthPixels.toLong() * height / dm.heightPixels).toInt()).let { it - it % 2 }
             val folder = staging(this)
             check(folder.isDirectory || folder.mkdirs())
-            check(folder.usableSpace > STORAGE_LIMIT + 100_000_000L)
+            check(folder.usableSpace > STORAGE_LIMIT * (if (soundRequested) 2L else 1L) + 100_000_000L)
+            if (soundRequested) playback = BattlePlaybackCapture(this, ps, File(folder, "playback.m4a"))
             val destination = staged(this)
             if (destination.exists()) check(destination.delete())
             val screen = MediaRecorder(this)
@@ -130,12 +136,16 @@ class BattleRecordingService : Service() {
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, screen.surface, null, main)
             check(display != null)
             screen.start()
+            videoStartNanos = System.nanoTime()
             started = true
+            playback?.start()
             main.postDelayed(stopAtCap, MAX_MS.toLong() - 1_000)
         } catch (_: Exception) {
+            playback?.requestStop()
             releaseCapture()
             staged(this).delete()
-            done("録画を開始できませんでした。端末の録画機能を利用できます。", false)
+            done(if (soundRequested) "GOの内部音声を開始できませんでした。音声が必要なら端末の録画機能を利用してください。"
+                else "録画を開始できませんでした。端末の録画機能を利用できます。", false)
         }
     }
 
@@ -144,6 +154,8 @@ class BattleRecordingService : Service() {
         finalizing = true
         main.removeCallbacks(stopAtCap)
         // Finalize the on-disk container before OCR; never scan a partially written movie.
+        val audio = playback
+        audio?.requestStop()
         val usable = releaseCapture()
         if (!usable) {
             staged(this).delete()
@@ -165,8 +177,27 @@ class BattleRecordingService : Service() {
         scope.launch {
             var completed = false
             var saved = 0
+            var missingSound = false
+            val folder = staging(applicationContext)
+            val capturedSound = File(folder, "playback.m4a")
+            val joined = File(folder, "joined.mp4")
             try {
                 withContext(Dispatchers.IO) {
+                    if (soundRequested) {
+                        if (audio?.finish() != true) {
+                            missingSound = true
+                            return@withContext
+                        }
+                        try {
+                            BattlePlaybackCapture.join(staged(applicationContext), capturedSound, joined,
+                                (audio.startNanos - videoStartNanos).coerceAtLeast(0L) / 1000)
+                            java.nio.file.Files.move(joined.toPath(), staged(applicationContext).toPath(),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+                        } catch (_: Exception) {
+                            missingSound = true
+                            return@withContext
+                        }
+                    }
                     val info = BattleClipExporter.inspect(applicationContext, source)
                     val candidates = BattleClipScanner.scan(applicationContext, source, info.durationUs / 1000) {}
                     for (clip in candidates) {
@@ -183,8 +214,13 @@ class BattleRecordingService : Service() {
             } finally {
                 // An automatically found match does not prove other matches were absent.
                 // Retain only the short-lived private source until the user discards it or it expires.
-                done(if (completed) "${saved}試合を別保存しました。一時録画から気づいた漏れを手動で保存できます。"
-                    else "試合の境界を確定できませんでした（保存済み：${saved}）。手動で切り出せます。", true)
+                capturedSound.delete()
+                joined.delete()
+                done(when {
+                    missingSound -> "GOの内部音声を確認できず、自動保存していません。無音の一時動画は手動で利用できます。"
+                    completed -> "${saved}試合を別保存しました。一時録画から気づいた漏れを手動で保存できます。"
+                    else -> "試合の境界を確定できませんでした（保存済み：${saved}）。手動で切り出せます。"
+                }, true)
             }
         }
     }
@@ -241,6 +277,7 @@ class BattleRecordingService : Service() {
     override fun onDestroy() {
         scope.cancel()
         main.removeCallbacks(stopAtCap)
+        playback?.requestStop()
         if (started) releaseCapture()
         active = false
         super.onDestroy()

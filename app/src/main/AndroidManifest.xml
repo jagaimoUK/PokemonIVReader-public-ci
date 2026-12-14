@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Optional, user-consented playback-only capture scoped to GO UID. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- Screen capture and floating-button permissions -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

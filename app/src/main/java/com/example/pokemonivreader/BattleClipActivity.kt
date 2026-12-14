@@ -102,6 +102,8 @@ class BattleClipActivity : ComponentActivity() {
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) chooseSource(uri)
         }
+        var capturePlayback by rememberSaveable { mutableStateOf(false) }
+        var requestProjection by remember { mutableStateOf(false) }
         val screenConsent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == RESULT_OK && result.data != null &&
                 !ScreenCaptureService.isSessionActive && !BattleRecordingService.active && Build.VERSION.SDK_INT >= 35
@@ -111,11 +113,26 @@ class BattleClipActivity : ComponentActivity() {
                         action = BattleRecordingService.ACTION_BEGIN
                         putExtra(BattleRecordingService.RESULT_CODE, result.resultCode)
                         putExtra(BattleRecordingService.CONSENT, result.data)
+                        putExtra(BattleRecordingService.REQUEST_PLAYBACK, capturePlayback)
                     })
-                    message = "録画は停止通知から終了できます。映像のみ記録します。"
+                    message = if (capturePlayback) "録画は停止通知で終了できます。GOの内部音声のみ取得します。"
+                        else "録画は停止通知から終了できます。映像のみ記録します。"
                 } catch (_: Exception) {
                     message = "対戦録画を開始できませんでした。端末の録画機能から作成した動画を選べます。"
                 }
+            }
+        }
+
+        val playbackPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) requestProjection = true
+            else message = "内部音声の許可がないため録画を開始しませんでした。"
+        }
+        LaunchedEffect(requestProjection) {
+            if (requestProjection) {
+                requestProjection = false
+                val manager = requireNotNull(getSystemService(MediaProjectionManager::class.java))
+                screenConsent.launch(manager.createScreenCaptureIntent())
+                message = "画面共有ではPokémon GOのアプリだけを選んでください。"
             }
         }
 
@@ -174,8 +191,8 @@ class BattleClipActivity : ComponentActivity() {
                         recordingRevision++
                     }) { Text("前回の一時録画を削除") }
                 } else {
-                    Text("アプリ内録画は映像のみの試験版です。音声が必要なら端末で録画し、上から選択してください。")
-                    Button(enabled = !busy, onClick = {
+                    Text("アプリ内録画の試験版。内部音声を選ぶ場合はGOだけを対象にし、マイクは使用しません。")
+                    fun beginRecording(withPlayback: Boolean) {
                         if (ScreenCaptureService.isSessionActive || BattleRecordingService.active) {
                             message = "IV読み取りの画面共有または前の録画が終了してから開始してください。"
                         } else if (androidx.core.content.ContextCompat.checkSelfPermission(
@@ -184,11 +201,17 @@ class BattleClipActivity : ComponentActivity() {
                         ) {
                             message = "停止ボタンを表示するため、Android設定で読み取りアプリの通知を有効にしてください。"
                         } else {
-                            val manager = requireNotNull(getSystemService(MediaProjectionManager::class.java))
-                            screenConsent.launch(manager.createScreenCaptureIntent())
-                            message = "画面共有ではPokémon GOのアプリだけを選んでください。"
+                            capturePlayback = withPlayback
+                            val check = androidx.core.content.ContextCompat.checkSelfPermission(
+                                applicationContext, android.Manifest.permission.RECORD_AUDIO,
+                            )
+                            if (withPlayback && check != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                                playbackPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+                            else requestProjection = true
                         }
-                    }) { Text("対戦の録画を開始（映像のみ）") }
+                    }
+                    Button(enabled = !busy, onClick = { beginRecording(true) }) { Text("対戦を録画（GOの内部音声あり）") }
+                    TextButton(enabled = !busy, onClick = { beginRecording(false) }) { Text("対戦を録画（映像のみ）") }
                 }
             }
             val current = sourceUri?.let(Uri::parse)
