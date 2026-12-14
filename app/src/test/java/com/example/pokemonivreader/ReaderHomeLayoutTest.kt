@@ -41,6 +41,10 @@ class ReaderHomeLayoutTest {
         compose.onNodeWithText("自動登録データをコピー").assertIsDisplayed()
         compose.onNodeWithText("厳選アプリへ送る").assertIsDisplayed()
         compose.onNodeWithText("読み取りを開始").assertIsDisplayed()
+        compose.onNodeWithTag("reader-settings").assertIsDisplayed()
+        val gear = compose.onNodeWithTag("reader-settings").fetchSemanticsNode().boundsInRoot
+        val start = compose.onNodeWithTag("reader-start").fetchSemanticsNode().boundsInRoot
+        assertTrue("Settings must not overlap the start action", gear.bottom < start.top || gear.left > start.right)
         assertThumbPosition()
         compose.onNodeWithText("詳細設定を表示").assertDoesNotExist()
         compose.onNodeWithText("低スコア個体を一括検索").assertDoesNotExist()
