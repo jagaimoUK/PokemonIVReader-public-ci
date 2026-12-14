@@ -605,6 +605,7 @@ internal class ReaderResumePopup(private val context: Context) {
                             isExcluded -> "× 空き"
                             cp != null && badge != null && !shadowBadge -> "$cp\n$badge"
                             cp != null -> "$cp"
+                            idx in review.uncertainTailSlots -> "位置\n未確定"
                             else -> "🔴 ?"
                         }
                         val bg = when {

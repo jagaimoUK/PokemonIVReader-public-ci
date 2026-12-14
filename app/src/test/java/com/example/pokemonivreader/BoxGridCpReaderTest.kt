@@ -11,6 +11,33 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = android.app.Application::class)
 class BoxGridCpReaderTest {
+    @Test fun alignedInferredTailHintIsTransientAndDoesNotChangeStoredCps() {
+        val known = List(72) { 100 + it }
+        val occupancy = listOf(BoxGridCpReader.Occupancy.UNKNOWN, BoxGridCpReader.Occupancy.UNKNOWN,
+            BoxGridCpReader.Occupancy.OCCUPIED)
+        val top = BoxGridCpReader.BoxRow(List(3) { null },143,3,occupancy,inferredEdge=true)
+        val middle = (21..23).map { i -> BoxGridCpReader.BoxRow(known.subList(i*3,i*3+3),583+440*(i-21)) }
+        val tail = BoxGridCpReader.BoxRow(List(3) { null },1903,3,occupancy,inferredEdge=true)
+        fun sample(row: BoxGridCpReader.BoxRow): BoxGridCpReader.Collector {
+            val c=BoxGridCpReader.Collector()
+            c.restore(known)
+            val page=listOf(top)+middle+row
+            val offset=checkNotNull(c.locatePage(page,allowExtend=true))
+            c.repairPageWithCorrections(page,offset)
+            return c
+        }
+        val c=sample(tail)
+        assertEquals(setOf(72,73),c.inferredAlignedTailIndices())
+        assertEquals(known+List(3){null},c.flattenedCps())
+        assertTrue(c.fill(72, 299))
+        assertTrue(c.inferredAlignedTailIndices().isEmpty())
+        assertTrue(sample(tail.copy(inferredEdge=false)).inferredAlignedTailIndices().isEmpty())
+        val restarted=BoxGridCpReader.Collector()
+        restarted.restore(known+List(3){null})
+        assertTrue(restarted.inferredAlignedTailIndices().isEmpty())
+        assertEquals(known+List(3){null},restarted.flattenedCps())
+    }
+
     @Test fun parseCpTextHandlesHalfAndFullWidth() {
         assertEquals(1497, BoxGridCpReader.parseCpText("CP 1497"))
         assertEquals(593, BoxGridCpReader.parseCpText("ＣＰ：５９３"))

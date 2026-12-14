@@ -156,6 +156,7 @@ internal class BoxReverseAutoScan(
         val unverifiedStatusSlots: Set<Int> = emptySet(),
         val savedRecordSlots: Set<Int> = emptySet(),
         val savedHistoryStatuses: Map<Int, BoxSlotStatus> = emptyMap(),
+        val uncertainTailSlots: Set<Int> = emptySet(),
     ) {
         fun badgeLabel(index: Int): String? = BoxSlotStatus.displayBadge(
             collectedCps = collectedCps,
@@ -1695,6 +1696,11 @@ internal class BoxReverseAutoScan(
                 slotStatuses = BoxSlotStatus.checkpointEvidence(collectedCps, slotStatusEvidence),
                 savedRecordSlots = validSavedRecords().keys,
                 savedHistoryStatuses = port.savedHistoryStatuses(validSavedRecords()),
+                uncertainTailSlots = if (unplacedCurrentPage || reviewAfterUnplacedPage) emptySet()
+                    else collector.inferredAlignedTailIndices().filterTo(mutableSetOf()) {
+                        it in collectedCps.indices && collectedCps[it] == null && it !in excludedSlots &&
+                            it !in readSlots && slotStatusEvidence[it]?.badge() == null
+                    },
                 unverifiedStatusSlots = slotStatusEvidence.filter { (index, observation) ->
                     // A detector miss is not contrary evidence. Keep the minimap
                     // stable only while the original alignment still supports this slot.
