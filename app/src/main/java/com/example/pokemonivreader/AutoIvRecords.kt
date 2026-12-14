@@ -527,6 +527,15 @@ internal object AutoIvRecords {
     fun canExport(row: Row): Boolean = row.ready && row.cp in 1..10000 &&
         row.source.isNotBlank() && row.shadow != ShadowRecognizer.State.UNKNOWN
 
+    /** For a compatible review receiver only, never for ordinary/automatic handoff. */
+    fun tallestReviewFor(rows: List<Row>, receiverCapability: String?): ReaderTallestReviewExport.Payload? {
+        if (receiverCapability != ReaderTallestReviewExport.FORMAT) return null
+        return ReaderTallestReviewExport.encode(receiverCapability, rows.filter(::canExport).map { row ->
+            ReaderTallestReviewExport.Observation(row.sourceId, row.cp, row.a, row.d, row.h,
+                row.shadow.transferStatus, row.tallest)
+        })
+    }
+
     fun prompt(rows: List<Row>): String {
         val confirmed = rows.filter(::canExport).groupBy { row ->
             // Preserve the observed form. The Web GameMaster decides which forms to evaluate.
