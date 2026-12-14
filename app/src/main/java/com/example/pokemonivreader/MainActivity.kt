@@ -611,6 +611,11 @@ internal fun IvReaderScreen(ivRevision: Int, refreshOnOpen: Boolean = true) {
                 context.startActivity(Intent(context, ReaderIndividualSyncActivity::class.java))
             }) { Text("確認済み個体の同期") }
         }
+        item {
+            TextButton(onClick = {
+                context.startActivity(Intent(context, BattleClipActivity::class.java))
+            }) { Text("対戦録画を切り出す") }
+        }
         if(actionMessage.isNotBlank()) { item { Text(actionMessage,style=MaterialTheme.typography.bodySmall) } }
         item {
             Text("自動読み取り履歴", style = MaterialTheme.typography.titleMedium)

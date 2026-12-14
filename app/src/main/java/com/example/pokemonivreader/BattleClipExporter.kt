@@ -1,0 +1,161 @@
+package com.example.pokemonivreader
+
+import android.content.ContentValues
+import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import java.nio.ByteBuffer
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+internal data class BattleClipSource(val durationUs: Long, val hasAudio: Boolean, val rotation: Int, val previewRatio: Float)
+
+internal object BattleClipExporter {
+    private const val MaxSampleBytes = 32 * 1024 * 1024
+
+    private inline fun <T> withExtractor(context: Context, source: Uri, block: (MediaExtractor) -> T): T {
+        require(source.scheme == "content")
+        val input = MediaExtractor()
+        try {
+            input.setDataSource(context, source, emptyMap())
+            return block(input)
+        } finally {
+            input.release()
+        }
+    }
+
+    private fun track(input: MediaExtractor, prefix: String): Int? =
+        (0 until input.trackCount).firstOrNull { input.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith(prefix) == true }
+
+    fun inspect(context: Context, source: Uri): BattleClipSource {
+        require(source.scheme == "content")
+        val retriever = MediaMetadataRetriever()
+        val rotation: Int
+        val durationUs: Long
+        try {
+            retriever.setDataSource(context, source)
+            rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            require(durationMs in 1..Int.MAX_VALUE.toLong()) { "Unsupported video duration" }
+            durationUs = durationMs * 1000
+        } finally {
+            retriever.release()
+        }
+        return withExtractor(context, source) { input ->
+            val video = requireNotNull(track(input, "video/")) { "No video track" }
+            // Prefer the video track duration; a slightly longer audio track must not
+            // make the interface offer video that is not in the recording.
+            val fmt = input.getTrackFormat(video)
+            val videoUs = if (fmt.containsKey(MediaFormat.KEY_DURATION)) fmt.getLong(MediaFormat.KEY_DURATION) else durationUs
+            require(videoUs in 1L..Int.MAX_VALUE.toLong() * 1000)
+            val width = fmt.getInteger(MediaFormat.KEY_WIDTH).coerceAtLeast(1)
+            val height = fmt.getInteger(MediaFormat.KEY_HEIGHT).coerceAtLeast(1)
+            val ratio = if (rotation == 90 || rotation == 270) height.toFloat() / width else width.toFloat() / height
+            BattleClipSource(videoUs, track(input, "audio/") != null, rotation, ratio.coerceIn(0.48f, 2f))
+        }
+    }
+
+    fun boundaries(context: Context, source: Uri, info: BattleClipSource, startUs: Long, endUs: Long): BattleClipPlan =
+        withExtractor(context, source) { input ->
+            val video = requireNotNull(track(input, "video/"))
+            input.selectTrack(video)
+            input.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            check(input.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) { "No sync sample at the start" }
+            val first = input.sampleTime
+            input.seekTo(endUs, MediaExtractor.SEEK_TO_NEXT_SYNC)
+            val next = input.sampleTime.takeIf {
+                it >= endUs && input.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+            }
+            BattleClipPlan.resolve(startUs, endUs, info.durationUs, first, next)
+        }
+
+    suspend fun export(context: Context, source: Uri, info: BattleClipSource, plan: BattleClipPlan): Uri {
+        check(Build.VERSION.SDK_INT >= 29) { "MediaStore export requires Android 10" }
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, "GO-match-" + java.util.UUID.randomUUID() + ".mp4")
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/GO Clips")
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+        // New MediaStore row, never opening the selected recording for writing.
+        val result = requireNotNull(resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values))
+        var published = false
+        try {
+            require(result != source) { "Output must be separate from source" }
+            requireNotNull(resolver.openFileDescriptor(result, "rw")).use { descriptor ->
+                val mux = MediaMuxer(descriptor.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                try {
+                    if (info.rotation in listOf(0, 90, 180, 270)) mux.setOrientationHint(info.rotation)
+                    val tracks = withExtractor(context, source) { input ->
+                        val video = requireNotNull(track(input, "video/"))
+                        val audio = track(input, "audio/")
+                        require((audio != null) == info.hasAudio) { "Source audio changed" }
+                        listOfNotNull(video, audio).map { index -> index to mux.addTrack(input.getTrackFormat(index)) }
+                    }
+                    mux.start()
+                    tracks.forEachIndexed { ordinal, (inputIndex, outputIndex) ->
+                        copyTrack(context, source, inputIndex, outputIndex, ordinal == 0, mux, plan)
+                    }
+                    mux.stop()
+                } finally {
+                    mux.release()
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            check(resolver.update(result, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null) == 1)
+            published = true
+            return result
+        } finally {
+            if (!published && result != source) runCatching { resolver.delete(result, null, null) }
+        }
+    }
+
+    private suspend fun copyTrack(
+        context: Context, source: Uri, inputIndex: Int, outputIndex: Int, isVideo: Boolean,
+        mux: MediaMuxer, plan: BattleClipPlan,
+    ) {
+        val coroutineContext = currentCoroutineContext()
+        withExtractor(context, source) { input ->
+            input.selectTrack(inputIndex)
+            input.seekTo(plan.startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            var data = ByteBuffer.allocateDirect(256 * 1024)
+            var written = 0
+            val bufferInfo = MediaCodec.BufferInfo()
+            while (input.sampleTrackIndex != -1) {
+                coroutineContext.ensureActive()
+                val sourceUs = input.sampleTime
+                val flags = input.sampleFlags
+                val sync = flags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+                // For encoded video, stop at the next GOP boundary, not an
+                // arbitrary packet in a decode-order sequence.
+                if (sourceUs >= plan.endUs && (!isVideo || sync)) break
+                val outputUs = plan.relativeTimeUs(sourceUs)
+                if (outputUs != null) {
+                    check(flags and (MediaExtractor.SAMPLE_FLAG_ENCRYPTED or MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) == 0) {
+                        "Unsupported sample format"
+                    }
+                    if (isVideo && written == 0) check(sync && sourceUs == plan.startUs)
+                    val sampleSize = input.sampleSize
+                    require(sampleSize in 1L..MaxSampleBytes.toLong()) { "Unsupported sample size" }
+                    if (data.capacity() < sampleSize) data = ByteBuffer.allocateDirect(sampleSize.toInt())
+                    data.clear()
+                    val read = input.readSampleData(data, 0)
+                    check(read.toLong() == sampleSize)
+                    bufferInfo.set(0, read, outputUs, if (isVideo && sync) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                    mux.writeSampleData(outputIndex, data, bufferInfo)
+                    written++
+                }
+                if (!input.advance()) break
+            }
+            check(written > 0) { if (isVideo) "Clip has no video samples" else "Clip has no audio samples in this range" }
+        }
+    }
+}

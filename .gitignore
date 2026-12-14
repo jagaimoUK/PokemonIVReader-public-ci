@@ -37,3 +37,6 @@ backups/
 .env.*
 captures/
 *.log
+
+# Optional synthetic #162 emulator test fixture. Generate with tools/generate_battle_clip_fixture.sh.
+/app/src/androidTest/assets/battle-clip-synthetic.mp4
