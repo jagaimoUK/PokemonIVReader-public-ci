@@ -282,6 +282,10 @@ internal fun IvReaderScreen(ivRevision: Int, refreshOnOpen: Boolean = true) {
         }
     }
     fun startOrShowCapture() {
+        if (BattleRecordingService.active) {
+            captureIssue = "対戦録画が終了してからIV読み取りを開始してください。"
+            return
+        }
         if(ScreenCaptureService.isSessionActive) {
             try {
                 context.startService(Intent(context,ScreenCaptureService::class.java).apply {

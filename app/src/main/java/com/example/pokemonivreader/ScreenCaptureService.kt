@@ -247,6 +247,10 @@ class ScreenCaptureService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
+                if (BattleRecordingService.active) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 if (projection == null) {
                     val code = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
                     @Suppress("DEPRECATION")
