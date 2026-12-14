@@ -10,6 +10,9 @@ import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import java.util.concurrent.Executor
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -60,8 +63,11 @@ internal object BattleClipScanner {
                             throw e
                         }
                         val lines = ocr.textBlocks.flatMap { block -> block.lines }
-                        val centre = lines.filter { line -> line.inZone(frame, 0.32, 0.70, 0.30, 0.69) }
-                            .map { it.text }
+                        val centre = lines.filter { line -> line.inZone(frame, 0.29, 0.72, 0.30, 0.69) }
+                            .map { it.text }.let { initial ->
+                                if (initial.any { it.trim() in setOf("1", "2", "3", "GO", "GO!") }) initial
+                                else initial + centreFallback(frame, recognizer)
+                            }
                         val result = lines.filter { line -> line.inZone(frame, 0.12, 0.88, 0.14, 0.72) }
                             .map { it.text }
                         val lower = lines.filter { line -> line.inZone(frame, 0.12, 0.88, 0.65, 0.97) }
@@ -70,8 +76,11 @@ internal object BattleClipScanner {
                         val splitCp = cp.any { it.inZone(frame, 0.0, 0.48, 0.02, 0.51) } &&
                             cp.any { it.inZone(frame, 0.52, 1.0, 0.02, 0.51) }
                         val splitBars = greenBar(frame, .03, .47, .44, .61) &&
-                            greenBar(frame, .52, .95, .19, .36)
-                        evidence += BattleClipSignals.observe(t, splitCp || splitBars, centre, result, lower)
+                            greenBar(frame, .52, .95, .19, .54)
+                        val noHud = !splitCp && !splitBars
+                        val ringRelevant = evidence.takeLast(8).any { it.resultText }
+                        evidence += BattleClipSignals.observe(t, !noHud, centre, result, lower,
+                            rewardRing = noHud && ringRelevant && rewardRing(frame))
                     } finally {
                         if (releaseFrame) frame.recycle()
                     }
@@ -85,6 +94,66 @@ internal object BattleClipScanner {
         } finally {
             frames.release()
         }
+    }
+
+    private fun centreFallback(frame: Bitmap, recognizer: com.google.mlkit.vision.text.TextRecognizer): List<String> {
+        val left = (frame.width * .18).toInt()
+        val top = (frame.height * .37).toInt()
+        val width = (frame.width * .65).toInt()
+        val height = (frame.height * .31).toInt()
+        val pixels = IntArray(width * height)
+        frame.getPixels(pixels, 0, width, left, top, width, height)
+        var light = 0
+        for (i in pixels.indices) {
+            val rgb = pixels[i]
+            val r = (rgb shr 16) and 255
+            val g = (rgb shr 8) and 255
+            val b = rgb and 255
+            val white = r > 220 && g > 220 && b > 220
+            pixels[i] = if (white) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+            if (white) light++
+        }
+        if (light < pixels.size / 50 || light > pixels.size / 3) return emptyList()
+        val crop = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+        var cleanup = true
+        try {
+            val task = recognizer.process(InputImage.fromBitmap(crop, 0))
+            val result = try {
+                Tasks.await(task, 8, TimeUnit.SECONDS)
+            } catch (e: Exception) {
+                cleanup = false
+                task.addOnCompleteListener(directExecutor) { crop.recycle() }
+                throw e
+            }
+            return result.text.lines()
+        } finally {
+            if (cleanup) crop.recycle()
+        }
+    }
+
+    // Reward animation corroborates an already detected result title. It is
+    // never a result on its own (the same shape also occurs before matches).
+    private fun rewardRing(frame: Bitmap): Boolean {
+        val w = frame.width
+        val h = frame.height
+        val xs = (0 until 24).map { cos(it * PI / 12) }
+        val ys = (0 until 24).map { sin(it * PI / 12) }
+        for (cy in (h * .39).toInt()..(h * .56).toInt() step 4) {
+            for (cx in (w * .46).toInt()..(w * .55).toInt() step 3) {
+                for (r in (w * .11).toInt()..(w * .27).toInt() step 2) {
+                    var bright = 0
+                    for (i in xs.indices) {
+                        val rgb = frame.getPixel((cx + r * xs[i]).toInt(), (cy + r * ys[i]).toInt())
+                        val red = (rgb shr 16) and 255
+                        val green = (rgb shr 8) and 255
+                        val blue = rgb and 255
+                        if (green >= 160 && blue >= 190 && blue >= red + 8 && green >= red - 5) bright++
+                    }
+                    if (bright >= 19) return true
+                }
+            }
+        }
+        return false
     }
 
     private fun Text.Line.inZone(frame: Bitmap, x0: Double, x1: Double, y0: Double, y1: Double): Boolean {
