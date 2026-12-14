@@ -1026,6 +1026,26 @@ internal object BoxGridCpReader {
             page.isNotEmpty() && offset + page.size == allRows.size &&
                 page.last().occupiedCount == allRows.last().occupiedCount
 
+        // Presentation only: restored plans deliberately have no last-page evidence.
+        fun inferredAlignedTailIndices(): Set<Int> {
+            val edge = lastPage.lastOrNull() ?: return emptySet()
+            val last = allRows.lastOrNull() ?: return emptySet()
+            if (lastPageOffset <= 0 || lastPageOffset + lastPage.size != allRows.size ||
+                lastPage.size < 3 || !edge.inferredEdge || !last.inferredEdge ||
+                edge.cps.any { it != null } || last.cps.any { it != null } ||
+                last.occupiedCount != edge.occupiedCount || last.occupancy != edge.occupancy ||
+                Occupancy.UNKNOWN !in edge.occupancy.orEmpty() ||
+                Occupancy.OCCUPIED !in edge.occupancy.orEmpty()) return emptySet()
+            for (i in lastPage.lastIndex - 2 until lastPage.lastIndex) {
+                val row = lastPage[i]
+                val stored = allRows[lastPageOffset + i]
+                if (row.inferredEdge || row.cps.count { it != null } < 2 ||
+                    row.cps != stored.cps) return emptySet()
+            }
+            val first = allRows.lastIndex * 3
+            return (0 until last.occupiedCount).mapTo(mutableSetOf()) { first + it }
+        }
+
         fun lastPageRows(): List<BoxRow> = lastPage
 
         fun rowCount(): Int = allRows.size
