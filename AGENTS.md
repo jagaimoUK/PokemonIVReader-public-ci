@@ -22,8 +22,15 @@ This file applies to all AI coding assistants and automation operating in this r
 ## PR, CI, and APK release batching policy (2026-11-27)
 - **Batch related small fixes into 1 PR**: Group related small fixes for the same feature/screen (2–4 items) into a single feature branch and PR, separating each fix into its own logical commit so issues can be bisected or reverted cleanly while running Public CI only once.
 - **Separate unrelated changes**: Keep distinct domains (e.g., CI/workflow changes vs. app features, or Web vs. Android) in separate PRs.
-- **APK release on demand only**: Merge passing PRs to `main` without triggering `android-signed-release.yml` on every fix. Run `gh workflow run android-signed-release.yml --repo jagaimoUK/PokemonIVReader-public-ci --ref main` **only** when the user requests an APK for device testing.
+- **Signed APK batching**: Merge eligible changes after exact-HEAD CI and required reviews. For APK-relevant changes, use the existing `android-signed-release.yml` on reviewed `main` after CI passes, without asking again unless the owner opted out or put release on hold. Bundle related ready fixes where practical; skip app-unrelated changes such as docs-only PRs. Verify the signing certificate, installed-app identity, version and release asset before reporting distribution. Report on-device installation separately.
 - **No manual version-bump commits**: `android-signed-release.yml` auto-resolves `versionCode` / `versionName` via `github.run_number` (`ANDROID_VERSION_CODE` / `ANDROID_VERSION_NAME` env overrides in `app/build.gradle.kts`) and runs `:app:assembleRelease` + signing/certificate verification without re-running unit tests already verified by PR CI.
+
+### 通常リリースの事前許可とAI間の引き継ぎ
+
+- 本人が依頼した変更について、本人がその案件で「マージしない」「APK不要」「本番反映しない」「Draft維持」「後で承認する」などと指定していない限り、この規則を通常のマージ・署名APK配布・本番反映の事前許可として扱う。製品と変更範囲に当てはまる工程だけ進め、関係ないPR・古いDraft・別製品をまとめて実行しない。後続の個別指示を優先する。
+- Dotなどから引き継ぐ場合は対象PR・対象コミット・許可された工程・禁止や保留の有無を共有する。この事前許可の範囲内、または本人からの案件別承認が確認できる場合は、別チャットという理由だけで本人に同じ承認を取り直さない。承認の履歴や非公開情報を公開ログに載せない。
+- CI、GitHubの必須レビュー、プラットフォームや実行環境の承認は維持し、迂回しない。権限・認証情報・署名鍵・公開範囲の変更、新規課金や想定外の費用、データ削除・不可逆変更、既存の承認済み配備先以外への配備は事前許可の対象外。必要なときだけ本人に、止まった工程と必要な操作を伝える。
+- Androidの配布は現行のPublicリポジトリ・既存署名ワークフローだけを使う。このリポジトリからWeb本番配備やPrivateリポジトリの変更は行わない。
 
 ## User-facing test & operation instructions (2026-11-23)
 - When guiding the user through physical device tests or manual operations, **do not omit subjects or objects**: explicitly state **which app** (`厳選アプリ (Web)` / `読み取りアプリ (Android)` / `Pokémon GO`), **which screen/collapsible/input/button**, and **where/what exact label or UI change indicates pass vs. block/conflict**.
