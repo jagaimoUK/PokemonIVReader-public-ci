@@ -33,6 +33,21 @@ class BattleBoundaryCandidatesTest {
         assertTrue(infer(positive().map { if(it.timeMs > 36_000L) it.copy(resultText = false) else it }).isEmpty())
     }
 
+    @Test fun recognizesLateHudAndBriefOutcomeOnlyWhenRewardRingPersists() {
+        val frames = positive().map {
+            when (it.timeMs) {
+                8_000L, 8_500L, 9_000L, 9_500L -> it.copy(bothBattleHud = false)
+                11_000L -> it.copy(centralGo = false)
+                36_000L -> it.copy(nextBattleButton = false)
+                36_500L, 37_000L -> it.copy(resultText = false, nextBattleButton = false, rewardRing = true)
+                else -> it
+            }
+        }
+        assertEquals(listOf(BattleBoundaryCandidates.Candidate(5_000L, 37_000L)), infer(frames))
+        assertTrue(infer(frames.map { it.copy(resultText = false) }).isEmpty())
+        assertTrue(infer(frames.map { if (it.timeMs == 37_000L) it.copy(rewardRing = false) else it }).isEmpty())
+    }
+
     @Test fun missingSegmentOrBadOrderingIsNotSilentlyJoined() {
         assertTrue(infer(positive().filterNot { it.timeMs in 20_000L..22_000L }).isEmpty())
         org.junit.Assert.assertThrows(IllegalArgumentException::class.java) { infer(positive().reversed()) }
