@@ -1,10 +1,13 @@
 package com.example.pokemonivreader
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
+import android.os.SystemClock
+import android.util.Log
 import android.net.Uri
-import com.google.android.gms.tasks.Tasks
+import com.google.android.gms.tasks.Task
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
@@ -13,15 +16,22 @@ import java.util.concurrent.Executor
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
-import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Offline and opt-in. Keep OCR separate from the original video/sample clock:
  * the exporter remuxes the original tracks rather than the downscaled analysis frames.
  */
 internal object BattleClipScanner {
+    private class OcrBudgetExceeded(val frameMs: Long, val phase: String) :
+        IllegalStateException("Offline OCR exceeded its time budget ($phase at ${frameMs}ms)")
+
     private const val INTERVAL_MS = 500L
     private val directExecutor = Executor { it.run() }
     private const val MAX_DURATION_MS = 20L * 60L * 1000L
@@ -47,26 +57,60 @@ internal object BattleClipScanner {
             val recognizer = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
             try {
                 val evidence = mutableListOf<BattleBoundaryCandidates.Observation>()
+                val diagnostics = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+                val deadline = SystemClock.elapsedRealtime() + 120_000L
+                var firstRecognition = true
+                var primaryMisses = 0
+                var optionalEnabled = true
+                var pending: Task<*>? = null
+                var likelyBattleSince: Long? = null
                 for (t in 0 until durationMs step INTERVAL_MS) {
                     currentCoroutineContext().ensureActive()
+                    check(SystemClock.elapsedRealtime() < deadline) { "Offline scan exceeded its time budget" }
+                    if (pending?.isComplete == false) {
+                        delay(500)
+                        if (pending?.isComplete == false && ++primaryMisses >= 3) throw OcrBudgetExceeded(t, "previous-task")
+                        continue
+                    }
                     val frame = frames.getScaledFrameAtTime(t * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, scaledW, scaledH)
                         ?: continue
                     var releaseFrame = true
                     try {
                         if (frame.height <= frame.width) continue
+                        val splitBars = greenBar(frame, .03, .47, .44, .61) && greenBar(frame, .52, .95, .19, .54)
+                        val anchor = likelyBattleSince
+                        if (splitBars && anchor != null && t - anchor in 2_000L..600_000L) {
+                            // A result cannot pass the pairing gate while both battle HP bars are visible.
+                            // Keep a positive HUD observation without spending Japanese OCR on those frames.
+                            evidence += BattleBoundaryCandidates.Observation(t, bothBattleHud = true)
+                            if (t % 2_000L == 0L) onProgress((100 * t / durationMs).toInt())
+                            continue
+                        }
                         val task = recognizer.process(InputImage.fromBitmap(frame, 0))
+                        pending = task
                         val ocr = try {
-                            Tasks.await(task, 8, TimeUnit.SECONDS)
+                            awaitRecognition(task, if (firstRecognition) 45_000L else 10_000L, deadline, t, "primary", diagnostics).also { firstRecognition = false; primaryMisses = 0 }
                         } catch (e: Exception) {
                             releaseFrame = false
                             task.addOnCompleteListener(directExecutor) { frame.recycle() }
+                            if (e is OcrBudgetExceeded && !firstRecognition && ++primaryMisses < 3) continue
                             throw e
                         }
                         val lines = ocr.textBlocks.flatMap { block -> block.lines }
+                        val recent = evidence.takeLast(8)
+                        val twoAt = recent.lastOrNull { it.centralCountdown == 2 }?.timeMs
+                        val oneShape = twoAt?.let { t - it in 250L..1_800L } == true && brightOne(frame)
                         val centre = lines.filter { line -> line.inZone(frame, 0.29, 0.72, 0.30, 0.69) }
                             .map { it.text }.let { initial ->
                                 if (initial.any { it.trim() in setOf("1", "2", "3", "GO", "GO!") }) initial
-                                else initial + centreFallback(frame, recognizer)
+                                else if (oneShape) initial + "1"
+                                else if (!optionalEnabled) initial
+                                else try {
+                                    initial + centreFallback(frame, recognizer, deadline, t, diagnostics) { pending = it }
+                                } catch (_: OcrBudgetExceeded) {
+                                    optionalEnabled = false
+                                    initial
+                                }
                             }
                         val result = lines.filter { line -> line.inZone(frame, 0.12, 0.88, 0.14, 0.72) }
                             .map { it.text }
@@ -75,12 +119,17 @@ internal object BattleClipScanner {
                         val cp = lines.filter { BattleClipSignals.cpLabel(it.text) }
                         val splitCp = cp.any { it.inZone(frame, 0.0, 0.48, 0.02, 0.51) } &&
                             cp.any { it.inZone(frame, 0.52, 1.0, 0.02, 0.51) }
-                        val splitBars = greenBar(frame, .03, .47, .44, .61) &&
-                            greenBar(frame, .52, .95, .19, .54)
+
                         val noHud = !splitCp && !splitBars
                         val ringRelevant = evidence.takeLast(8).any { it.resultText }
-                        evidence += BattleClipSignals.observe(t, !noHud, centre, result, lower,
+                        val observation = BattleClipSignals.observe(t, !noHud, centre, result, lower,
                             rewardRing = noHud && ringRelevant && rewardRing(frame))
+                        evidence += observation
+                        if (diagnostics) Log.i("BattleClipDebug", "signals videoMs=$t count=${observation.centralCountdown} go=${observation.centralGo} hud=${observation.bothBattleHud} result=${observation.resultText}")
+                        if (observation.resultText) likelyBattleSince = null
+                        if (observation.centralCountdown == 1 && twoAt != null && t - twoAt in 250L..1_800L &&
+                            recent.any { it.centralCountdown == 3 && twoAt - it.timeMs in 250L..1_800L }
+                        ) likelyBattleSince = t
                     } finally {
                         if (releaseFrame) frame.recycle()
                     }
@@ -96,7 +145,31 @@ internal object BattleClipScanner {
         }
     }
 
-    private fun centreFallback(frame: Bitmap, recognizer: com.google.mlkit.vision.text.TextRecognizer): List<String> {
+    // Model loading can be slower on the first invocation, especially after installation.
+    // This is limited to an explicitly requested offline scan; cancellation is immediate.
+    private suspend fun awaitRecognition(
+        task: Task<Text>, timeoutMs: Long, deadline: Long, frameMs: Long, phase: String, diagnostics: Boolean,
+    ): Text {
+        val before = SystemClock.elapsedRealtime()
+        val remaining = (deadline - before).coerceAtMost(timeoutMs)
+        if (remaining <= 0L) throw OcrBudgetExceeded(frameMs, phase)
+        val result = withTimeoutOrNull(remaining) {
+        suspendCancellableCoroutine { continuation ->
+            task.addOnCompleteListener(directExecutor) { complete ->
+                if (!continuation.isActive) return@addOnCompleteListener
+                if (complete.isSuccessful) continuation.resume(complete.result)
+                else continuation.resumeWithException(complete.exception ?: IllegalStateException("Offline OCR did not complete"))
+            }
+        }
+        }
+        if (diagnostics) Log.i("BattleClipDebug", "phase=$phase videoMs=$frameMs workMs=${SystemClock.elapsedRealtime() - before} ok=${result != null}")
+        return result ?: throw OcrBudgetExceeded(frameMs, phase)
+    }
+
+    private suspend fun centreFallback(
+        frame: Bitmap, recognizer: com.google.mlkit.vision.text.TextRecognizer,
+        deadline: Long, frameMs: Long, diagnostics: Boolean, onTask: (Task<*>) -> Unit,
+    ): List<String> {
         val left = (frame.width * .18).toInt()
         val top = (frame.height * .37).toInt()
         val width = (frame.width * .65).toInt()
@@ -118,8 +191,9 @@ internal object BattleClipScanner {
         var cleanup = true
         try {
             val task = recognizer.process(InputImage.fromBitmap(crop, 0))
+            onTask(task)
             val result = try {
-                Tasks.await(task, 8, TimeUnit.SECONDS)
+                awaitRecognition(task, 2_000L, deadline, frameMs, "optional", diagnostics)
             } catch (e: Exception) {
                 cleanup = false
                 task.addOnCompleteListener(directExecutor) { crop.recycle() }
@@ -154,6 +228,39 @@ internal object BattleClipScanner {
             }
         }
         return false
+    }
+
+    // Only eligible in the narrow window after an exact "2". A broad number,
+    // title/bar or a small isolated white glyph is not the tall thin countdown 1.
+    private fun brightOne(bmp: Bitmap): Boolean {
+        val x0 = (bmp.width * .25).toInt()
+        val x1 = (bmp.width * .75).toInt()
+        val y0 = (bmp.height * .38).toInt()
+        val y1 = (bmp.height * .64).toInt()
+        val row = IntArray(x1 - x0)
+        var minX = x1
+        var maxX = x0
+        var minY = y1
+        var maxY = y0
+        var count = 0
+        for (y in y0 until y1) {
+            bmp.getPixels(row, 0, row.size, x0, y, row.size, 1)
+            for (i in row.indices) {
+                val p = row[i]
+                if (((p shr 16) and 255) < 240 || ((p shr 8) and 255) < 240 || (p and 255) < 240) continue
+                minX = minOf(minX, x0 + i)
+                maxX = maxOf(maxX, x0 + i)
+                minY = minOf(minY, y)
+                maxY = maxOf(maxY, y)
+                count++
+            }
+        }
+        val width = maxX - minX + 1
+        val height = maxY - minY + 1
+        return height in (bmp.height * .09).toInt()..(bmp.height * .23).toInt() &&
+            width > 0 && width < height * .65 &&
+            (minX + maxX) / 2 in (bmp.width * .39).toInt()..(bmp.width * .61).toInt() &&
+            count > width * height * .27 && count < width * height * .88
     }
 
     private fun Text.Line.inZone(frame: Bitmap, x0: Double, x1: Double, y0: Double, y1: Double): Boolean {
