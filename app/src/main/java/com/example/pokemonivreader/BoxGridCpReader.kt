@@ -1043,7 +1043,7 @@ internal object BoxGridCpReader {
                     row.cps != stored.cps) return emptySet()
             }
             val first = allRows.lastIndex * 3
-            return (0 until last.occupiedCount).mapTo(mutableSetOf()) { first + it }
+            return (0 until last.occupiedCount).filter { edge.occupancy?.getOrNull(it) == Occupancy.UNKNOWN }.mapTo(mutableSetOf()) { first + it }
         }
 
         fun lastPageRows(): List<BoxRow> = lastPage

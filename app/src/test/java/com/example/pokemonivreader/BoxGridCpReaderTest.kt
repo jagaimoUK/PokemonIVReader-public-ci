@@ -27,7 +27,7 @@ class BoxGridCpReaderTest {
             return c
         }
         val c=sample(tail)
-        assertEquals(setOf(72,73,74),c.inferredAlignedTailIndices())
+        assertEquals(setOf(72,73),c.inferredAlignedTailIndices())
         assertEquals(known+List(3){null},c.flattenedCps())
         assertTrue(c.fill(72, 299))
         assertTrue(c.inferredAlignedTailIndices().isEmpty())
