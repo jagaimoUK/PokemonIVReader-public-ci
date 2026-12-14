@@ -33,7 +33,7 @@ internal object ReaderWebTransfer {
             .build()
     }
 
-    fun automate(context: Context, resume: Boolean = false) {
+    fun automate(context: Context, resume: Boolean = false, archivedBoxReceipt: BoxProvisionalCapture.Receipt? = null) {
         if (!busy.compareAndSet(false,true)) return
         val app=context.applicationContext
         worker.execute {
@@ -45,7 +45,11 @@ internal object ReaderWebTransfer {
                     AutoIvRecords.prompt(AutoIvRecords.load(app).filter { it.recordId in ids })
                 }
                 require(text.isNotBlank()) { "計算できる個体がありません。読み取り履歴を確認してください" }
-                val request=if(resume)store.pending() ?: store.prepare(text) else store.prepare(text)
+                val receipt = archivedBoxReceipt?.takeIf {
+                    store.hasProtectedBoxOrigin() && it.batch == store.batchId &&
+                        it.generation == store.protectedBoxGeneration()
+                }
+                val request=if(resume)store.pending() ?: store.prepare(text, receipt) else store.prepare(text, receipt)
                 automationUri(text, request.first, request.second)
             }
             Handler(Looper.getMainLooper()).post {

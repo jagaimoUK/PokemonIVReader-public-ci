@@ -300,9 +300,49 @@ internal class BoxReverseCheckpoint(context: Context) {
     }
 
     // Completed plans are separate from the two recovery archives.
-    fun saveCompletedReview(state: State): Boolean =
-        state.collectionComplete && state.collectingCps && state.remaining == 0 && state.savedRecords.isNotEmpty() &&
-            saveToKey(COMPLETED_REVIEW_KEY, state)
+    fun saveCompletedReview(state: State, localCoverage: BoxProvisionalCapture.Receipt? = null): Boolean {
+        if (!isCompletedReview(state)) return false
+        val obj = serializeState(state) ?: return false
+        if (localCoverage != null && validLocalCoverage(state, localCoverage)) {
+            BoxProvisionalCapture.encode(localCoverage)?.let { obj.put("localBoxCoverageV1", it) }
+        }
+        return prefs.edit().putString(COMPLETED_REVIEW_KEY, obj.toString()).commit()
+    }
+
+    private fun isCompletedReview(state: State) =
+        state.collectionComplete && state.collectingCps && state.remaining == 0 && state.savedRecords.isNotEmpty()
+
+    private fun validLocalCoverage(state: State, receipt: BoxProvisionalCapture.Receipt): Boolean {
+        if (!isCompletedReview(state) || state.cpIndex != -1 || state.pendingPage ||
+            state.uncollectedPage || state.excludedSlots.isNotEmpty() || state.collectedCps.isEmpty() ||
+            state.collectedCps.any { it == null || it !in 1..10000 }) return false
+        val slots = state.collectedCps.indices.toSet()
+        if (state.readSlots != slots || receipt.rows.isEmpty()) return false
+        val known = BoxReverseAutoScan.validateSavedRecords(state.collectedCps, slots, state.savedRecords)
+        if (known.size != state.savedRecords.size) return false
+        if (BoxProvisionalCapture.isVerifiedEmptyCandidate(receipt)) {
+            return known.keys == slots && receipt.rows.size == slots.size &&
+                receipt.rows.all { row ->
+                    row.dex != null && known[row.slot]?.let { it.cp == row.cp && it.recordId == row.id } == true
+                }
+        }
+        val provisional = receipt.rows.associateBy { it.slot }
+        if (provisional.size != receipt.rows.size ||
+            known.any { (i, link) -> provisional[i]?.let { it.id != link.recordId || it.cp != link.cp } == true } ||
+            known.keys + provisional.keys != slots ||
+            receipt.rows.any { state.collectedCps.getOrNull(it.slot) != it.cp }) return false
+        val ids = known.filterKeys { it !in provisional }.values.map { it.recordId } + receipt.rows.map { it.id }
+        return ids.toSet().size == ids.size
+    }
+
+    /** Only the completed archive can provide the local proof; legacy restore remains unchanged. */
+    fun loadCompletedLocalCoverage(batch: String, generation: String): BoxProvisionalCapture.Receipt? = runCatching {
+        val obj = JSONObject(prefs.getString(COMPLETED_REVIEW_KEY, null) ?: return null)
+        val state = parseState(obj) ?: return null
+        val receipt = BoxProvisionalCapture.decode(obj.optString("localBoxCoverageV1"), batch, generation) ?: return null
+        receipt.takeIf { validLocalCoverage(state, it) }
+    }.getOrNull()
+
 
     fun loadCompletedReview(): State? = loadFromKey(COMPLETED_REVIEW_KEY)?.takeIf {
         it.collectionComplete && it.collectingCps && it.remaining == 0 && it.savedRecords.isNotEmpty()

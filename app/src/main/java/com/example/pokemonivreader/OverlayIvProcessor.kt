@@ -26,7 +26,9 @@ internal object OverlayIvProcessor {
                        val pendingTagVisible: Boolean = false,
                        val boxStatusReviewOnly: Boolean = false,
                        val shadowMethod: String? = null,
-                       val shadowState: ShadowRecognizer.State? = null)
+                       val shadowState: ShadowRecognizer.State? = null,
+                       val savedProvisional: SavedProvisional? = null)
+    internal data class SavedProvisional(val recordId: String, val dex: Int?)
     internal var worker: java.util.concurrent.Executor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r,"IvReaderStorage").apply { isDaemon=true }
     }
@@ -344,7 +346,10 @@ internal object OverlayIvProcessor {
                         speciesName = resolvedSpeciesName,
                         pendingTagVisible = ocr.pendingTagVisible,
                         boxStatusReviewOnly = boxStatusUnresolved && evaluation.genderPending.isEmpty() && result.reliable,
-                        shadowMethod = decision.method, shadowState = shadow))
+                        shadowMethod = decision.method, shadowState = shadow,
+                        savedProvisional = if (boxStatusUnresolved && evaluation.genderPending.isEmpty() && result.reliable)
+                            SavedProvisional(recordId, catalog.goSearchDexNumber(species.id))
+                        else null))
                 } catch (e: Exception) {
                     record.put("status", "pending")
                     record.put("targets", JSONArray())

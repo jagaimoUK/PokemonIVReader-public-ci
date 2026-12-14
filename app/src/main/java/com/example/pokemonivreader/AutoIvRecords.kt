@@ -271,6 +271,27 @@ internal object AutoIvRecords {
         }.getOrDefault(emptyMap())
     }
 
+    internal fun boxProvisionalHistory(context: Context, ids: Set<String>): Map<String, BoxProvisionalCapture.History>? =
+        synchronized(lock) {
+            runCatching {
+                if (ids.isEmpty()) return@synchronized null
+                val catalog = PokemonCatalog.get(context)
+                val raw = records(context)
+                val matched = mutableMapOf<String, BoxProvisionalCapture.History>()
+                for (i in 0 until raw.length()) {
+                    val item = raw.getJSONObject(i)
+                    val id = item.optString("recordId")
+                    if (id !in ids) continue
+                    val state = ShadowRecognizer.State.entries.singleOrNull { it.name == item.optString("shadowState") }
+                        ?: return@synchronized null
+                    val cp = item.opt("cp") as? Int ?: return@synchronized null
+                    val dex = item.optString("sourceId").takeIf(String::isNotBlank)?.let { catalog.goSearchDexNumber(it) }
+                    if (matched.put(id, BoxProvisionalCapture.History(cp, dex, state)) != null) return@synchronized null
+                }
+                matched.takeIf { it.keys == ids }
+            }.getOrNull()
+        }
+
     /** Update a previously linked BOX record, not another history row with the same CP. */
     fun updateBoxStatus(context: Context, recordId: String, cp: Int, state: ShadowRecognizer.State, manual: Boolean): Boolean = synchronized(lock) {
         try {

@@ -229,6 +229,7 @@ internal class BoxReverseAutoScan(
         ): Boolean = true
         fun swipeRight(result: (Boolean) -> Unit)
         fun saved(recordId: String) {}
+        fun captureProvisionalReceipt(record: BoxProvisionalCapture.Row?) {}
         fun saveCheckpoint(state: ResumeState) {}
         fun archiveCheckpoint(state: ResumeState): Boolean = true
         fun archiveCompletedCheckpoint(state: ResumeState): Boolean = true
@@ -2409,6 +2410,17 @@ internal class BoxReverseAutoScan(
             }
             lastSavedLabel = listOfNotNull("${ordinal}体目", name, resolvedCp?.let { "CP$it" }, savedStatus).joinToString("・")
             if (!outcome.boxStatusReviewOnly) port.saved(recordId)
+            else port.captureProvisionalReceipt(
+                outcome.savedProvisional?.takeIf {
+                    outcome.added && outcome.phase == OverlayIvProcessor.Phase.REVIEW &&
+                        outcome.shadowState == ShadowRecognizer.State.UNKNOWN
+                }?.let { provisional ->
+                    BoxProvisionalCapture.capture(cpIndex, expectedCp, outcome.displayCp, recordId,
+                        provisional.recordId, provisional.dex,
+                        !unboundedReverse && collectionComplete && !uncollectedPage &&
+                            !unplacedCurrentPage && boxPositionVerified, durableProvisional = true)
+                }
+            )
             port.hint("$currentLabel\n" + if (outcome.boxStatusReviewOnly)
                 "仮保存：${compactSavedLabel(lastSavedLabel.orEmpty())}" else "保存済み：${compactSavedLabel(lastSavedLabel.orEmpty())}")
             if (outcome.pendingTagVisible && !outcome.boxStatusReviewOnly) {
