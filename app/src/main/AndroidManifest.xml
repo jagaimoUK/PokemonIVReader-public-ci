@@ -54,6 +54,7 @@
             android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/battle_recording_paths" />
         </provider>
+        <receiver android:name=".BattleRecordingExpiry" android:exported="false" />
         <service android:name=".BattleRecordingService" android:exported="false"
             android:foregroundServiceType="mediaProjection|mediaProcessing" />
         <service android:name=".ScreenCaptureService" android:exported="false" android:foregroundServiceType="mediaProjection" />

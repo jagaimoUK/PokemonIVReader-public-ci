@@ -7,6 +7,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
+import android.media.AudioTimestamp
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -52,7 +53,6 @@ internal class BattlePlaybackCapture(context: Context, projection: MediaProjecti
     fun start() {
         record.startRecording()
         check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-        startNanos = System.nanoTime()
         worker = Thread(::write, "GO-playback-recording").apply { start() }
     }
 
@@ -66,7 +66,7 @@ internal class BattlePlaybackCapture(context: Context, projection: MediaProjecti
     fun finish(): Boolean {
         requestStop()
         worker?.join(2500)
-        return worker?.isAlive == false && !failed && peak >= 32 && file.length() > 0
+        return worker?.isAlive == false && !failed && peak >= 32 && startNanos > 0 && file.length() > 0
     }
 
     private fun write() {
@@ -89,6 +89,8 @@ internal class BattlePlaybackCapture(context: Context, projection: MediaProjecti
             var track = -1
             var frames = 0L
             val pcm = ShortArray(minOf(bufferBytes / 2, 2048))
+            val stamp = AudioTimestamp()
+            var lastOriginCheck = 0L
             fun drain(wait: Long): Boolean {
                 repeat(32) {
                     val index = encoder.dequeueOutputBuffer(info, wait)
@@ -127,6 +129,14 @@ internal class BattlePlaybackCapture(context: Context, projection: MediaProjecti
                     encoder.queueInputBuffer(input, 0, 0, frames * 1_000_000L / RATE, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                     break
                 }
+                if (frames >= lastOriginCheck + RATE / 4 &&
+                    record.getTimestamp(stamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS
+                ) {
+                    val clock = BattleRecordingPolicy.audioOrigin(stamp.nanoTime, stamp.framePosition, RATE)
+                    check(startNanos == 0L || BattleRecordingPolicy.isAudioStable(startNanos, clock))
+                    if (startNanos == 0L) startNanos = clock
+                    lastOriginCheck = frames
+                }
                 for (i in 0 until read) {
                     val sample = pcm[i].toInt()
                     peak = maxOf(peak, abs(sample))
@@ -162,7 +172,7 @@ internal class BattlePlaybackCapture(context: Context, projection: MediaProjecti
 
         /** Copy encoded AAC and video into one MP4, aligning each stream to a shared session origin. */
         fun join(video: File, audio: File, output: File, audioOffsetUs: Long) {
-            require(audioOffsetUs in 0..2_000_000L)
+            require(BattleRecordingPolicy.isAllowedStartupOffset(audioOffsetUs))
             val v = MediaExtractor()
             val a = MediaExtractor()
             val mux = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
@@ -174,6 +184,8 @@ internal class BattlePlaybackCapture(context: Context, projection: MediaProjecti
                 val ai = (0 until a.trackCount).first { a.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
                 val fmt = v.getTrackFormat(vi)
                 val durationUs = fmt.getLong(MediaFormat.KEY_DURATION)
+                val audioDuration = a.getTrackFormat(ai).getLong(MediaFormat.KEY_DURATION)
+                check(BattleRecordingPolicy.isAudioEndClose(durationUs, audioDuration, audioOffsetUs))
                 if (fmt.containsKey(MediaFormat.KEY_ROTATION)) mux.setOrientationHint(fmt.getInteger(MediaFormat.KEY_ROTATION))
                 val vo = mux.addTrack(fmt)
                 val ao = mux.addTrack(a.getTrackFormat(ai))
@@ -194,6 +206,11 @@ internal class BattlePlaybackCapture(context: Context, projection: MediaProjecti
                     val time = minOf(at, vt)
                     if (time == Long.MAX_VALUE || time >= durationUs) break
                     val source = if (isAudio) a else v
+                    if (time < 0L) {
+                        check(isAudio)
+                        source.advance()
+                        continue
+                    }
                     bytes.clear()
                     check(source.sampleSize in 1L..bytes.capacity().toLong())
                     val read = source.readSampleData(bytes, 0)

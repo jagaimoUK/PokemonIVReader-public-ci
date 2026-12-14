@@ -1,10 +1,12 @@
 package com.example.pokemonivreader
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -18,6 +20,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.content.FileProvider
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -43,7 +46,8 @@ class BattleRecordingService : Service() {
         const val PRIVATE_PREVIEW = "private_battle_preview"
         private const val STORAGE_LIMIT = 260_000_000L
         private const val MAX_MS = 480_000
-        private const val EXPIRY_MS = 24 * 60 * 60 * 1000L
+        private const val EXPIRY_MS = BattleRecordingPolicy.PREVIEW_LIFETIME_MS
+        private val auxiliary = listOf("incomplete.mp4", "playback.m4a", "joined.mp4")
 
         @Volatile var active = false
             private set
@@ -51,8 +55,28 @@ class BattleRecordingService : Service() {
         private fun staging(context: Context) = File(context.cacheDir, "battle-recording-162")
         private fun staged(context: Context) = File(staging(context), "recent.mp4")
         fun previous(context: Context): Uri? = staged(context).takeIf {
-            it.isFile && it.length() > 0 && System.currentTimeMillis() - it.lastModified() in 0..EXPIRY_MS
+            it.isFile && BattleRecordingPolicy.isPreviewReadable(System.currentTimeMillis(), it.lastModified(), it.length())
         }?.let { FileProvider.getUriForFile(context, context.packageName + ".battleclip", it) }
+
+        private fun removeAuxiliary(context: Context) {
+            val folder = staging(context)
+            auxiliary.forEach { name -> File(folder, name).delete() }
+        }
+
+        fun pruneExpired(context: Context) {
+            if (active) return
+            val raw = staged(context)
+            if (raw.isFile && !BattleRecordingPolicy.isPreviewReadable(System.currentTimeMillis(), raw.lastModified(), raw.length())) raw.delete()
+            removeAuxiliary(context)
+        }
+
+        private fun scheduleExpiry(context: Context) {
+            val alarm = context.getSystemService(AlarmManager::class.java) ?: return
+            val trigger = PendingIntent.getBroadcast(context, 16214, Intent(context, BattleRecordingExpiry::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            // The cache never becomes readable beyond the TTL, even if Android defers this cleanup alarm.
+            alarm.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + EXPIRY_MS, trigger)
+        }
 
         fun discardPreview(context: Context) {
             if (!active) staged(context).delete()
@@ -88,6 +112,7 @@ class BattleRecordingService : Service() {
 
     private fun begin(intent: Intent) {
         if (active) return
+        pruneExpired(this)
         if (Build.VERSION.SDK_INT < 35 || ScreenCaptureService.isSessionActive || previous(this) != null) {
             stopSelf()
             return
@@ -113,7 +138,8 @@ class BattleRecordingService : Service() {
             check(folder.isDirectory || folder.mkdirs())
             check(folder.usableSpace > STORAGE_LIMIT * (if (soundRequested) 2L else 1L) + 100_000_000L)
             if (soundRequested) playback = BattlePlaybackCapture(this, ps, File(folder, "playback.m4a"))
-            val destination = staged(this)
+            val destination = File(folder, "incomplete.mp4")
+            scheduleExpiry(this)
             if (destination.exists()) check(destination.delete())
             val screen = MediaRecorder(this)
             encoder = screen
@@ -157,8 +183,8 @@ class BattleRecordingService : Service() {
         val audio = playback
         audio?.requestStop()
         val usable = releaseCapture()
-        if (!usable) {
-            staged(this).delete()
+        val unfinished = File(staging(this), "incomplete.mp4")
+        if (!usable || !unfinished.renameTo(staged(this))) {
             done("録画を保存できませんでした。", false)
             return
         }
@@ -190,7 +216,7 @@ class BattleRecordingService : Service() {
                         }
                         try {
                             BattlePlaybackCapture.join(staged(applicationContext), capturedSound, joined,
-                                (audio.startNanos - videoStartNanos).coerceAtLeast(0L) / 1000)
+                                (audio.startNanos - videoStartNanos) / 1000)
                             java.nio.file.Files.move(joined.toPath(), staged(applicationContext).toPath(),
                                 java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
                         } catch (_: Exception) {
@@ -214,8 +240,6 @@ class BattleRecordingService : Service() {
             } finally {
                 // An automatically found match does not prove other matches were absent.
                 // Retain only the short-lived private source until the user discards it or it expires.
-                capturedSound.delete()
-                joined.delete()
                 done(when {
                     missingSound -> "GOの内部音声を確認できず、自動保存していません。無音の一時動画は手動で利用できます。"
                     completed -> "${saved}試合を別保存しました。一時録画から気づいた漏れを手動で保存できます。"
@@ -265,6 +289,8 @@ class BattleRecordingService : Service() {
 
     private fun done(label: String, manual: Boolean) {
         active = false
+        removeAuxiliary(this)
+        if (manual) runCatching { scheduleExpiry(this) }
         stopForeground(STOP_FOREGROUND_REMOVE)
         runCatching {
             getSystemService(NotificationManager::class.java)?.notify(FINAL_NOTIFICATION,
@@ -281,5 +307,12 @@ class BattleRecordingService : Service() {
         if (started) releaseCapture()
         active = false
         super.onDestroy()
+    }
+}
+
+/** Inexact, app-private cleanup. Stale footage is also purged on the next visit or start. */
+class BattleRecordingExpiry : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        BattleRecordingService.pruneExpired(context)
     }
 }

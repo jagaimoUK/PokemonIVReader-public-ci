@@ -52,6 +52,7 @@ class BattleClipActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        BattleRecordingService.pruneExpired(applicationContext)
         recordingRevision++
     }
 
