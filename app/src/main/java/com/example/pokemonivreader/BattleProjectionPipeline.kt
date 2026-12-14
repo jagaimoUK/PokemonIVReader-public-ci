@@ -70,6 +70,18 @@ internal class BattleProjectionPipeline(
         }
     }
 
+    /** Future playback callback must post to this same owner with bounded back-pressure. */
+    fun acceptPlaybackTimestamp(reading: BattlePlaybackPcm.ClockReading): Boolean {
+        requireOwner()
+        return !closed && clock.acceptAudio(
+            reading.frames, reading.timeNs, BattlePlaybackPcm.RATE, reading.observedNs)
+    }
+
+    fun verifiedAudioOffsetUs(): Long? {
+        requireOwner()
+        return if (closed) null else clock.audioOffsetUs()
+    }
+
     private fun drainEncoder() {
         requireOwner()
         if (closed) return

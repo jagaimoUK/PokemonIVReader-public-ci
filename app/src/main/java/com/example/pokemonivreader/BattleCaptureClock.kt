@@ -10,6 +10,8 @@ internal class BattleCaptureClock {
     private var trustedAudioOriginNs: Long? = null
     private var audioMatches = 0
     private var lastAudioFrame = -1L
+    private var lastAudioNs = -1L
+    private var audioRate: Int? = null
     private var rejected = false
 
     fun presentVideo(frameNs: Long, arrivalMonotonicNs: Long) {
@@ -40,9 +42,17 @@ internal class BattleCaptureClock {
         if (rejected) return false
         // Android supplies position of an actual sampled audio frame, not the
         // time startRecording() returned. Bounded position prevents overflow.
-        if (framePosition !in 0L..120_000_000L || framePosition <= lastAudioFrame ||
+        if (framePosition !in 0L..120_000_000L || framePosition < lastAudioFrame ||
+            (audioRate != null && sampleRate != audioRate) ||
             sampleRate !in 8_000..192_000 || timestampNs <= 0L ||
             arrivalMonotonicNs - timestampNs !in -20_000_000L..500_000_000L) {
+            rejected = true
+            return false
+        }
+        if (framePosition == lastAudioFrame) {
+            // Android can return the same hardware timestamp across more than
+            // one read. Accept it without counting it as new timing evidence.
+            if (timestampNs == lastAudioNs) return true
             rejected = true
             return false
         }
@@ -53,6 +63,8 @@ internal class BattleCaptureClock {
             return false
         }
         lastAudioFrame = framePosition
+        lastAudioNs = timestampNs
+        audioRate = sampleRate
         if (++audioMatches >= 3) trustedAudioOriginNs = baseline
         return true
     }
