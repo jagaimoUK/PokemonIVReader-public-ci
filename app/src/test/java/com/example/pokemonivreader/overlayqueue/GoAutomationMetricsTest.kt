@@ -81,6 +81,10 @@ class GoAutomationMetricsTest {
  @Test fun failureClassificationDistinguishesAllErrorTypes() {
   val cases = listOf(
    "停止しました" to ("reason_cancel" to "cancelled"),
+   "停止しました。Pokémon GO で名前が保存されたか確認できていません" to ("reason_cancel" to "cancelled"),
+   "図鑑番号をポケモン名に変換できないため、検索入力を停止しました" to ("reason_input" to "invalid_input"),
+   "図鑑番号をポケモン名に変換できないため、検索自動入力を停止しました" to ("reason_input" to "invalid_input"),
+   "Pokémon GOが前面にあることを確認できないため停止しました" to ("reason_other" to "screen_recognition_failed"),
    "prev一括解除を停止しました" to ("reason_cancel" to "cancelled"),
    "画面下の白いOKによる検索確定を確認できず停止しました" to ("reason_input" to "search_submit_failed"),
    "検索が確定する前に入力欄が閉じたため、整理を停止しました" to ("reason_input" to "search_submit_failed"),
