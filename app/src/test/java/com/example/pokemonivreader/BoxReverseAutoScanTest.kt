@@ -3188,7 +3188,7 @@ class BoxReverseAutoScanTest {
         scan.cancel()
     }
 
-    @Test fun singleTransientMissPreservesDisplayBadgeWhileRepeatedMissesClearUnverifiedDisplayAndCpChangeDoesNotLeak() {
+    @Test fun repeatedDetectionMissesKeepAlignedBadgesButConflictOrCpEditClearsOnlyAffectedSlot() {
         val left = BoxGridCpReader.Slot(0, 0)
         val right = BoxGridCpReader.Slot(0, 2)
         val port = PartialBoxPort().apply {
@@ -3212,19 +3212,21 @@ class BoxReverseAutoScanTest {
         assertEquals("🔥", port.review!!.badgeLabel(0))
         assertEquals("✦", port.review!!.badgeLabel(2))
 
-        // 2nd consecutive miss clears unverified display (never permanently sticky).
-        port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
-        assertNull(port.review!!.badgeLabel(0))
-        assertNull(port.review!!.badgeLabel(2))
+        repeat(3) {
+            port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
+            assertEquals("🔥", port.review!!.badgeLabel(0))
+            assertEquals("✦", port.review!!.badgeLabel(2))
+        }
 
-        // Re-observing SHADOW restores display immediately; editing slot CP to another Pokémon never leaks it.
-        port.boxStatusEvidence = mapOf(left to setOf(BoxSlotStatus.SHADOW), right to setOf(BoxSlotStatus.PURIFIED))
+        // Positive contradictory evidence is not a miss; do not display either
+        // badge for that slot. The other slot remains unaffected.
+        port.boxStatusEvidence = mapOf(right to setOf(BoxSlotStatus.SHADOW))
         port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.Recollect)
         assertEquals("🔥", port.review!!.badgeLabel(0))
-        assertEquals("✦", port.review!!.badgeLabel(2))
+        assertNull(port.review!!.badgeLabel(2))
         port.decision!!.invoke(BoxReverseAutoScan.BoxCpDecision.EditCp(0, 510))
         assertNull(port.review!!.badgeLabel(0))
-        assertEquals("✦", port.review!!.badgeLabel(2))
+        assertNull(port.review!!.badgeLabel(2))
         scan.cancel()
     }
 

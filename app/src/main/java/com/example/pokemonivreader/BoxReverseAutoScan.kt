@@ -263,12 +263,10 @@ internal class BoxReverseAutoScan(
     private var boxPositionVerified = false
     private var reopenedBadgeCps = emptySet<Int>()
     private val freshBadgeSlots = mutableMapOf<Int, Int>()
-    private val transientMissCounts = mutableMapOf<Int, Int>()
 
     private fun markReopenedBadges(cps: List<Int?>) {
         reopenedBadgeCps = BoxSlotStatus.duplicateBadgeCps(cps, slotStatusEvidence)
         freshBadgeSlots.clear()
-        transientMissCounts.clear()
     }
 
     private fun restoreSlotEvidence(cps: List<Int?>, evidence: Map<Int, BoxSlotStatus.Observation>) {
@@ -1253,7 +1251,6 @@ internal class BoxReverseAutoScan(
 
     private fun clearSlotStatus(index: Int) {
         freshBadgeSlots.remove(index)
-        transientMissCounts.remove(index)
         slotStatusEvidence.remove(index)
         slotReferences[index]?.let { slotReferences[index] = it.copy(observedStatus = null) }
     }
@@ -1274,7 +1271,6 @@ internal class BoxReverseAutoScan(
         slotStatusEvidence.entries.removeAll { (index, observation) -> collectedCps[index] != observation.cp }
         freshBadgeSlots.keys.retainAll(collectedCps.indices)
         freshBadgeSlots.entries.removeAll { (index, cp) -> collectedCps[index] != cp }
-        transientMissCounts.keys.retainAll(slotStatusEvidence.keys)
         savedRecords.keys.retainAll(validSavedRecords().keys)
         val snap = page.referenceSnapshot
         if (offset != null) {
@@ -1288,7 +1284,6 @@ internal class BoxReverseAutoScan(
                     val observed = page.statuses[BoxGridCpReader.Slot(row, col)]
                         ?.takeIf { it.cp == cp && it.cp == pageCp }
                     val hint = observed?.takeIf { it.evidence.isNotEmpty() }?.let {
-                        transientMissCounts.remove(idx)
                         val reopening = it.cp in reopenedBadgeCps && freshBadgeSlots[idx] != it.cp
                         val earlier = existing.takeUnless { prev ->
                             reopening && prev?.badge() != ShadowRecognizer.BoxEvidence.CONFLICT
@@ -1297,9 +1292,6 @@ internal class BoxReverseAutoScan(
                         it.withEarlier(earlier).also { combined ->
                             slotStatusEvidence[idx] = combined
                         }
-                    }
-                    if (observed != null && observed.evidence.isEmpty() && existing != null && existing.manualStatus == null) {
-                        transientMissCounts[idx] = (transientMissCounts[idx] ?: 0) + 1
                     }
                     val target = snap?.slotTargetRects?.get(row to col)
                     val label = snap?.slotLabelRects?.get(row to col)
@@ -1704,9 +1696,10 @@ internal class BoxReverseAutoScan(
                 savedRecordSlots = validSavedRecords().keys,
                 savedHistoryStatuses = port.savedHistoryStatuses(validSavedRecords()),
                 unverifiedStatusSlots = slotStatusEvidence.filter { (index, observation) ->
+                    // A detector miss is not contrary evidence. Keep the minimap
+                    // stable only while the original alignment still supports this slot.
                     unplacedCurrentPage ||
-                        (observation.cp in reopenedBadgeCps && freshBadgeSlots[index] != observation.cp) ||
-                        (observation.manualStatus == null && (transientMissCounts[index] ?: 0) >= 2)
+                        (observation.cp in reopenedBadgeCps && freshBadgeSlots[index] != observation.cp)
                 }.keys.toSet(),
             )
         ) { decision ->
@@ -1975,7 +1968,6 @@ internal class BoxReverseAutoScan(
         }
         if (status == BoxSlotStatus.UNKNOWN) clearSlotStatus(index)
         else {
-            transientMissCounts.remove(index)
             slotStatusEvidence[index] = BoxSlotStatus.Observation(cp, emptySet(), status)
             if (onPlacedPage || !duplicate) freshBadgeSlots[index] = cp
             slotReferences[index]?.let { slotReferences[index] = it.copy(observedStatus = slotStatusEvidence[index]) }
