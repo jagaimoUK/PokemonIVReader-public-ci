@@ -141,6 +141,14 @@ class BattleClipActivity : ComponentActivity() {
             } else {
                 Button(onClick = { picker.launch(arrayOf("video/*")) }, enabled = !busy) { Text("録画を選ぶ") }
             }
+            if (Build.VERSION.SDK_INT >= 35 &&
+                applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+            ) {
+                Text("試験版は映像のみです。画面共有では Pokémon GO だけを選択してください。")
+                Button(enabled = !busy, onClick = {
+                    startActivity(android.content.Intent(this@BattleClipActivity, BattleLiveCaptureConsentActivity::class.java))
+                }) { Text("対戦を自動録画（映像のみ・試験）") }
+            }
             val current = sourceUri?.let(Uri::parse)
             val details = info
             if (current != null && details != null) {

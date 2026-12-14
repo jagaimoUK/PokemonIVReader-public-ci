@@ -1,0 +1,201 @@
+package com.example.pokemonivreader
+
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.Looper
+import androidx.core.content.FileProvider
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Explicit opt-in debug recording. Video only; no microphone or hidden fallback. */
+class BattleLiveCaptureService : Service() {
+    companion object {
+        const val BEGIN = "battle-live-test.begin"
+        const val CONSENT = "screen-consent"
+        private const val STOP = "battle-live-test.stop"
+        private const val CHANNEL = "battle-live-test"
+        private const val NOTICE = 16241
+        @Volatile var running = false
+            private set
+    }
+
+    private val lifecycle = BattleLiveCaptureLifecycle()
+    private val main = Handler(Looper.getMainLooper())
+    private val exportScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val exporting = AtomicBoolean(false)
+    private var projection: MediaProjection? = null
+    private var worker: HandlerThread? = null
+    // Accessed only on the GL worker thread.
+    private var pipeline: BattleProjectionPipeline? = null
+    private var recognizer: BattleClipScanner.LiveObserver? = null
+    private val maxSession = Runnable { halt() }
+    private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onStop() { halt() }
+        override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
+            if (!isVisible) halt()
+        }
+        override fun onCapturedContentResize(width: Int, height: Int) {
+            if (width <= 0 || height <= width || height.toLong() > width.toLong() * 4L) halt()
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == STOP) {
+            halt()
+            return START_NOT_STICKY
+        }
+        if (lifecycle.state != BattleLiveCaptureLifecycle.State.IDLE) return START_NOT_STICKY
+        val consent = if (Build.VERSION.SDK_INT >= 35 && intent?.action == BEGIN &&
+            applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+            intent.getParcelableExtra(CONSENT, Intent::class.java) else null
+        if (!lifecycle.begin(consent != null, ScreenCaptureService.isSessionActive)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        try {
+            createChannel()
+            startForeground(NOTICE, notification("対戦の自動録画（試験・映像のみ）"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            running = true
+            val manager = getSystemService(MediaProjectionManager::class.java)
+            val token = checkNotNull(consent)
+            val ps = checkNotNull(manager.getMediaProjection(Activity.RESULT_OK, token))
+            projection = ps
+            ps.registerCallback(projectionCallback, main)
+            val staging = File(cacheDir, "live-battle-clip-private")
+            require(cacheDir.usableSpace > 380_000_000L)
+            // Expired preview fragments from this debug-only path never enter MediaStore.
+            val expired = System.currentTimeMillis() - 60 * 60 * 1000L
+            staging.listFiles()?.filter { it.isFile && it.name.startsWith("trial-") &&
+                it.name.endsWith(".mp4") && it.lastModified() in 1 until expired }?.forEach { it.delete() }
+            val dm = resources.displayMetrics
+            require(dm.heightPixels > dm.widthPixels)
+            val height = minOf(dm.heightPixels, 1280).let { it - it % 2 }
+            val width = ((dm.widthPixels.toLong() * height / dm.heightPixels).toInt()).let { it - it % 2 }
+            val thread = HandlerThread("battle-live-frames").also { it.start() }
+            worker = thread
+            val handler = Handler(thread.looper)
+            val aw = minOf(width, 320)
+            val ah = (height.toLong() * aw / width).toInt()
+            handler.post {
+                if (!running) return@post
+                try {
+                    val ocr = BattleClipScanner.LiveObserver(handler, aw, ah) { observation ->
+                        pipeline?.observe(observation)
+                    }
+                    recognizer = ocr
+                    val live = BattleProjectionPipeline(handler, cacheDir, ocr::consume, ::publishVerified) {
+                        main.post { halt() }
+                    }
+                    pipeline = live
+                    live.start(ps, width, height, dm.densityDpi)
+                } catch (_: Exception) {
+                    main.post { halt() }
+                }
+            }
+            if (lifecycle.ready()) main.postDelayed(maxSession, 20L * 60 * 1_000) else halt()
+        } catch (_: Exception) {
+            halt()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun publishVerified(file: File, firstPtsUs: Long, clip: BattleBoundaryCandidates.Candidate) {
+        if (!running || !exporting.compareAndSet(false, true)) {
+            file.delete()
+            return
+        }
+        exportScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                withContext(Dispatchers.IO) {
+                    if (!running) return@withContext
+                    val source = FileProvider.getUriForFile(applicationContext,
+                        packageName + ".battleliveclip", file)
+                    val info = BattleClipExporter.inspect(applicationContext, source)
+                    val lower = clip.startMs * 1000 - firstPtsUs
+                    val upper = clip.endMs * 1000 - firstPtsUs
+                    // No truncated or guessed start/end, and never claim audio.
+                    if (lower < 0L || upper > info.durationUs || upper <= lower || info.hasAudio) return@withContext
+                    val plan = BattleClipExporter.boundaries(applicationContext, source, info, lower, upper)
+                    BattleClipExporter.export(applicationContext, source, info, plan)
+                }
+                // The run is live only while its Android projection is owned here.
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // No completed row is claimed on processing failure.
+            } finally {
+                file.delete()
+                exporting.set(false)
+            }
+        }
+    }
+
+    private fun halt() {
+        if (!lifecycle.stop()) return
+        running = false
+        main.removeCallbacks(maxSession)
+        exportScope.cancel()
+        worker?.let { thread ->
+            Handler(thread.looper).post {
+                recognizer?.close()
+                recognizer = null
+                pipeline?.close()
+                pipeline = null
+                thread.quitSafely()
+            }
+        }
+        worker = null
+        projection?.let { ps ->
+            runCatching { ps.unregisterCallback(projectionCallback) }
+            runCatching { ps.stop() }
+        }
+        projection = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        halt()
+        exportScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun createChannel() {
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "対戦録画（試験版）", NotificationManager.IMPORTANCE_LOW))
+    }
+
+    private fun notification(label: String): Notification {
+        val stop = PendingIntent.getService(this, NOTICE, Intent(this, javaClass).setAction(STOP),
+            PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.presence_video_online).setContentTitle(label)
+            .setContentText("終了画面を確認した試合のみ、端末内に保存します。")
+            .setOngoing(true).addAction(Notification.Action.Builder(0, "録画終了", stop).build())
+            .build()
+    }
+}

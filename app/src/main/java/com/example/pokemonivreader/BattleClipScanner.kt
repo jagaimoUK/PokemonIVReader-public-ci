@@ -29,6 +29,82 @@ import kotlinx.coroutines.withTimeoutOrNull
  * the exporter remuxes the original tracks rather than the downscaled analysis frames.
  */
 internal object BattleClipScanner {
+    /** One ML Kit request at a time. Dropped frames remain gaps, never synthetic evidence. */
+    internal class LiveObserver(
+        private val handler: android.os.Handler,
+        private val width: Int,
+        private val height: Int,
+        private val onObservation: (BattleBoundaryCandidates.Observation) -> Unit,
+    ) : AutoCloseable {
+        private val reader = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+        private var pending = false
+        private var closed = false
+        private var lastResultMs = -1L
+        private var lastTwoMs = -1L
+
+        fun consume(timeMs: Long, rgba: java.nio.ByteBuffer) {
+            if (closed || pending) return
+            require(rgba.remaining() == width * height * 4)
+            val pixels = IntArray(width * height)
+            // GLES stores rows from the bottom, whereas the shared OCR zones
+            // assume an upright Android bitmap.
+            for (y in height - 1 downTo 0) for (x in 0 until width) {
+                val red = rgba.get().toInt() and 255
+                val green = rgba.get().toInt() and 255
+                val blue = rgba.get().toInt() and 255
+                val alpha = rgba.get().toInt() and 255
+                pixels[y * width + x] = (alpha shl 24) or (red shl 16) or (green shl 8) or blue
+            }
+            val frame = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+            val hud = bothBars(frame)
+            val ring = !hud && lastResultMs >= 0 && timeMs - lastResultMs in 0L..4_000L && rewardRing(frame)
+            if (!brightOpeningShape(frame) && !likelyCaption(frame) && !ring) {
+                frame.recycle()
+                onObservation(BattleBoundaryCandidates.Observation(timeMs, bothBattleHud = hud))
+                return
+            }
+            pending = true
+            val task = try {
+                reader.process(InputImage.fromBitmap(frame, 0))
+            } catch (error: RuntimeException) {
+                pending = false
+                frame.recycle()
+                throw error
+            }
+            task.addOnCompleteListener(directExecutor) { complete ->
+                try {
+                    if (complete.isSuccessful) {
+                        val lines = complete.result.textBlocks.flatMap { block -> block.lines }
+                        val centre = lines.filter { it.inZone(frame, .29, .72, .30, .69) }.map { it.text }
+                        val cap = lines.filter { it.inZone(frame, .12, .88, .14, .72) }.map { it.text }
+                        val below = lines.filter { it.inZone(frame, .12, .88, .65, .97) }.map { it.text }
+                        val cp = lines.filter { BattleClipSignals.cpLabel(it.text) }
+                        val cpOnBoth = cp.any { it.inZone(frame, 0.0, .48, .02, .51) } &&
+                            cp.any { it.inZone(frame, .52, 1.0, .02, .51) }
+                        val inferredOne = brightOne(frame)
+                        handler.post {
+                            if (closed) return@post
+                            val middle = if (lastTwoMs >= 0 && timeMs - lastTwoMs in 250L..1_800L && inferredOne &&
+                                centre.none { it.trim() in setOf("1", "2", "3", "GO", "GO!") }) centre + "1" else centre
+                            val evidence = BattleClipSignals.observe(timeMs, hud || cpOnBoth, middle, cap, below, ring)
+                            if (evidence.centralCountdown == 2) lastTwoMs = timeMs
+                            if (evidence.resultText) lastResultMs = timeMs
+                            onObservation(evidence)
+                        }
+                    }
+                } finally {
+                    frame.recycle()
+                    handler.post { pending = false }
+                }
+            }
+        }
+
+        override fun close() {
+            closed = true
+            reader.close()
+        }
+    }
+
     private class OcrBudgetExceeded(val frameMs: Long, val phase: String) :
         IllegalStateException("Offline OCR exceeded its time budget ($phase at ${frameMs}ms)")
 
