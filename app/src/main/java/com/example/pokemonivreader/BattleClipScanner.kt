@@ -91,7 +91,14 @@ internal object BattleClipScanner {
             val timeline = (coarse.keys + dense).sorted()
             val recognizer = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
             try {
-                val evidence = mutableListOf<BattleBoundaryCandidates.Observation>()
+                val evidence = ArrayDeque<BattleBoundaryCandidates.Observation>(8)
+                val stream = BattleBoundaryCandidates.Stream()
+                val candidates = mutableListOf<BattleBoundaryCandidates.Candidate>()
+                fun accept(observation: BattleBoundaryCandidates.Observation) {
+                    stream.append(observation)?.let(candidates::add)
+                    if (evidence.size == 8) evidence.removeFirst()
+                    evidence.addLast(observation)
+                }
                 var resolvedDense = 0
                 var firstRecognition = true
                 var primaryMisses = 0
@@ -101,7 +108,7 @@ internal object BattleClipScanner {
                 for (t in timeline) {
                     currentCoroutineContext().ensureActive()
                     if (t !in dense) {
-                        coarse[t]?.let(evidence::add)
+                        coarse[t]?.let(::accept)
                         continue
                     }
                     check(SystemClock.elapsedRealtime() < deadline) { "Offline scan exceeded its time budget" }
@@ -122,7 +129,7 @@ internal object BattleClipScanner {
                         if (splitBars && anchor != null && t - anchor in 2_000L..600_000L) {
                             // A result cannot pass the pairing gate while both battle HP bars are visible.
                             // Keep a positive HUD observation without spending Japanese OCR on those frames.
-                            evidence += BattleBoundaryCandidates.Observation(t, bothBattleHud = true)
+                            accept(BattleBoundaryCandidates.Observation(t, bothBattleHud = true))
                             if (resolvedDense % 4 == 0) onProgress(35 + 65 * resolvedDense / dense.size)
                             continue
                         }
@@ -164,7 +171,7 @@ internal object BattleClipScanner {
                         val ringRelevant = evidence.takeLast(8).any { it.resultText }
                         val observation = BattleClipSignals.observe(t, !noHud, centre, result, lower,
                             rewardRing = noHud && ringRelevant && rewardRing(frame))
-                        evidence += observation
+                        accept(observation)
                         if (diagnostics) Log.i("BattleClipDebug", "signals videoMs=$t count=${observation.centralCountdown} go=${observation.centralGo} hud=${observation.bothBattleHud} result=${observation.resultText}")
                         if (observation.resultText) likelyBattleSince = null
                         if (observation.centralCountdown == 1 && twoAt != null && t - twoAt in 250L..1_800L &&
@@ -176,7 +183,7 @@ internal object BattleClipScanner {
                     if (resolvedDense % 4 == 0) onProgress(35 + 65 * resolvedDense / dense.size)
                 }
                 onProgress(100)
-                return BattleBoundaryCandidates.infer(evidence)
+                return candidates
             } finally {
                 recognizer.close()
             }

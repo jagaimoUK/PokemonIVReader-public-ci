@@ -14,27 +14,33 @@ internal object BattleBoundaryCandidates {
     internal data class Candidate(val startMs: Long, val endMs: Long)
 
     fun infer(observations: List<Observation>): List<Candidate> {
-        require(observations.all { it.timeMs >= 0 } &&
-            observations.zipWithNext().all { (a, b) -> a.timeMs < b.timeMs })
-        var three: Long? = null
-        var two: Long? = null
-        var one: Long? = null
-        var hudNearStart: Long? = null
-        var started: Long? = null
-        var resultSince: Long? = null
-        var ringSince: Long? = null
-        var previous = -1L
-        val candidates = mutableListOf<Candidate>()
+        return observations.mapNotNull(Stream()::append)
+    }
 
-        fun clearCountdown() {
+    /** Incremental tracker; caller owns the frames and uses one monotonic clock. */
+    class Stream {
+        val activeStartMs: Long?
+            get() = started?.let { (it - 3_000L).coerceAtLeast(0L) }
+
+        private var three: Long? = null
+        private var two: Long? = null
+        private var one: Long? = null
+        private var hudNearStart: Long? = null
+        private var started: Long? = null
+        private var resultSince: Long? = null
+        private var ringSince: Long? = null
+        private var previous = -1L
+
+        private fun clearCountdown() {
             three = null
             two = null
             one = null
             hudNearStart = null
         }
 
-        for (o in observations) {
+        fun append(o: Observation): Candidate? {
             val t = o.timeMs
+            require(t >= 0L && t > previous)
             if (previous >= 0 && t - previous > 1_500L) {
                 clearCountdown()
                 started = null
@@ -64,17 +70,17 @@ internal object BattleBoundaryCandidates {
                     ringSince = null
                 }
             }
-            val matchStart = started ?: continue
+            val matchStart = started ?: return null
             if (t - matchStart > 600_000L) {
                 started = null
                 resultSince = null
                 ringSince = null
-                continue
+                return null
             }
             if (t - matchStart < 12_000L || o.bothBattleHud) {
                 resultSince = null
                 ringSince = null
-                continue
+                return null
             }
             val since = resultSince
             if (since != null && t - since > 4_000L) {
@@ -84,26 +90,27 @@ internal object BattleBoundaryCandidates {
             if (o.resultText) {
                 val old = resultSince
                 if (old == null) resultSince = t else if (t - old in 250L..1_400L && o.nextBattleButton) {
-                    candidates += Candidate((matchStart - 3_000L).coerceAtLeast(0L), t)
+                    val candidate = Candidate((matchStart - 3_000L).coerceAtLeast(0L), t)
                     started = null
                     resultSince = null
                     ringSince = null
-                    continue
+                    return candidate
                 }
             }
             val result = resultSince
             if (result != null && t > result && o.rewardRing) {
                 val first = ringSince
                 if (first == null) ringSince = t else if (t - first in 350L..1_300L) {
-                    candidates += Candidate((matchStart - 3_000L).coerceAtLeast(0L), t)
+                    val candidate = Candidate((matchStart - 3_000L).coerceAtLeast(0L), t)
                     started = null
                     resultSince = null
                     ringSince = null
+                    return candidate
                 }
             } else if (!o.rewardRing) {
                 ringSince = null
             }
+            return null
         }
-        return candidates
     }
 }
