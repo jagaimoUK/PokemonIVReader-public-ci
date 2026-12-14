@@ -73,6 +73,8 @@ class BattleClipActivity : ComponentActivity() {
         var end by rememberSaveable { mutableStateOf<Long?>(null) }
         var plan by remember { mutableStateOf<BattleClipPlan?>(null) }
         var output by remember { mutableStateOf<Uri?>(null) }
+        var autoJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+        var autoSaved by rememberSaveable { mutableStateOf(0) }
         val scope = rememberCoroutineScope()
 
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -88,6 +90,7 @@ class BattleClipActivity : ComponentActivity() {
                 position = 0
                 sourceUri = uri.toString()
                 sourceRevision++
+                autoSaved = 0
                 busy = true
             }
         }
@@ -171,6 +174,52 @@ class BattleClipActivity : ComponentActivity() {
                     )
                 }
                 Text(if (details.hasAudio) "元の音声・映像を再圧縮せず保存" else "元動画に音声トラックなし（無音で保存）")
+                if (autoSaved == 0) {
+                    Button(
+                        enabled = !busy,
+                        onClick = {
+                            seek(position)
+                            busy = true
+                            message = "録画の開始・終了を端末内で確認中…"
+                            autoJob = scope.launch {
+                                try {
+                                    val candidates = withContext(Dispatchers.IO) {
+                                        BattleClipScanner.scan(applicationContext, current, details.durationUs / 1000) { progress ->
+                                            withContext(Dispatchers.Main) { message = "録画を解析中… $progress%" }
+                                        }
+                                    }
+                                    if (candidates.isEmpty()) {
+                                        message = "開始と結果の両方を確認できませんでした。下の手動切り出しは引き続き使えます。"
+                                    } else {
+                                        for (candidate in candidates) {
+                                            message = "試合を別保存中… $autoSaved / ${candidates.size}"
+                                            output = withContext(Dispatchers.IO) {
+                                                val selected = BattleClipExporter.boundaries(
+                                                    applicationContext, current, details,
+                                                    candidate.startMs * 1000L, candidate.endMs * 1000L,
+                                                )
+                                                BattleClipExporter.export(applicationContext, current, details, selected)
+                                            }
+                                            autoSaved++
+                                        }
+                                        message = "${autoSaved}試合を Movies / GO Clips に別保存しました。"
+                                    }
+                                } catch (_: CancellationException) {
+                                    message = "自動切り出しを中止しました。保存済みと元動画は残ります。"
+                                } catch (_: Exception) {
+                                    message = "自動切り出しを続けられませんでした（保存済み：${autoSaved}試合）。20分以内の縦長動画を選ぶか、手動で切り出してください。"
+                                } finally {
+                                    busy = false
+                                    autoJob = null
+                                }
+                            }
+                        },
+                    ) { Text("試合を自動で見つけて別保存（試験版）") }
+                }
+                if (autoJob != null) {
+                    Text(message)
+                    TextButton(onClick = { autoJob?.cancel() }) { Text("自動切り出しを中止") }
+                }
                 Slider(
                     value = (position.toDouble() / details.durationUs).toFloat().coerceIn(0f, 1f),
                     onValueChange = { ratio ->
@@ -272,7 +321,7 @@ class BattleClipActivity : ComponentActivity() {
                     }) { Text("1試合を別保存") }
                 }
             }
-            if (message.isNotBlank()) Text(message)
+            if (message.isNotBlank() && autoJob == null) Text(message)
             output?.let { saved ->
                 TextButton(onClick = {
                     try {
