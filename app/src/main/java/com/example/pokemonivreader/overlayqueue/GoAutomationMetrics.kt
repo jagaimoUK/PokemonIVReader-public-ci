@@ -338,12 +338,13 @@ internal class GoAutomationMetrics(context: Context) {
             "detail_close_missing" to listOf("詳細画面にある×を検出中"),
             "detail_back_unconfirmed" to listOf("戻る操作後も詳細画面", "戻る操作を送信できませんでした", "戻る操作後の検索一覧"),
             "timeout" to listOf("時間切れ", "タイムアウト", "prev一括解除を確認できませんでした"),
-            "screen_recognition_failed" to listOf("前面と認識されません", "GOの画面を取得できません", "画面取得", "件数とカード位置が一致しません", "画面認識失敗"),
+            "screen_recognition_failed" to listOf("前面と認識されません", "GOが前面にあることを確認できない", "GOの画面を取得できません", "画面取得", "件数とカード位置が一致しません", "画面認識失敗"),
             "go_language_unconfirmed" to listOf("表示言語を確認できない"),
+            "invalid_input" to listOf("図鑑番号をポケモン名に変換できない"),
             "cancelled" to listOf("中止しました", "切り替えました", "send整理を停止しました", "prev一括解除を停止しました", "停止しました"),
         )
         private val failureDetails = detailPatterns.map { it.first } +
-            listOf("service_unavailable", "progress_write_failed", "invalid_input", "learning_open",
+            listOf("service_unavailable", "progress_write_failed", "learning_open",
                 "cleanup_protection_unavailable", "cleanup_tag_plan_unavailable", "cleanup_keeps_unverified",
                 "results_unclassified")
         fun failureDetail(message: String, stage: GoIndividualWorkflow.Stage? = null): String =
@@ -363,7 +364,7 @@ internal class GoAutomationMetrics(context: Context) {
                 detail in setOf("name_save_cp_unreadable", "name_save_nickname_unconfirmed") -> "reason_timeout"
                 detail in setOf(
                     "search_submit_failed", "keyboard_dismiss_failed", "lost_search_filter",
-                    "wrong_editor", "editor_not_found", "editor_rejected_text", "text_readback_failed",
+                    "wrong_editor", "editor_not_found", "editor_rejected_text", "text_readback_failed", "invalid_input",
                 ) -> "reason_input"
                 detail in setOf(
                     "search_verify_failed", "screen_recognition_failed", "async_conflict",
