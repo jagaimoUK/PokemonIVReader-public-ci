@@ -2299,7 +2299,12 @@ class BoxReverseAutoScanTest {
             BoxGridCpReader.BoxRow(cps.subList(3, 6), 1000),
             BoxGridCpReader.BoxRow(cps.subList(6, 9), 1440),
         )
-        val control = BoxGridCpReader.BoxRow(listOf(null, null, null), 1880, 3, inferredEdge = true)
+        // In production an inferred neighbor exists only if image evidence marked at
+        // least one slot as occupied. This shape is possible for cards AND the control band.
+        val inferredOccupancy = listOf(BoxGridCpReader.Occupancy.UNKNOWN,
+            BoxGridCpReader.Occupancy.UNKNOWN, BoxGridCpReader.Occupancy.OCCUPIED)
+        val control = BoxGridCpReader.BoxRow(listOf(null, null, null), 1880, 3,
+            occupancy = inferredOccupancy, inferredEdge = true)
         val variants = listOf(
             Triple(control, 9, true),
             Triple(control, null, true),
