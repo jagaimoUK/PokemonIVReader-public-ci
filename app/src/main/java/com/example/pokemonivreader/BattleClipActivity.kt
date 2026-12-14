@@ -1,6 +1,7 @@
 package com.example.pokemonivreader
 
 import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -47,6 +48,12 @@ import kotlinx.coroutines.withContext
 
 class BattleClipActivity : ComponentActivity() {
     private var activePreview: VideoView? = null
+    private var recordingRevision by mutableStateOf(0)
+
+    override fun onResume() {
+        super.onResume()
+        recordingRevision++
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -77,8 +84,7 @@ class BattleClipActivity : ComponentActivity() {
         var autoSaved by rememberSaveable { mutableStateOf(0) }
         val scope = rememberCoroutineScope()
 
-        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) {
+        fun chooseSource(uri: Uri) {
                 preview?.pause()
                 ready = false
                 playing = false
@@ -92,6 +98,24 @@ class BattleClipActivity : ComponentActivity() {
                 sourceRevision++
                 autoSaved = 0
                 busy = true
+        }
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) chooseSource(uri)
+        }
+        val screenConsent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == RESULT_OK && result.data != null &&
+                !ScreenCaptureService.isSessionActive && !BattleRecordingService.active && Build.VERSION.SDK_INT >= 35
+            ) {
+                try {
+                    startForegroundService(Intent(this, BattleRecordingService::class.java).apply {
+                        action = BattleRecordingService.ACTION_BEGIN
+                        putExtra(BattleRecordingService.RESULT_CODE, result.resultCode)
+                        putExtra(BattleRecordingService.CONSENT, result.data)
+                    })
+                    message = "録画は停止通知から終了できます。映像のみ記録します。"
+                } catch (_: Exception) {
+                    message = "対戦録画を開始できませんでした。端末の録画機能から作成した動画を選べます。"
+                }
             }
         }
 
@@ -140,6 +164,32 @@ class BattleClipActivity : ComponentActivity() {
                 Text("動画の別保存はAndroid 10以降で利用できます。")
             } else {
                 Button(onClick = { picker.launch(arrayOf("video/*")) }, enabled = !busy) { Text("録画を選ぶ") }
+            }
+            if (Build.VERSION.SDK_INT >= 35) {
+                val pending = remember(recordingRevision, sourceRevision) { BattleRecordingService.previous(applicationContext) }
+                if (pending != null && !BattleRecordingService.active) {
+                    TextButton(enabled = !busy, onClick = { chooseSource(pending) }) { Text("直近の一時録画を手動で開く") }
+                    TextButton(enabled = !busy && sourceUri != pending.toString(), onClick = {
+                        BattleRecordingService.discardPreview(applicationContext)
+                        recordingRevision++
+                    }) { Text("前回の一時録画を削除") }
+                } else {
+                    Text("アプリ内録画は映像のみの試験版です。音声が必要なら端末で録画し、上から選択してください。")
+                    Button(enabled = !busy, onClick = {
+                        if (ScreenCaptureService.isSessionActive || BattleRecordingService.active) {
+                            message = "IV読み取りの画面共有または前の録画が終了してから開始してください。"
+                        } else if (androidx.core.content.ContextCompat.checkSelfPermission(
+                                applicationContext, android.Manifest.permission.POST_NOTIFICATIONS,
+                            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                        ) {
+                            message = "停止ボタンを表示するため、Android設定で読み取りアプリの通知を有効にしてください。"
+                        } else {
+                            val manager = requireNotNull(getSystemService(MediaProjectionManager::class.java))
+                            screenConsent.launch(manager.createScreenCaptureIntent())
+                            message = "画面共有ではPokémon GOのアプリだけを選んでください。"
+                        }
+                    }) { Text("対戦の録画を開始（映像のみ）") }
+                }
             }
             val current = sourceUri?.let(Uri::parse)
             val details = info

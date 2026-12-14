@@ -6,6 +6,7 @@
     <!-- Screen capture and floating-button permissions -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
@@ -47,6 +48,12 @@
             </intent-filter>
         </activity>
 
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.battleclip"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/battle_recording_paths" />
+        </provider>
+        <service android:name=".BattleRecordingService" android:exported="false"
+            android:foregroundServiceType="mediaProjection|mediaProcessing" />
         <service android:name=".ScreenCaptureService" android:exported="false" android:foregroundServiceType="mediaProjection" />
 
         <!-- Keep the Web/share receiver out of the reader main task. It finishes
