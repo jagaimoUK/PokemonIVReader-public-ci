@@ -11,6 +11,28 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = android.app.Application::class)
 class BoxGridCpReaderTest {
+    @Test fun evidenceOnlyNeighborCanExtendUnfinishedPlanButNotCompletedPlan() {
+        val known = List(72) { 100 + it }
+        val occupancy = listOf(BoxGridCpReader.Occupancy.UNKNOWN,
+            BoxGridCpReader.Occupancy.UNKNOWN, BoxGridCpReader.Occupancy.OCCUPIED)
+        val top = BoxGridCpReader.BoxRow(List(3) { null }, 143, 3, occupancy, inferredEdge = true)
+        val anchoredRows = (21..23).map { index ->
+            BoxGridCpReader.BoxRow(known.subList(index * 3, index * 3 + 3), 583 + 440 * (index - 21))
+        }
+        val tail = BoxGridCpReader.BoxRow(List(3) { null }, 1903, 3, occupancy, inferredEdge = true)
+        val page = listOf(top) + anchoredRows + tail
+        val collector = BoxGridCpReader.Collector()
+        collector.restore(known, protectedSlots = setOf(60, 70))
+        val offset = checkNotNull(collector.locatePage(page, allowExtend = true))
+        assertEquals(20, offset)
+        assertNull(collector.locatePage(page, allowExtend = false))
+        // No existing CP gets cleared, but an inferred row has no recognized CP.
+        // Its visual evidence alone cannot tell controls apart from a real unread card.
+        assertTrue(collector.repairPageWithCorrections(page, offset).isEmpty())
+        assertEquals(known + List(3) { null }, collector.flattenedCps())
+        assertFalse(collector.editCp(70, 999))
+    }
+
     @Test fun parseCpTextHandlesHalfAndFullWidth() {
         assertEquals(1497, BoxGridCpReader.parseCpText("CP 1497"))
         assertEquals(593, BoxGridCpReader.parseCpText("ＣＰ：５９３"))
