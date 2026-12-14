@@ -1487,6 +1487,13 @@ class ScreenCaptureService : Service() {
         val automation = ReaderQuickMenuPopup.isAutoSelectionEnabled(this)
         val session = ReaderAutomationStore(this)
         val boxCheckpoint = BoxReverseCheckpoint(this)
+        // Scratch verification is deliberately disabled for production by default.
+        val verifyProtectedBox = false
+        val protectedFreshBox = verifyProtectedBox && automation && resumeState == null &&
+            candidatePlan == null && !appendToSession
+        val provisionalRows = mutableMapOf<Int, BoxProvisionalCapture.Row>()
+        var provisionalGap = false
+        var archivedCoverage: BoxProvisionalCapture.Receipt? = null
         val initialScene = previousScene.takeIf { resumeState == null || resumeState.unboundedReverse }
         ++screenDetectionGeneration
         readerControl = control
@@ -1718,13 +1725,40 @@ class ScreenCaptureService : Service() {
                 ))
             }
             var completedReviewPlan: BoxReverseAutoScan.ResumeState? = null
+            override fun captureProvisionalReceipt(record: BoxProvisionalCapture.Row?) {
+                if (!protectedFreshBox || readerControl !== control) return
+                if (record == null || provisionalRows.putIfAbsent(record.slot, record) != null) provisionalGap = true
+            }
             override fun archiveCompletedCheckpoint(state: BoxReverseAutoScan.ResumeState): Boolean {
+                val coverage = if (protectedFreshBox && !provisionalGap) session.protectedBoxGeneration()?.let {
+                    if (provisionalRows.isNotEmpty()) {
+                        BoxProvisionalCapture.Receipt(session.batchId, it, provisionalRows.values.toList())
+                    } else {
+                        val ids = state.savedRecords.values.mapTo(mutableSetOf()) { row -> row.recordId }
+                        val history = AutoIvRecords.boxProvisionalHistory(this@ScreenCaptureService, ids)
+                        if (history == null) null else {
+                            val rows = state.savedRecords.mapNotNull { (slot, link) ->
+                                val row = history[link.recordId] ?: return@mapNotNull null
+                                if (row.cp != link.cp || row.dex == null ||
+                                    !BoxProvisionalCapture.explicitlyKnown(row.state)) return@mapNotNull null
+                                BoxProvisionalCapture.Row(slot, link.cp, link.recordId, row.dex, row.state)
+                            }
+                            if (rows.size != state.collectedCps.size) null
+                            else BoxProvisionalCapture.Receipt(session.batchId, it, rows)
+                        }
+                    }
+                } else null
                 val ok = boxCheckpoint.saveCompletedReview(BoxReverseCheckpoint.State(
                     state.collectedCps, state.cpIndex, state.saved, state.lastTapPoint, state.lastSavedLabel,
                     state.collectingCps, state.collectionComplete, state.uncollectedPage, state.readSlots, state.pendingPage,
                     state.excludedSlots, state.slotStatuses, state.savedRecords,
-                ))
-                if (ok) completedReviewPlan = state
+                ), coverage)
+                if (ok) {
+                    completedReviewPlan = state
+                    archivedCoverage = coverage?.generation?.let {
+                        boxCheckpoint.loadCompletedLocalCoverage(session.batchId, it)
+                    }
+                }
                 return ok
             }
             override fun savedHistoryStatuses(links: Map<Int, BoxReverseAutoScan.SavedSlotRecord>): Map<Int, BoxSlotStatus> =
@@ -1810,7 +1844,7 @@ class ScreenCaptureService : Service() {
                 showScanResult(message, false)
                 val handedOffToWeb = automation && completed && session.records().isNotEmpty()
                 if (handedOffToWeb) {
-                    ReaderWebTransfer.automate(this)
+                    ReaderWebTransfer.automate(this, archivedBoxReceipt = archivedCoverage)
                 }
                 val summary = port.lastSummary
                 val cpReport = summary?.verificationReport ?: boxCheckpoint.loadLastScanReport()
@@ -1885,7 +1919,7 @@ class ScreenCaptureService : Service() {
         }
         boxReverseScan = scan
         startWithCleanup(control, session.takeIf { automation }) {
-            if (automation && resumeState == null && !appendToSession) session.beginReading()
+            if (automation && resumeState == null && !appendToSession) session.beginReading(protectedBox = protectedFreshBox)
             scan.start(resumeState, candidatePlan, expectedTotalCount)
         }
     }

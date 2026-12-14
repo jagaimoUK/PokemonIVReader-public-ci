@@ -854,6 +854,18 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         return cleanup.overlaps(important)
     }
 
+    private fun readerBoxDiscardHoldReason(
+        source: com.example.pokemonivreader.ReaderAutomationStore, automaticQuery: String?,
+    ): String? {
+        if (!source.hasProtectedBoxOrigin()) return null
+        val dex = automaticQuery?.substringBefore('&')?.toIntOrNull()?.takeIf { it > 0 }
+            ?: return BOX_DISCARD_PROOF_MISSING
+        val ids = source.localProvisionalIds() ?: return BOX_DISCARD_PROOF_MISSING
+        return readerBoxHoldMessage(
+            source.localBoxScopeHeld(dex, com.example.pokemonivreader.AutoIvRecords.boxProvisionalHistory(app, ids))
+        )
+    }
+
     private fun manualDiscardFromLatestBatch() {
         if (controlsLocked) return
         val source = com.example.pokemonivreader.ReaderAutomationStore(app)
@@ -864,16 +876,20 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         }
         val catalog = PokemonCatalog.get(app)
         val batchId = source.batchId
-        val candidates = source.discards().map { query ->
-            manualCleanupExpression(cleanupSourceScope(query, consolidateFamily = false).manual, transfer = true)
-        }.distinct()
+        val reasons = linkedSetOf<String>()
+        val candidates = source.discards().map { cleanupSourceScope(it, consolidateFamily = false) }
+            .map { manualCleanupExpression(it.manual, transfer = true) to it.automatic }
+            .filter { readerBoxDiscardHoldReason(source, it.second)?.let(reasons::add) == null }
+            .distinctBy { it.first }
+        if (reasons.isNotEmpty()) setInputStatus(reasons.joinToString(" "))
+        if (candidates.isEmpty() && reasons.isNotEmpty()) return
         if (candidates.isEmpty()) {
             GoAutomationMetrics(app).recordCleanupPreSearch("CLEANUP_MANUAL", "invalid_input")
             setInputStatus("安全に検索できる博士送り候補がありません")
             return
         }
         val goLocale = goLocaleProvider()
-        val labels = candidates.mapIndexed { i, q ->
+        val labels = candidates.mapIndexed { i, (q, _) ->
             val token = q.substringBefore('&')
             val species = catalog.goSearchSpeciesName(token, goLocale) ?: token
             val constraints = q.split('&').drop(1).filter { part ->
@@ -890,7 +906,10 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                     GoAutomationMetrics(app).recordCleanupPreSearch("CLEANUP_MANUAL", "cleanup_keeps_unverified")
                     return@setItems
                 }
-                inputCleanup(candidates[which])
+                val (query, automatic) = candidates[which]
+                val admitted = admitProtectedBoxDiscard(readerBoxDiscardHoldReason(source, automatic),
+                    onHeld = ::setInputStatus, onAllowed = { inputCleanup(query) })
+                if (!admitted) return@setItems
                 toast("GOで対象を確認し、博士送りは手動で行ってください")
             }
             .setNegativeButton("閉じる", null).create()
@@ -977,6 +996,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         val discardProgress = CleanupProgress(progress, "discard_v1")
         var nextDiscard = 0
         var unresolvedSpecies = 0
+        val localBoxHoldReasons = linkedSetOf<String>()
         val migrationConfirmed = placement.getBoolean("mankey_subprev_migrated_v1", false)
         val orderedPlan = taggedSteps(items).withIndex().filter {
             it.value.prevSources.isNotEmpty() || it.value.item != null
@@ -1081,7 +1101,9 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 val scope = cleanupSourceScope(discardQueries[index], consolidateFamily = false)
                 val batch = cleanupBatch(scope.automatic, batchId, GoSendWorkflow.Mode.READER_DISCARD)
                 val base = batch?.let { OverlayCleanupSearch.overlapBase(it.query) }
-                if (batch == null || pendingConflicts.any {
+                val locallyAdmitted = admitProtectedBoxDiscard(readerBoxDiscardHoldReason(source, scope.automatic),
+                    onHeld = { localBoxHoldReasons += it }, onAllowed = {})
+                if (batch == null || !locallyAdmitted || pendingConflicts.any {
                         base == null || cleanupOverlapsImportant(base, it, allowSupplement = true)
                     }) {
                     if (scope.automatic == null) unresolvedSpecies++
@@ -1112,8 +1134,9 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                 else append("今回の厳選・send付与・お気に入り解除が完了しました。要確認個体は保持しています")
                 if (skippedGroups > 0) append("。未解除の前回タグが${skippedGroups}グループ残っています")
             }
-            stop(message)
-            if (held == 0 && pendingConflicts.isEmpty()) finishOnSendResults(session, message)
+            val finalMessage = (listOf(message) + localBoxHoldReasons).joinToString(" ")
+            stop(finalMessage)
+            if (held == 0 && pendingConflicts.isEmpty()) finishOnSendResults(session, finalMessage)
         }
         retryAction={startAutomationBatch()}
         inputPending = true
@@ -2464,3 +2487,21 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
 }
 
 
+
+internal const val BOX_DISCARD_PROOF_MISSING = "BOXの保護記録を確認できないため、整理を保留しました。"
+internal fun readerBoxHoldMessage(held: Boolean?): String? = when (held) {
+    null -> BOX_DISCARD_PROOF_MISSING
+    true -> "区分が未確認の個体と検索範囲が重なるため、整理を保留しました。"
+    false -> null
+}
+/** Common last local admission before either Controller path can dispatch. */
+internal inline fun admitProtectedBoxDiscard(
+    reason: String?, onHeld: (String) -> Unit, onAllowed: () -> Unit,
+): Boolean {
+    if (reason != null) {
+        onHeld(reason)
+        return false
+    }
+    onAllowed()
+    return true
+}
