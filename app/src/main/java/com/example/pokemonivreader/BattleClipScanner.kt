@@ -32,7 +32,9 @@ internal object BattleClipScanner {
     private class OcrBudgetExceeded(val frameMs: Long, val phase: String) :
         IllegalStateException("Offline OCR exceeded its time budget ($phase at ${frameMs}ms)")
 
-    private const val INTERVAL_MS = 500L
+    private const val INTERVAL_MS = BattleScanWindowPlanner.OCR_STEP_MS
+    private val ringX = (0 until 24).map { cos(it * PI / 12) }
+    private val ringY = (0 until 24).map { sin(it * PI / 12) }
     private val directExecutor = Executor { it.run() }
     private const val MAX_DURATION_MS = 20L * 60L * 1000L
 
@@ -54,19 +56,57 @@ internal object BattleClipScanner {
             require(width > 0 && height > width && height <= width * 4)
             val scaledW = width.coerceAtMost(360)
             val scaledH = (height.toLong() * scaledW / width).toInt()
+            val diagnostics = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+            val coarse = sortedMapOf<Long, BattleBoundaryCandidates.Observation>()
+            val hints = mutableListOf<BattleScanWindowPlanner.Hint>()
+            val deadline = SystemClock.elapsedRealtime() + 120_000L + minOf(durationMs / 2, 90_000L)
+            var firstOpening: Long? = null
+            val coarseStep = if (durationMs > 360_000L) 1_500L else 1_000L
+            for (t in 0 until durationMs step coarseStep) {
+                currentCoroutineContext().ensureActive()
+                check(SystemClock.elapsedRealtime() < deadline) { "Offline geometry scan exceeded its time budget" }
+                val frame = frames.getScaledFrameAtTime(t * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, scaledW, scaledH)
+                    ?: continue
+                try {
+                    if (frame.height <= frame.width) continue
+                    val hud = bothBars(frame)
+                    val digit = brightOpeningShape(frame)
+                    if (digit && firstOpening == null) firstOpening = t
+                    val eligibleTail = !hud && firstOpening?.let { t - it >= 9_000L } == true
+                    val ring = eligibleTail && rewardRing(frame)
+                    val caption = eligibleTail && likelyCaption(frame)
+                    hints += BattleScanWindowPlanner.Hint(t, digit, caption, ring)
+                    coarse[t] = BattleBoundaryCandidates.Observation(t, bothBattleHud = hud, rewardRing = ring)
+                    if (diagnostics && (digit || ring || caption))
+                        Log.i("BattleClipDebug", "coarse videoMs=$t opening=$digit caption=$caption ring=$ring")
+                } finally { frame.recycle() }
+                if (t % 5_000L == 0L) onProgress((35 * t / durationMs).toInt())
+            }
+            val dense = BattleScanWindowPlanner.denseTimes(durationMs, hints).toSet()
+            if (diagnostics) Log.i("BattleClipDebug", "coarse frames=${coarse.size} dense frames=${dense.size}")
+            if (dense.isEmpty()) {
+                onProgress(100)
+                return emptyList()
+            }
+            val timeline = (coarse.keys + dense).sorted()
             val recognizer = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
             try {
                 val evidence = mutableListOf<BattleBoundaryCandidates.Observation>()
-                val diagnostics = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-                val deadline = SystemClock.elapsedRealtime() + 120_000L
+                var resolvedDense = 0
                 var firstRecognition = true
                 var primaryMisses = 0
                 var optionalEnabled = true
                 var pending: Task<*>? = null
                 var likelyBattleSince: Long? = null
-                for (t in 0 until durationMs step INTERVAL_MS) {
+                for (t in timeline) {
                     currentCoroutineContext().ensureActive()
+                    if (t !in dense) {
+                        coarse[t]?.let(evidence::add)
+                        continue
+                    }
                     check(SystemClock.elapsedRealtime() < deadline) { "Offline scan exceeded its time budget" }
+                    resolvedDense++
+                    if (resolvedDense % 4 == 0) onProgress(35 + 65 * resolvedDense / dense.size)
                     if (pending?.isComplete == false) {
                         delay(500)
                         if (pending?.isComplete == false && ++primaryMisses >= 3) throw OcrBudgetExceeded(t, "previous-task")
@@ -77,13 +117,13 @@ internal object BattleClipScanner {
                     var releaseFrame = true
                     try {
                         if (frame.height <= frame.width) continue
-                        val splitBars = greenBar(frame, .03, .47, .44, .61) && greenBar(frame, .52, .95, .19, .54)
+                        val splitBars = bothBars(frame)
                         val anchor = likelyBattleSince
                         if (splitBars && anchor != null && t - anchor in 2_000L..600_000L) {
                             // A result cannot pass the pairing gate while both battle HP bars are visible.
                             // Keep a positive HUD observation without spending Japanese OCR on those frames.
                             evidence += BattleBoundaryCandidates.Observation(t, bothBattleHud = true)
-                            if (t % 2_000L == 0L) onProgress((100 * t / durationMs).toInt())
+                            if (resolvedDense % 4 == 0) onProgress(35 + 65 * resolvedDense / dense.size)
                             continue
                         }
                         val task = recognizer.process(InputImage.fromBitmap(frame, 0))
@@ -133,7 +173,7 @@ internal object BattleClipScanner {
                     } finally {
                         if (releaseFrame) frame.recycle()
                     }
-                    if (t % 2_000L == 0L) onProgress((100 * t / durationMs).toInt())
+                    if (resolvedDense % 4 == 0) onProgress(35 + 65 * resolvedDense / dense.size)
                 }
                 onProgress(100)
                 return BattleBoundaryCandidates.infer(evidence)
@@ -210,14 +250,16 @@ internal object BattleClipScanner {
     private fun rewardRing(frame: Bitmap): Boolean {
         val w = frame.width
         val h = frame.height
-        val xs = (0 until 24).map { cos(it * PI / 12) }
-        val ys = (0 until 24).map { sin(it * PI / 12) }
+        val xs = ringX
+        val ys = ringY
+        val pixels = IntArray(w * h)
+        frame.getPixels(pixels, 0, w, 0, 0, w, h)
         for (cy in (h * .39).toInt()..(h * .56).toInt() step 4) {
             for (cx in (w * .46).toInt()..(w * .55).toInt() step 3) {
                 for (r in (w * .11).toInt()..(w * .27).toInt() step 2) {
                     var bright = 0
                     for (i in xs.indices) {
-                        val rgb = frame.getPixel((cx + r * xs[i]).toInt(), (cy + r * ys[i]).toInt())
+                        val rgb = pixels[(cy + r * ys[i]).toInt() * w + (cx + r * xs[i]).toInt()]
                         val red = (rgb shr 16) and 255
                         val green = (rgb shr 8) and 255
                         val blue = rgb and 255
@@ -228,6 +270,71 @@ internal object BattleClipScanner {
             }
         }
         return false
+    }
+
+    private fun bothBars(frame: Bitmap) = greenBar(frame, .03, .47, .44, .61) &&
+        greenBar(frame, .52, .95, .19, .54)
+
+    private fun bright(argb: Int): Boolean =
+        ((argb shr 16) and 255) >= 239 && ((argb shr 8) and 255) >= 239 && (argb and 255) >= 239
+
+    private fun brightOpeningShape(frame: Bitmap): Boolean {
+        val w = frame.width
+        val h = frame.height
+        val left = (w * .23).toInt()
+        val right = (w * .77).toInt()
+        val top = (h * .37).toInt()
+        val bottom = (h * .65).toInt()
+        val row = IntArray(right - left)
+        var xmin = right
+        var xmax = left
+        var ymin = bottom
+        var ymax = top
+        var total = 0
+        for (y in top until bottom) {
+            frame.getPixels(row, 0, row.size, left, y, row.size, 1)
+            for (j in row.indices) if (bright(row[j])) {
+                xmin = minOf(xmin, left + j)
+                xmax = maxOf(xmax, left + j)
+                ymin = minOf(ymin, y)
+                ymax = maxOf(ymax, y)
+                total++
+            }
+        }
+        val height = ymax - ymin + 1
+        val width = xmax - xmin + 1
+        return height >= h * .09 && height <= h * .24 && width > 0 && width <= height * .9 &&
+            (xmin + xmax) / 2 >= w * .37 && (xmin + xmax) / 2 <= w * .63 &&
+            total > width * height * .20 && total < width * height * .88
+    }
+
+    private fun likelyCaption(frame: Bitmap): Boolean {
+        val w = frame.width
+        val h = frame.height
+        val left = (w * .08).toInt()
+        val right = (w * .92).toInt()
+        val row = IntArray(right - left)
+        var textRows = 0
+        for (y in (h * .37).toInt() until (h * .66).toInt()) {
+            frame.getPixels(row, 0, row.size, left, y, row.size, 1)
+            var first = row.size
+            var last = -1
+            var active = 0
+            var groups = 0
+            var previous = false
+            for (i in row.indices) {
+                val white = bright(row[i])
+                if (white) {
+                    first = minOf(first, i)
+                    last = i
+                    active++
+                    if (!previous) groups++
+                }
+                previous = white
+            }
+            if (last - first >= w * .24 && active >= w * .06 && groups >= 5) textRows++
+        }
+        return textRows >= 4 && textRows <= h * .12
     }
 
     // Only eligible in the narrow window after an exact "2". A broad number,
