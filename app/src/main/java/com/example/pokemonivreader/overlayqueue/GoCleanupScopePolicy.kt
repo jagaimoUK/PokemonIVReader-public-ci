@@ -59,6 +59,59 @@ internal class GoPrevConfirmedSearch(private val submittedResults: GoWorkflowPol
     }
 }
 
+/**
+ * Re-anchor the search header at most once after a verified native GO OK:
+ * the two already-required, distinct closed frames must show the same full,
+ * nonempty list. Neither the old IME header nor a lone visual card proves scope.
+ */
+internal class GoSendConfirmedSearch {
+    private data class Frame(val scene: GoWorkflowPolicy.Scene, val signature: List<Int>, val at: Long)
+    private var pending: Frame? = null
+    private var finished = false
+    private var allowedFrame: Frame? = null
+
+    fun onPendingClear(observation: GoSendWorkflow.Observation?) {
+        if (!finished && pending == null) pending = frame(observation) ?: run { finished = true; null }
+    }
+
+    fun onConfirmed(observation: GoSendWorkflow.Observation?) {
+        if (finished) return
+        finished = true
+        val before = pending ?: return
+        val after = frame(observation) ?: return
+        if (after.at <= before.at ||
+            !GoCleanupScreen.sameSearchSignature(before.signature, after.signature) ||
+            !GoWorkflowPolicy.sameResults(before.scene, after.scene, allowUnknownCount = true)) return
+        allowedFrame = after
+    }
+
+    fun takeVerifiedFrame(observation: GoSendWorkflow.Observation?): Boolean {
+        val good = allowedFrame
+        allowedFrame = null
+        return good != null && frame(observation) == good
+    }
+
+    private fun frame(o: GoSendWorkflow.Observation?): Frame? {
+        val scene = o?.scene ?: return null
+        val signature = o.searchSignature ?: return null
+        val count = scene.count ?: o.singlePageCount ?: return null
+        if (o.capturedAt <= 0L || !scene.list || scene.keyboard || scene.detail || scene.rename ||
+            scene.searchSuggestions || scene.tagList || scene.selectAll != null || scene.bulkTag != null ||
+            scene.selectedCount != null || scene.width <= 0 || scene.height <= 0 || o.emptyResults ||
+            o.allSelected || o.bottomConfirm != null || o.firstActionableCard == null ||
+            count <= 0 || count != o.visibleCardCount || count != scene.cards.size ||
+            (o.singlePageCount != null && o.singlePageCount != count)) return null
+        val identities = scene.cards.map { card ->
+            val cp = card.cp?.takeIf { it > 0 } ?: return null
+            val label = GoWorkflowPolicy.normalized(card.label)
+            if (label.isEmpty()) return null
+            cp to label
+        }
+        if (identities.toSet().size != count) return null
+        return Frame(scene, signature, o.capturedAt)
+    }
+}
+
 /** Coordinates search-bar verification without letting minor visual drift forge a screen switch. */
 internal object GoCleanupSearchGuard {
     data class Decision(
@@ -80,6 +133,7 @@ internal object GoCleanupSearchGuard {
         previousSignature: List<Int>?,
         currentSignature: List<Int>?,
         confirmedPrevRefresh: Boolean = false,
+        confirmedSendRefresh: Boolean = false,
     ): Decision {
         if (!scopeValid || !resultsList || !keyboardClosed) {
             return Decision(false, previousSignature, false, false, "scope_or_screen_unready")
@@ -108,6 +162,9 @@ internal object GoCleanupSearchGuard {
         }
         if (GoCleanupScreen.sameSearchSignature(previousSignature, currentSignature)) {
             return Decision(true, previousSignature, true, false, "signature_matched")
+        }
+        if (confirmedSendRefresh && searchConfirmed) {
+            return Decision(true, currentSignature, true, true, "confirmed_native_ok_same_results")
         }
         if (emptyConfirmed && searchConfirmed) {
             return Decision(
