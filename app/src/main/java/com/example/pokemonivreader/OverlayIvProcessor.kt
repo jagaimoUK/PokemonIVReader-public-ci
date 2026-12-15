@@ -26,7 +26,8 @@ internal object OverlayIvProcessor {
                        val pendingTagVisible: Boolean = false,
                        val boxStatusReviewOnly: Boolean = false,
                        val shadowMethod: String? = null,
-                       val shadowState: ShadowRecognizer.State? = null)
+                       val shadowState: ShadowRecognizer.State? = null,
+                       val purificationPreview: BoxPurificationPreview.Note? = null)
     internal var worker: java.util.concurrent.Executor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r,"IvReaderStorage").apply { isDaemon=true }
     }
@@ -308,6 +309,31 @@ internal object OverlayIvProcessor {
                     if (!saved) {
                         return@recognize finish(Outcome("$ivText / 正式登録への更新に失敗", false, displayIvText, speciesName = resolvedSpeciesName))
                     }
+                    // Display-only reference. Ordinary persisted flags/results were committed above.
+                    // A disabled/failed preview cannot change the captured record or its flow.
+                    val purificationPreview = if (!boxReverseCapture) null else runCatching {
+                        if (!prefs.getBoolean(BoxPurificationPreview.SETTING_KEY, false)) return@runCatching null
+                        val actualState = when (shadow) {
+                            ShadowRecognizer.State.SHADOW -> BoxPurificationPreview.ActualState.SHADOW
+                            ShadowRecognizer.State.PURIFIED, ShadowRecognizer.State.NORMAL_CONFIRMED ->
+                                BoxPurificationPreview.ActualState.NORMAL_OR_PURIFIED
+                            else -> BoxPurificationPreview.ActualState.UNCONFIRMED
+                        }
+                        val targets = if (actualState == BoxPurificationPreview.ActualState.SHADOW &&
+                            decision.method == "box_shadow_badge" && result.reliable) {
+                            catalog.purificationPreviewTargets(species, genderReading.gender)
+                        } else emptyList()
+                        BoxPurificationPreview.calculate(
+                            enabledAssumptionProfile = true,
+                            actualState = actualState,
+                            shadowMethod = decision.method,
+                            reliableIv = result.reliable,
+                            observedCp = effectiveCp,
+                            actualIv = listOf(result.attack, result.defense, result.hp),
+                            sourceStats = species.stats,
+                            verifiedEvolutions = targets,
+                        )
+                    }.getOrNull()
                     val boxStatusUnresolved = (boxReverseCapture || boxStatus != null) && shadow == ShadowRecognizer.State.UNKNOWN
                     val eligible = evaluation.eligible.joinToString("、")
                         .ifEmpty {
@@ -344,7 +370,8 @@ internal object OverlayIvProcessor {
                         speciesName = resolvedSpeciesName,
                         pendingTagVisible = ocr.pendingTagVisible,
                         boxStatusReviewOnly = boxStatusUnresolved && evaluation.genderPending.isEmpty() && result.reliable,
-                        shadowMethod = decision.method, shadowState = shadow))
+                        shadowMethod = decision.method, shadowState = shadow,
+                        purificationPreview = purificationPreview))
                 } catch (e: Exception) {
                     record.put("status", "pending")
                     record.put("targets", JSONArray())

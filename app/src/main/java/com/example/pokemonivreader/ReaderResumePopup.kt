@@ -12,6 +12,7 @@ import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.provider.Settings
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -28,8 +29,13 @@ import kotlin.math.abs
  * Compact overlay shown when auto/box scan pauses or stops,
  * guiding the user with a 3-column BOX minimap, optional on-device reference screenshot, and resume actions.
  */
-internal class ReaderResumePopup(private val context: Context) {
+internal class ReaderResumePopup(
+    private val context: Context,
+    private val purifiedEvaluation: BoxPurifiedEvaluationSetting? = null,
+    private val boxPreviewResults: (() -> BoxPurificationPreviewSession.Snapshot?)? = null,
+) {
     private enum class FloatingSize { STANDARD, EXPANDED }
+    private enum class BoxSettingsPage { ROOT, DISPLAY, COLLECTION, LOGS, EVALUATION, PREVIEW_RESULTS }
 
     private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     @Volatile private var root: View? = null
@@ -39,6 +45,7 @@ internal class ReaderResumePopup(private val context: Context) {
     private var slotActionDialog: AlertDialog? = null
     private var cpInput: AlertDialog? = null
     private var referenceDialog: AlertDialog? = null
+    private var boxSettingsDialog: AlertDialog? = null
     private val help = ReaderActionHelp(context)
     private var floatingSize = FloatingSize.STANDARD
     private var mapExpanded = true
@@ -190,65 +197,37 @@ internal class ReaderResumePopup(private val context: Context) {
         actions.addView(closeBtn, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
         container.addView(actions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
-        if (onReset != null || onRestart != null) {
-            val resetRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            if (onRestart != null) {
-                resetRow.addView(
-                    roundedButton(
-                        label = "最初から読み直す",
-                        color = Color.rgb(66, 98, 128),
-                        description = "現在のCPリストを退避して消去し、最初からボックスCPを読み直します。",
-                        onClick = { dismiss(); onRestart() },
-                    ),
-                    LinearLayout.LayoutParams(0, -2, 1f),
-                )
-            }
-            if (onReset != null) {
-                resetRow.addView(
-                    roundedButton(
-                        label = "CPリストをリセット",
-                        color = Color.rgb(122, 60, 60),
-                        description = "今回のCP収集計画を消して停止します。個体値履歴・学習・設定は保持します。",
-                        onClick = { dismiss(); onReset() },
-                    ),
-                    LinearLayout.LayoutParams(0, -2, 1f).apply {
-                        if (resetRow.childCount > 0) marginStart = dp(6)
-                    },
-                )
-            }
-            container.addView(resetRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        val secondaryActions = LinearLayout(context)
+        if (onRestart != null) {
+            secondaryActions.addView(
+                roundedButton(
+                    label = "最初から読み直す",
+                    color = Color.rgb(66, 98, 128),
+                    description = "現在のCPリストを退避して、最初からボックスCPを読み直します。",
+                    onClick = { dismiss(); onRestart() },
+                ),
+                LinearLayout.LayoutParams(0, -2, 1f),
+            )
         }
-
-        if (!stopLog.isNullOrBlank() || !cpReport.isNullOrBlank() || onOpenLogs != null) {
-            val diagActions = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            if (!stopLog.isNullOrBlank()) {
-                diagActions.addView(copyLogButton(stopLog), LinearLayout.LayoutParams(0, -2, 1f))
-            }
-            if (!cpReport.isNullOrBlank()) {
-                diagActions.addView(copyCpReportButton(cpReport), LinearLayout.LayoutParams(0, -2, 1f).apply {
-                    if (diagActions.childCount > 0) marginStart = dp(6)
-                })
-            }
-            if (onOpenLogs != null) {
-                diagActions.addView(
-                    roundedButton(
-                        label = "ログ一覧",
-                        color = Color.rgb(66, 98, 128),
-                        description = "停止ログ・BOX認識工程ログを新しい順で確認・コピーします。",
-                        onClick = { dismiss(); onOpenLogs() },
-                    ),
-                    LinearLayout.LayoutParams(0, -2, 0.9f).apply {
-                        if (diagActions.childCount > 0) marginStart = dp(6)
-                    },
-                )
-            }
-            container.addView(diagActions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        if (onReset != null || !stopLog.isNullOrBlank() || !cpReport.isNullOrBlank() ||
+            onOpenLogs != null || purifiedEvaluation != null
+        ) {
+            secondaryActions.addView(
+                boxSettingsButton {
+                    showBoxSettings(
+                        reset = onReset?.let { reset -> { dismiss(); reset() } },
+                        stopLog = stopLog,
+                        cpReport = cpReport,
+                        openLogs = onOpenLogs?.let { open -> { dismiss(); open() } },
+                    )
+                },
+                LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    if (secondaryActions.childCount > 0) marginStart = dp(6)
+                },
+            )
+        }
+        if (secondaryActions.childCount > 0) {
+            container.addView(secondaryActions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         }
 
         bind(state)
@@ -451,30 +430,25 @@ internal class ReaderResumePopup(private val context: Context) {
                     onDecision(BoxReverseAutoScan.BoxCpDecision.RestartFromBeginning)
                 }
             }
-            addAction(
-                footer,
-                "CPリストをリセット",
-                "今回のCP収集計画を消して停止します。個体値履歴・学習・設定は保持します。",
-                Color.rgb(122, 60, 60),
-                marginStartDp = if (footer.childCount > 0) 6 else 0,
-            ) {
-                onDecision(BoxReverseAutoScan.BoxCpDecision.Reset)
-            }
-            if (review.onOpenLogs != null || !review.diagnosticLog.isNullOrBlank()) {
-                addAction(
-                    footer,
-                    "ログ",
-                    "停止・BOX認識工程ログを確認・コピーします。",
-                    Color.rgb(66, 98, 128),
-                    marginStartDp = 6,
-                ) {
-                    val opener = review.onOpenLogs
-                    if (opener != null) opener()
-                    else if (!review.diagnosticLog.isNullOrBlank()) {
-                        ClipboardCopy.write(context, "BOX診断ログ", review.diagnosticLog)
-                    }
-                }
-            }
+            footer.addView(
+                boxSettingsButton {
+                    showBoxSettings(
+                        resize = {
+                            floatingSize = if (floatingSize == FloatingSize.STANDARD) {
+                                FloatingSize.EXPANDED
+                            } else FloatingSize.STANDARD
+                            renderCurrent()
+                        },
+                        reset = { onDecision(BoxReverseAutoScan.BoxCpDecision.Reset) },
+                        openLogs = review.onOpenLogs,
+                        stopLog = if (review.onOpenLogs == null) review.diagnosticLog else null,
+                        logClipboardLabel = "BOX診断ログ",
+                    )
+                },
+                LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    if (footer.childCount > 0) marginStart = dp(6)
+                },
+            )
 
             actionContainer.addView(primary, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
             actionContainer.addView(secondary, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
@@ -1062,6 +1036,15 @@ internal class ReaderResumePopup(private val context: Context) {
                 LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         }
 
+        if (boxPreviewResults?.invoke()?.cards?.isNotEmpty() == true) {
+            container.addView(
+                roundedButton("この回の試算", Color.rgb(66, 98, 128), minHeightDp = 48) {
+                    showBoxSettings(initialPage = BoxSettingsPage.PREVIEW_RESULTS)
+                },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) },
+            )
+        }
+
         val actions = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
@@ -1193,7 +1176,189 @@ internal class ReaderResumePopup(private val context: Context) {
         attachBottom(container)
     }
 
-    private fun copyLogButton(stopLog: String) = TextView(context).apply {
+    private fun boxSettingsButton(open: () -> Unit) = roundedButton(
+        label = "設定",
+        color = Color.rgb(66, 98, 128),
+        description = "BOX読み取りの表示・CPリストの管理・ログを開きます。",
+        minHeightDp = 48,
+        onClick = open,
+    ).apply { contentDescription = "BOX読み取りの設定" }
+
+    /** Initial/idle BOX settings never start OCR. */
+    fun showIdleBoxSettings() {
+        if (purifiedEvaluation != null) showBoxSettings()
+    }
+
+    private fun showBoxSettings(
+        initialPage: BoxSettingsPage = BoxSettingsPage.ROOT,
+        resize: (() -> Unit)? = null,
+        reset: (() -> Unit)? = null,
+        openLogs: (() -> Unit)? = null,
+        stopLog: String? = null,
+        cpReport: String? = null,
+        logClipboardLabel: String = "読み取り停止ログ",
+    ) {
+        if (boxSettingsDialog?.isShowing == true || !Settings.canDrawOverlays(context)) return
+        help.dismiss()
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(10))
+        }
+        val scroll = android.widget.ScrollView(context).apply { addView(body) }
+        val dialog = AlertDialog.Builder(context)
+            .setTitle("BOX読み取りの設定")
+            .setView(scroll)
+            .setNegativeButton("閉じる", null)
+            .create()
+        var page = BoxSettingsPage.ROOT
+        fun add(view: View) {
+            body.addView(view, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        }
+        fun action(label: String, description: String? = null, destructive: Boolean = false, run: () -> Unit) {
+            add(roundedButton(
+                label = label,
+                color = if (destructive) Color.rgb(122, 60, 60) else Color.rgb(66, 98, 128),
+                description = description,
+                sizeSp = 14f,
+                minHeightDp = 48,
+                onClick = run,
+            ))
+        }
+        fun perform(run: () -> Unit) {
+            if (boxSettingsDialog !== dialog || !dialog.isShowing) return
+            dialog.dismiss()
+            run()
+        }
+        fun render(next: BoxSettingsPage) {
+            page = next
+            help.dismiss()
+            body.removeAllViews()
+            scroll.scrollTo(0, 0)
+            dialog.setTitle(when (page) {
+                BoxSettingsPage.ROOT -> "BOX読み取りの設定"
+                BoxSettingsPage.DISPLAY -> "表示"
+                BoxSettingsPage.COLLECTION -> "収集計画"
+                BoxSettingsPage.LOGS -> "診断ログ"
+                BoxSettingsPage.EVALUATION -> "評価方法"
+                BoxSettingsPage.PREVIEW_RESULTS -> "この回の試算"
+            })
+            if (page != BoxSettingsPage.ROOT) action("戻る") { render(BoxSettingsPage.ROOT) }
+            when (page) {
+                BoxSettingsPage.ROOT -> {
+                    if (resize != null) action("表示") { render(BoxSettingsPage.DISPLAY) }
+                    if (reset != null) action("収集計画") { render(BoxSettingsPage.COLLECTION) }
+                    if (openLogs != null || !stopLog.isNullOrBlank() || !cpReport.isNullOrBlank()) {
+                        action("診断ログ") { render(BoxSettingsPage.LOGS) }
+                    }
+                    if (purifiedEvaluation != null) action("評価方法") { render(BoxSettingsPage.EVALUATION) }
+                    if (boxPreviewResults?.invoke()?.cards?.isNotEmpty() == true) {
+                        action("この回の試算") { render(BoxSettingsPage.PREVIEW_RESULTS) }
+                    }
+                }
+                BoxSettingsPage.DISPLAY -> {
+                    resize?.let { run ->
+                        val size = if (floatingSize == FloatingSize.STANDARD) "拡大" else "標準"
+                        action("表示サイズ：$size") { perform(run) }
+                    }
+                }
+                BoxSettingsPage.COLLECTION -> reset?.let { run ->
+                    action(
+                        "CPリストをリセット",
+                        "この回のCP収集計画だけをリセットします。個体値履歴・学習・設定は保持します。",
+                        destructive = true,
+                    ) { perform(run) }
+                }
+                BoxSettingsPage.LOGS -> {
+                    openLogs?.let { run -> action("ログ一覧") { perform(run) } }
+                    if (!stopLog.isNullOrBlank()) add(copyLogButton(stopLog, logClipboardLabel))
+                    if (!cpReport.isNullOrBlank()) add(copyCpReportButton(cpReport))
+                }
+                BoxSettingsPage.EVALUATION -> purifiedEvaluation?.let { setting ->
+                    val explanation = "TL25以上・相棒CPブーストなしとしてBOXの参考試算を表示します。実測CP・元の個体値・シャドウ記録は変更しません。この表示から厳選本体・検索・送信・整理は変更しません。"
+                    add(TextView(dialog.context).apply { text = explanation; textSize = 13f })
+                    val feedback = TextView(dialog.context).apply { textSize = 13f }
+                    add(feedback)
+                    val choices = android.widget.RadioGroup(dialog.context).apply { orientation = LinearLayout.VERTICAL }
+                    val own = android.widget.RadioButton(dialog.context).apply {
+                        id = View.generateViewId()
+                        text = "検出どおり"
+                        minHeight = dp(48)
+                    }
+                    val preview = android.widget.RadioButton(dialog.context).apply {
+                        id = View.generateViewId()
+                        text = "リトレーン後として試算"
+                        minHeight = dp(48)
+                    }
+                    choices.addView(own)
+                    choices.addView(preview)
+                    fun bindOptions(confirmed: Boolean?, requested: Boolean? = confirmed) {
+                        if (confirmed == null) choices.clearCheck()
+                        else choices.check(if (confirmed) preview.id else own.id)
+                        own.isEnabled = confirmed != null
+                        preview.isEnabled = confirmed != null
+                        feedback.text = if (confirmed == null || confirmed != requested) {
+                            "評価設定を確認できません。"
+                        } else ""
+                    }
+                    bindOptions(runCatching { setting.isEnabled() }.getOrNull())
+                    fun select(requested: Boolean) {
+                        if (boxSettingsDialog !== dialog || !dialog.isShowing || page != BoxSettingsPage.EVALUATION) return
+                        val confirmed = runCatching {
+                            setting.setEnabled(requested)
+                            setting.isEnabled()
+                        }.getOrElse { runCatching { setting.isEnabled() }.getOrNull() }
+                        bindOptions(confirmed, requested)
+                    }
+                    own.setOnClickListener { select(false) }
+                    preview.setOnClickListener { select(true) }
+                    add(choices)
+                }
+                BoxSettingsPage.PREVIEW_RESULTS -> {
+                    val snapshot = boxPreviewResults?.invoke()
+                    fun note(text: String, heading: Boolean = false) {
+                        add(TextView(dialog.context).apply {
+                            this.text = text
+                            textSize = if (heading) 15f else 13f
+                            if (heading) setTypeface(typeface, android.graphics.Typeface.BOLD)
+                            maxLines = Int.MAX_VALUE
+                            ellipsize = null
+                            setHorizontallyScrolling(false)
+                        })
+                    }
+                    if (snapshot == null || snapshot.cards.isEmpty()) {
+                        note("表示できる試算がありません。")
+                    } else {
+                        note("読み取り時点の参考試算です。厳選本体・検索・送信・整理は変更しません。")
+                        if (snapshot.limited) note("この回の最新" + snapshot.cards.size + "件を表示しています。")
+                        for (card in snapshot.cards) {
+                            note(card.title, heading = true)
+                            note(card.lines.joinToString("\n"))
+                        }
+                    }
+                }
+            }
+        }
+        dialog.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_BACK && page != BoxSettingsPage.ROOT) {
+                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) render(BoxSettingsPage.ROOT)
+                true
+            } else false
+        }
+        dialog.setOnDismissListener {
+            if (boxSettingsDialog === dialog) {
+                boxSettingsDialog = null
+                help.dismiss()
+            }
+        }
+        render(initialPage)
+        dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+        boxSettingsDialog = dialog
+        if (runCatching { dialog.show() }.isFailure) {
+            if (boxSettingsDialog === dialog) boxSettingsDialog = null
+        }
+    }
+
+    private fun copyLogButton(stopLog: String, clipboardLabel: String = "読み取り停止ログ") = TextView(context).apply {
         text = "ログコピー"
         textSize = 12f
         gravity = Gravity.CENTER
@@ -1206,7 +1371,7 @@ internal class ReaderResumePopup(private val context: Context) {
         background = rounded(Color.rgb(66, 98, 128), 12)
         setOnClickListener {
             runCatching {
-                ClipboardCopy.write(context, "読み取り停止ログ", stopLog)
+                ClipboardCopy.write(context, clipboardLabel, stopLog)
                 text = "コピー済み"
             }
         }
@@ -1329,6 +1494,8 @@ internal class ReaderResumePopup(private val context: Context) {
 
     private fun dismissWindowOnly() {
         help.dismiss()
+        boxSettingsDialog?.dismiss()
+        boxSettingsDialog = null
         slotActionDialog?.dismiss()
         slotActionDialog = null
         cpInput?.dismiss()
