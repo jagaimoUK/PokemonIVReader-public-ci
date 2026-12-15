@@ -50,6 +50,7 @@ internal object GoBottomSearchConfirm {
         val active get() = firstSentAt != null && !confirmed
         val isConfirmed get() = confirmed
         val attemptCount get() = attempts
+        fun hasFirstClearAt(capturedAt: Long): Boolean = active && clearFrames == 1 && lastFrame == capturedAt
 
         fun advance(ok: Box?, verifiedSearch: Boolean, capturedAt: Long): State {
             if (!verifiedSearch) return State.STOPPED
