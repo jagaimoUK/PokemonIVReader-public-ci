@@ -19,12 +19,12 @@ import android.os.IBinder
 import android.os.Looper
 import androidx.core.content.FileProvider
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -43,7 +43,9 @@ class BattleLiveCaptureService : Service() {
     private val lifecycle = BattleLiveCaptureLifecycle()
     private val main = Handler(Looper.getMainLooper())
     private val exportScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val exporting = AtomicBoolean(false)
+    private val exports = BattleLiveClipExportQueue()
+    // Only on the service main handler.
+    private var unsavedClips = 0
     private var projection: MediaProjection? = null
     private var worker: HandlerThread? = null
     // Accessed only on the GL worker thread.
@@ -124,32 +126,68 @@ class BattleLiveCaptureService : Service() {
     }
 
     private fun publishVerified(file: File, firstPtsUs: Long, clip: BattleBoundaryCandidates.Candidate) {
-        if (!running || !exporting.compareAndSet(false, true)) {
-            file.delete()
-            return
-        }
-        exportScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                withContext(Dispatchers.IO) {
-                    if (!running) return@withContext
-                    val source = FileProvider.getUriForFile(applicationContext,
-                        packageName + ".battleliveclip", file)
-                    val info = BattleClipExporter.inspect(applicationContext, source)
-                    val lower = clip.startMs * 1000 - firstPtsUs
-                    val upper = clip.endMs * 1000 - firstPtsUs
-                    // No truncated or guessed start/end, and never claim audio.
-                    if (lower < 0L || upper > info.durationUs || upper <= lower || info.hasAudio) return@withContext
-                    val plan = BattleClipExporter.boundaries(applicationContext, source, info, lower, upper)
-                    BattleClipExporter.export(applicationContext, source, info, plan)
-                }
-                // The run is live only while its Android projection is owned here.
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // No completed row is claimed on processing failure.
-            } finally {
+        val item = BattleLiveClipExportQueue.Clip(file, firstPtsUs, clip)
+        when (exports.offer(item)) {
+            BattleLiveClipExportQueue.Offer.START -> {
+                // Undispatched entry owns cleanup even if STOP wins before IO starts.
+                exportScope.launch(start = CoroutineStart.UNDISPATCHED) { drainExports(item) }
+            }
+            BattleLiveClipExportQueue.Offer.WAITING,
+            BattleLiveClipExportQueue.Offer.DUPLICATE -> Unit
+            BattleLiveClipExportQueue.Offer.LIMIT -> {
                 file.delete()
-                exporting.set(false)
+                noteUnsavedClip()
+            }
+            BattleLiveClipExportQueue.Offer.CLOSED -> { file.delete() }
+        }
+    }
+
+    private suspend fun drainExports(first: BattleLiveClipExportQueue.Clip) {
+        var current: BattleLiveClipExportQueue.Clip? = first
+        try {
+            while (true) {
+                val item = current ?: return
+                val saved = try {
+                    withContext(Dispatchers.IO) {
+                        if (!running) return@withContext false
+                        val source = FileProvider.getUriForFile(applicationContext,
+                            packageName + ".battleliveclip", item.file)
+                        val info = BattleClipExporter.inspect(applicationContext, source)
+                        val lower = item.boundaries.startMs * 1000 - item.firstPtsUs
+                        val upper = item.boundaries.endMs * 1000 - item.firstPtsUs
+                        // No truncated or guessed start/end, and never claim audio.
+                        if (lower < 0L || upper > info.durationUs || upper <= lower || info.hasAudio) {
+                            return@withContext false
+                        }
+                        val plan = BattleClipExporter.boundaries(applicationContext, source, info, lower, upper)
+                        BattleClipExporter.export(applicationContext, source, info, plan)
+                        true
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+                item.file.delete()
+                current = exports.finished(item)
+                if (!saved) noteUnsavedClip()
+                kotlin.coroutines.coroutineContext.ensureActive()
+            }
+        } finally {
+            current?.let { item ->
+                item.file.delete()
+                exports.abort(item)?.file?.delete()
+            }
+        }
+    }
+
+    private fun noteUnsavedClip() {
+        main.post {
+            if (lifecycle.state != BattleLiveCaptureLifecycle.State.RECORDING) return@post
+            unsavedClips++
+            runCatching {
+                getSystemService(NotificationManager::class.java).notify(
+                    NOTICE, notification("対戦の自動録画（未保存：${unsavedClips}件）"))
             }
         }
     }
@@ -158,6 +196,7 @@ class BattleLiveCaptureService : Service() {
         if (!lifecycle.stop()) return
         running = false
         main.removeCallbacks(maxSession)
+        exports.stop()?.file?.delete()
         exportScope.cancel()
         worker?.let { thread ->
             Handler(thread.looper).post {
@@ -180,6 +219,7 @@ class BattleLiveCaptureService : Service() {
 
     override fun onDestroy() {
         halt()
+        exports.stop()?.file?.delete()
         exportScope.cancel()
         super.onDestroy()
     }
@@ -195,7 +235,7 @@ class BattleLiveCaptureService : Service() {
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.presence_video_online).setContentTitle(label)
             .setContentText("終了画面を確認した試合のみ、端末内に保存します。")
-            .setOngoing(true).addAction(Notification.Action.Builder(0, "録画終了", stop).build())
+            .setOnlyAlertOnce(true).setOngoing(true).addAction(Notification.Action.Builder(0, "録画終了", stop).build())
             .build()
     }
 }
