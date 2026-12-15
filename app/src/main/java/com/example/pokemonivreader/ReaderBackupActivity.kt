@@ -111,11 +111,7 @@ class ReaderBackupActivity : ComponentActivity() {
             return
         }
         asyncWork {
-            val result = ReaderDataBackup.restore(applicationContext, bytes)
-            "復元処理が完了しました。\n" + result.summary.describe() +
-                "\n既存の設定を優先した項目: " + result.skippedSettings +
-                "件\n追加した画像: " + result.importedFiles +
-                "枚\n画面を開き直して内容を確認してください。"
+            ReaderDataBackup.restore(applicationContext, bytes).describe()
         }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
