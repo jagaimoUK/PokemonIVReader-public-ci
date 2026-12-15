@@ -42,6 +42,7 @@ internal class ReaderQuickMenuPopup(
     private val teachCatchSample: (() -> Unit)? = null,
     private val liveThrow: (() -> Pair<String, () -> Unit>)? = null,
     private val learnButtons: ((View) -> Unit)? = null,
+    private val boxSettings: (() -> Unit)? = null,
 ) {
     companion object {
         const val AUTO_SELECTION_KEY = "auto_scan_with_selection"
@@ -303,6 +304,10 @@ internal class ReaderQuickMenuPopup(
 
         if (boxRead != null) root.addView(textButton("ボックスCP読み取り ←") {
             dismiss(); boxRead.invoke()
+        }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(7) })
+
+        if (boxSettings != null) root.addView(textButton("BOX設定") {
+            dismiss(); boxSettings.invoke()
         }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(7) })
 
         if (restoreBoxHistory != null && archivedHistory.isNotEmpty()) {

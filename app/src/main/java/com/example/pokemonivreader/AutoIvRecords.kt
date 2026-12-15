@@ -524,6 +524,41 @@ internal object AutoIvRecords {
         } catch (_: Exception) { -1 }
     }
 
+    /** The rendering callback retains a local reference, never transmits this history version. */
+    class BoxPurificationProof internal constructor(private val rawVersion: String) {
+        internal fun isCurrent(raw: String?): Boolean = rawVersion == raw
+    }
+
+    /** Read-only proof that every packet row still matches one persisted BOX observation. */
+    fun revalidateBoxPurificationPreview(
+        context: Context,
+        evidence: List<BoxPurificationPreviewSession.Evidence>,
+    ): BoxPurificationProof? = synchronized(lock) {
+        if (evidence.isEmpty() || evidence.size > BoxPurificationPreviewPacket.MAX_ROWS) return@synchronized null
+        val expected = evidence.associateBy { it.recordId }
+        if (expected.size != evidence.size || expected.keys.any { it.isBlank() }) return@synchronized null
+        val rawVersion = prefs(context).getString(KEY, "[]") ?: return@synchronized null
+        val saved = JSONArray(rawVersion)
+        val proved = HashSet<String>()
+        for (index in 0 until saved.length()) {
+            val row = saved.optJSONObject(index) ?: continue
+            val id = row.optString("recordId")
+            val want = expected[id]?.measured ?: continue
+            if (!proved.add(id) || row.optString("status") != "confirmed" ||
+                !row.optBoolean("recognitionReady") || !row.optBoolean("ivReliable") ||
+                row.optString("shadowState") != "SHADOW" || row.optString("shadowMethod") != "box_shadow_badge" ||
+                row.optString("manualFormId").isNotBlank() || row.optString("cpMethod") == "manual" ||
+                row.optString("sourceId") != want.speciesId || row.opt("cp") != want.cp ||
+                listOf(row.opt("attack"), row.opt("defense"), row.opt("hp")) != want.iv
+            ) return@synchronized null
+        }
+        if (proved.size == evidence.size) BoxPurificationProof(rawVersion) else null
+    }
+
+    /** Cheap final check on the main thread before opening the browser; no JSON parsing/rewrites. */
+    fun isBoxPurificationProofCurrent(context: Context, proof: BoxPurificationProof): Boolean =
+        synchronized(lock) { proof.isCurrent(prefs(context).getString(KEY, "[]")) }
+
     fun canExport(row: Row): Boolean = row.ready && row.cp in 1..10000 &&
         row.source.isNotBlank() && row.shadow != ShadowRecognizer.State.UNKNOWN
 

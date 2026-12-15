@@ -597,6 +597,30 @@ internal class PokemonCatalog private constructor(array: JSONArray, rankingProvi
     }
 
     /** The selection mode controls only score eligibility; CP and form stay unchanged. */
+    /** Confirmed normal-family branches only. CP/rank and actual export are never consulted. */
+    fun purificationPreviewTargets(current: Species, observedGender: GenderRecognizer.Gender):
+            List<BoxPurificationPreview.Target> {
+        val effectiveGender = if (observedGender == GenderRecognizer.Gender.UNKNOWN) current.gender else observedGender
+        if (current.gender != GenderRecognizer.Gender.UNKNOWN && current.gender != effectiveGender) return emptyList()
+        val seen = mutableSetOf(current.id)
+        val eligible = mutableListOf<BoxPurificationPreview.Target>()
+        fun visit(parent: Species) {
+            for (id in parent.evolvesTo) {
+                if (eligible.size >= 24) return
+                val child = byId[id] ?: continue
+                if (id.split('_', '-').any { it in setOf("shadow", "mega", "primal") }) continue
+                val required = parent.nextGender[id] ?: GenderRecognizer.Gender.UNKNOWN
+                if (required != GenderRecognizer.Gender.UNKNOWN && effectiveGender != required) continue
+                if (child.gender != GenderRecognizer.Gender.UNKNOWN && effectiveGender != child.gender) continue
+                if (!seen.add(id)) continue
+                eligible += BoxPurificationPreview.Target(id, child.displayName, child.stats)
+                visit(child)
+            }
+        }
+        visit(current)
+        return eligible
+    }
+
     fun evaluate(current: Species, cp: Int, iv: IntArray,
                  shadow: ShadowRecognizer.State = ShadowRecognizer.State.NORMAL,
                  gender: GenderRecognizer.Gender = GenderRecognizer.Gender.UNKNOWN): EvolutionDecision {

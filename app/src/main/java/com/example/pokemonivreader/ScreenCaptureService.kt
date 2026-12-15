@@ -176,6 +176,61 @@ class ScreenCaptureService : Service() {
     private var screenDetectionGeneration = 0
     private var readerQuickMenu: ReaderQuickMenuPopup? = null
     private var resumePopup: ReaderResumePopup? = null
+    private val boxPurificationPreviews = BoxPurificationPreviewSession()
+    private fun boxPurificationPreviewEnabled() =
+        getSharedPreferences("pokemon_iv_reader", Context.MODE_PRIVATE)
+            .getBoolean(BoxPurificationPreview.SETTING_KEY, false)
+
+    private val boxPurifiedEvaluation by lazy {
+        BoxPurifiedEvaluationSetting(
+            isEnabled = ::boxPurificationPreviewEnabled,
+            setEnabled = { enabled ->
+                val prefs = getSharedPreferences("pokemon_iv_reader", Context.MODE_PRIVATE)
+                if (prefs.getBoolean(BoxPurificationPreview.SETTING_KEY, false) != enabled) {
+                    prefs.edit().putBoolean(BoxPurificationPreview.SETTING_KEY, enabled).apply()
+                    boxPurificationPreviews.clear()
+                }
+            },
+        )
+    }
+
+    private fun readerResumePopup(): ReaderResumePopup = resumePopup ?: ReaderResumePopup(
+        context = this,
+        purifiedEvaluation = boxPurifiedEvaluation,
+        boxPreviewResults = {
+            if (boxPurificationPreviewEnabled()) boxPurificationPreviews.snapshot() else null
+        },
+        sendBoxPreview = ::sendBoxPurificationPreview,
+    ).also { resumePopup = it }
+
+    private fun sendBoxPurificationPreview(isStillRequested: () -> Boolean, report: (String) -> Unit) {
+        fun canSend() = !hasStopped && overlayVisible && !autoReading && !capturePending.get() &&
+            !scanInProgress.get() && pipeline.size() == 0 && !appraisalReview.isShowing &&
+            boxPurificationPreviewEnabled() && isStillRequested()
+        if (!canSend()) return report("読み取りを止め、試算をオンにしてから開いてください。")
+        val current = boxPurificationPreviews.transferSnapshot()
+        if (current.limited || current.evidence.size > BoxPurificationPreviewPacket.MAX_ROWS) {
+            return report("一回に送れるのは24体までです。BOXの対象を絞って読み取ってください。")
+        }
+        if (current.evidence.isEmpty()) return report("同じBOX枠で確認できたシャドウ個体がありません。")
+        ReaderWebTransfer.openPurificationPreview(
+            this, current,
+            stillCurrent = { canSend() && boxPurificationPreviews.transferSnapshot() == current },
+            report = report,
+        )
+    }
+
+    private fun showIdleBoxSettings() {
+        if (hasStopped || !overlayVisible) return
+        if (autoReading || capturePending.get() || scanInProgress.get() ||
+            pipeline.size() != 0 || appraisalReview.isShowing
+        ) {
+            updateNotification("読み取り・確認が完了してからBOX設定を開いてください")
+            return
+        }
+        readerResumePopup().showIdleBoxSettings()
+    }
+
     private var boxDetailReviewHandle: VisualSampleOverlayDialog.BoxDetailReviewHandle? = null
     private var learningPopup: PopupMenu? = null
     private var learningDialog: AlertDialog? = null
@@ -614,6 +669,7 @@ class ScreenCaptureService : Service() {
                 }
             },
             learnButtons = ::openButtonLearning,
+            boxSettings = ::showIdleBoxSettings,
         )
         val shadowRoot = ReaderShadowControls.wrap(this, button) { trigger ->
             quickMenu.toggle(trigger)
@@ -1142,9 +1198,10 @@ class ScreenCaptureService : Service() {
                             updateNotification("CP履歴の復元に失敗しました")
                             return@setOnClickListener
                         }
+                        boxPurificationPreviews.clear()
                         clearBoxReferenceCache()
                         updateNotification("過去のCPリストを復元しました（${restored.nextTargetLabel()}）")
-                        val popup = resumePopup ?: ReaderResumePopup(this@ScreenCaptureService).also { resumePopup = it }
+                        val popup = readerResumePopup()
                         popup.showBoxResume(
                             state = restored,
                             stopReasonText = "履歴から復元しました。状態を確認して再開できます。",
@@ -1179,6 +1236,7 @@ class ScreenCaptureService : Service() {
         }
         resumePopup?.dismiss()
         if (archiveAndClearBoxPlan(checkpoint)) {
+            boxPurificationPreviews.clear()
             updateNotification("CPリストを履歴へ退避してリセットしました")
         }
     }
@@ -1334,7 +1392,7 @@ class ScreenCaptureService : Service() {
                 val ts = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", java.util.Locale.US)
                     .format(java.util.Date())
                 val stopLog = "$ts / STOP / AUTO_SCAN / ${lastStopReason?.name ?: "UNKNOWN"} / 自動=$automation / 保存数=$lastStopSaved / $message"
-                val popup = resumePopup ?: ReaderResumePopup(this).also { resumePopup = it }
+                val popup = readerResumePopup()
                 popup.showAutoScanResume(lastStopSaved, message, stopLog) {
                     startAutomaticReading(
                         automation = ReaderQuickMenuPopup.isAutoSelectionEnabled(this),
@@ -1502,6 +1560,7 @@ class ScreenCaptureService : Service() {
             reportReaderStartFailure("停止ボタンを表示できないため開始を中止しました")
             return
         }
+        if (resumeState == null && !appendToSession && candidatePlan == null) boxPurificationPreviews.clear()
         val port = object : BoxReverseAutoScan.Port {
             override fun foreground() = projection != null && control.foreground()
             override fun frame() = automaticFrame
@@ -1515,7 +1574,9 @@ class ScreenCaptureService : Service() {
                 requestBoxPage(allowRecovery = true, allowCached = true, cachedFallbackDelayMs = 350L, result = result)
 
             override fun resetCpList(): Boolean {
-                return archiveAndClearBoxPlan(boxCheckpoint)
+                if (!archiveAndClearBoxPlan(boxCheckpoint)) return false
+                boxPurificationPreviews.clear()
+                return true
             }
 
             override fun readCachedBoxPage(result: (BoxReverseAutoScan.BoxPageResult?) -> Unit) {
@@ -1633,11 +1694,28 @@ class ScreenCaptureService : Service() {
             }
             override fun captureBoxDetail(frame: ReaderAutoScan.Frame, recordId: String, cpOverride: Int?,
                                           boxStatus: ShadowRecognizer.BoxEvidence?, result: (OverlayIvProcessor.Outcome) -> Unit) {
-                requestOverlayCapture(AutoCapture(recordId, cpOverride, frame, result, boxStatus, boxReverseCapture = true))
+                val generation = boxPurificationPreviews.generation
+                requestOverlayCapture(AutoCapture(recordId, cpOverride, frame, { outcome ->
+                    // This is display-only. Let the normal capture decision run unchanged.
+                    runCatching {
+                        if (readerControl === control && !hasStopped && outcome.added &&
+                            (outcome.phase == OverlayIvProcessor.Phase.SAVED ||
+                                outcome.phase == OverlayIvProcessor.Phase.REVIEW) && boxPurificationPreviewEnabled()
+                        ) {
+                            outcome.purificationPreview?.let { note ->
+                                boxPurificationPreviews.recordProjection(
+                                    generation, recordId, outcome.speciesName, note,
+                                    sourceSpeciesId = outcome.purificationPreviewSourceSpeciesId,
+                                )
+                            }
+                        }
+                    }
+                    result(outcome)
+                }, boxStatus, boxReverseCapture = true))
             }
             override fun readOpenIndividualCp(result: (Int?) -> Unit) = control.readOpenIndividualCp(result)
             override fun reviewBoxCps(review: BoxReverseAutoScan.BoxCpReview, result: (BoxReverseAutoScan.BoxCpDecision) -> Unit) {
-                val popup = resumePopup ?: ReaderResumePopup(this@ScreenCaptureService).also { resumePopup = it }
+                val popup = readerResumePopup()
                 if (!popup.showBoxCpGaps(review, result)) {
                     updateNotification("CP収集を保存しました。案内を表示できません。")
                     result(BoxReverseAutoScan.BoxCpDecision.Stop)
@@ -1715,7 +1793,7 @@ class ScreenCaptureService : Service() {
                     state.collectedCps, state.cpIndex, state.saved, state.lastTapPoint, state.lastSavedLabel,
                     state.collectingCps, state.collectionComplete, state.uncollectedPage, state.readSlots, state.pendingPage,
                     state.excludedSlots, state.slotStatuses, state.savedRecords,
-                ))
+                )).also { if (it) boxPurificationPreviews.clear() }
             }
             var completedReviewPlan: BoxReverseAutoScan.ResumeState? = null
             override fun archiveCompletedCheckpoint(state: BoxReverseAutoScan.ResumeState): Boolean {
@@ -1743,7 +1821,7 @@ class ScreenCaptureService : Service() {
                     BoxSlotStatus.SHADOW -> ShadowRecognizer.State.SHADOW
                     BoxSlotStatus.PURIFIED -> ShadowRecognizer.State.PURIFIED
                     BoxSlotStatus.UNKNOWN -> ShadowRecognizer.State.UNKNOWN
-                }, manual)
+                }, manual).also { if (it) boxPurificationPreviews.forget(record.recordId) }
             override fun clearCheckpoint() {
                 check(boxCheckpoint.clear()) { "BOX checkpoint clear failed" }
                 clearBoxReferenceCache()
@@ -1814,7 +1892,7 @@ class ScreenCaptureService : Service() {
                 }
                 val summary = port.lastSummary
                 val cpReport = summary?.verificationReport ?: boxCheckpoint.loadLastScanReport()
-                val popup = resumePopup ?: ReaderResumePopup(this).also { resumePopup = it }
+                val popup = readerResumePopup()
                 if (summary?.reason == BoxReverseAutoScan.StopReason.CP_RESET) {
                     clearBoxReferenceCache()
                     updateNotification(message)
