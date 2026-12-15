@@ -338,6 +338,106 @@ class OverlayUsabilityTest {
         assertEquals(target,store.item(target.id,session=store.sessions().last().id))
     }
 
+
+    @Test fun foregroundLossKeepsStoredSearchAndSameSessionScrollWithoutResumingGo() {
+        val session = store.importPairs(List(30) { pair(cp = 500 + it) })
+        val rows = all()
+        val (_, list) = open()
+        fun layout(view: ListView) {
+            val mode = View.MeasureSpec.EXACTLY
+            view.measure(View.MeasureSpec.makeMeasureSpec(400,mode),View.MeasureSpec.makeMeasureSpec(320,mode))
+            view.layout(0,0,400,320)
+        }
+        layout(list)
+        val c = controller!!
+        val next = com.example.pokemonivreader.overlayqueue.GoTextInputAccessibilityService.Target.SEARCH
+        var sent: String? = null
+        c.individualRequester = { item, target, result ->
+            assertEquals(next,target)
+            sent=item.search
+            result(false,"GO foreground lost")
+            true
+        }
+        val request = c.javaClass.getDeclaredMethod("requestGoInput", OverlayQueueStore.Item::class.java,
+            Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType).apply { isAccessible=true }
+        list.setSelectionFromTop(7,-9)
+        layout(list)
+        assertEquals(7,list.firstVisiblePosition)
+        assertEquals(-9,list.getChildAt(0).top)
+        request.invoke(c,rows.first(),true,true)
+        assertEquals(rows.first().search,sent)
+        assertEquals(rows.map{it.search},all().map{it.search})
+        val prefs=context.getSharedPreferences("overlay_queue_placement",0)
+        assertEquals(session,prefs.getLong("scroll_session_id",-1))
+        assertEquals(7,prefs.getInt("scroll_row",-1))
+        assertEquals(-9,prefs.getInt("scroll_offset",0))
+        c.destroy(); controller=null
+        val (_, restored)=open()
+        layout(restored)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        layout(restored)
+        assertEquals(7,restored.firstVisiblePosition)
+        // Robolectric verifies the reopened row; attached-device pixel layout is separate.
+        assertEquals(rows.map{it.search},all().map{it.search})
+    }
+
+    @Test fun changedVisibleSuffixAfterLaterSearchPreservesSelectedIdentityOnFailureAndReopen() {
+        val prefs=context.getSharedPreferences("overlay_queue_placement",0)
+        prefs.edit().putBoolean("continuous_enabled_v1",true).commit()
+        val session=store.importPairs(List(30){pair(cp=500+it)})
+        val rows=all()
+        val wanted=rows[10]
+        val (_,list)=open()
+        fun layout(v: ListView) {
+            val mode=View.MeasureSpec.EXACTLY
+            v.measure(View.MeasureSpec.makeMeasureSpec(400,mode),View.MeasureSpec.makeMeasureSpec(320,mode))
+            v.layout(0,0,400,320)
+        }
+        fun front(c: OverlayCopyQueueController): Long? {
+            val f=c.javaClass.getDeclaredField("visibleSteps").apply {isAccessible=true}
+            val steps=f.get(c) as List<*>
+            return (steps.firstOrNull() as? OverlayQueuePresentation.Step)?.item?.id
+        }
+        layout(list)
+        list.setSelectionFromTop(7,0)
+        layout(list)
+        assertEquals(7,list.firstVisiblePosition)
+        val c=controller!!
+        var calls=0
+        c.individualRequester={item,_,callback ->
+            calls++
+            assertEquals(wanted.id,item.id)
+            assertEquals(wanted.search,item.search)
+            callback(false,"synthetic foreground lost after queue moved")
+            true
+        }
+        c.javaClass.getDeclaredMethod("requestGoInput",OverlayQueueStore.Item::class.java,
+            Boolean::class.javaPrimitiveType,Boolean::class.javaPrimitiveType).apply {isAccessible=true}
+            .invoke(c,wanted,true,true)
+        assertEquals(1,calls)
+        assertEquals(wanted.id,front(c))
+        assertTrue(prefs.getInt("flow_${session}_cursor_v7",0)>0)
+        assertEquals(0,prefs.getInt("scroll_row",-1))
+        c.destroy();controller=null
+        val (_,after)=open()
+        layout(after)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        layout(after)
+        assertEquals(0,after.firstVisiblePosition)
+        assertEquals(wanted.id,front(controller!!))
+        assertEquals(rows.map {it.search},all().map {it.search})
+        assertEquals(1,calls)
+        controller!!.destroy(); controller=null
+        // Same session but obsolete basis must not replay physical position onto this suffix.
+        prefs.edit().putInt("scroll_row",7).putInt("scroll_offset",0)
+            .putLong("scroll_session_id",session)
+            .putInt("scroll_basis_cursor",prefs.getInt("flow_${session}_cursor_v7",0))
+            .putLong("scroll_basis_head",wanted.id+999).commit()
+        val (_, reordered)=open()
+        layout(reordered)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        layout(reordered)
+        assertEquals(0,reordered.firstVisiblePosition)
+        assertEquals(wanted.id,front(controller!!))
+    }
 }
-
-

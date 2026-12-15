@@ -120,6 +120,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     private var panel: LinearLayout? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var list: ListView? = null
+    private data class PendingScrollRebase(val view: ListView, val session: Long, val cursor: Int, val headId: Long)
+    private var pendingScrollRebase: PendingScrollRebase? = null
     private var adapter: QueueAdapter? = null
     private var rows: List<OverlayQueueStore.Item> = emptyList()
     private var inputPending = false
@@ -270,10 +272,18 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     // A different import session starts at the top rather than an unrelated old row.
     private fun saveListScroll() {
         val currentList = list ?: return
+        val session = store.currentSessionId
+        val headId = visibleSteps.firstOrNull()?.item?.id ?: -1L
+        val pending = pendingScrollRebase?.takeIf { it.view === currentList }
+        // Do not sample children laid out against an obsolete suffix.
+        if (pending != null && (pending.session != session || pending.cursor != cursor.position ||
+                pending.headId != headId)) return
         placement.edit()
-            .putLong("scroll_session_id", store.currentSessionId)
-            .putInt("scroll_row", currentList.firstVisiblePosition)
-            .putInt("scroll_offset", currentList.getChildAt(0)?.top ?: 0)
+            .putLong("scroll_session_id", session)
+            .putInt("scroll_basis_cursor", pending?.cursor ?: -1)
+            .putLong("scroll_basis_head", pending?.headId ?: -1L)
+            .putInt("scroll_row", if (pending != null) 0 else currentList.firstVisiblePosition)
+            .putInt("scroll_offset", if (pending != null) 0 else currentList.getChildAt(0)?.top ?: 0)
             .apply()
     }
 
@@ -283,8 +293,13 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         val position = placement.getInt("scroll_row", 0)
         val offset = placement.getInt("scroll_offset", 0)
         val session = store.currentSessionId
+        val basis = placement.getInt("scroll_basis_cursor", -1)
+        val head = placement.getLong("scroll_basis_head", -1L)
+        fun matchesBasis() = basis < 0 || (basis == cursor.position &&
+            head == (visibleSteps.firstOrNull()?.item?.id ?: -1L))
+        if (!matchesBasis()) return
         currentList.post {
-            if (list !== currentList || store.currentSessionId != session) return@post
+            if (list !== currentList || store.currentSessionId != session || !matchesBasis()) return@post
             val count = currentList.adapter?.count ?: 0
             if (count > 0) currentList.setSelectionFromTop(position.coerceIn(0, count - 1), offset)
         }
@@ -1296,7 +1311,15 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         root.addView(navigation)
         // Per-evolution-group Prev buttons now live immediately above their IV rows.
         // Global reset remains available in the "整理" submenu for legacy sessions.
-        val l = ListView(app).apply { dividerHeight = dp(1); cacheColorHint = Color.TRANSPARENT }
+        val l = object : ListView(app) {
+            override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+                super.onLayout(changed, left, top, right, bottom)
+                val pending = pendingScrollRebase
+                if (list === this && pending?.view === this && pending.session == store.currentSessionId &&
+                    pending.cursor == cursor.position && pending.headId == visibleSteps.firstOrNull()?.item?.id &&
+                    childCount > 0 && firstVisiblePosition == 0) pendingScrollRebase = null
+            }
+        }.apply { dividerHeight = dp(1); cacheColorHint = Color.TRANSPARENT }
         list = l; adapter = QueueAdapter(); l.adapter = adapter
         root.addView(l, LinearLayout.LayoutParams(-1, 0, 1f))
         val bottomBar = LinearLayout(app).apply {
@@ -1881,10 +1904,15 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     // Starting a later row advances the cursor before GO responds. Rebase the displayed
     // suffix now, including on rejection or Stop. Otherwise its enabled rows can address
     // positions before the cursor, or the wrong command when the adapter rebinds.
-    private fun refreshPendingRows() {
+    private fun refreshPendingRows(trackLaterItem: Boolean = false) {
         if (!readerCleanupMode && visibleSteps.size != steps.size - cursor.position) {
             refresh(reload = false)
-            list?.setSelectionFromTop(0, 0)
+            val currentList = list
+            val headId = visibleSteps.firstOrNull()?.item?.id
+            if (trackLaterItem && currentList != null && headId != null) {
+                pendingScrollRebase = PendingScrollRebase(currentList, store.currentSessionId, cursor.position, headId)
+            }
+            currentList?.setSelectionFromTop(0, 0)
         } else refreshInputControls()
     }
 
@@ -2024,6 +2052,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             requestManualInput(item, search)
             return
         }
+        val rebaseLaterItem = continuous && !sequenceRunning &&
+            visibleSteps.firstOrNull { it.item != null }?.item?.id?.let { it != item.id } == true
         if (continuous && !sequenceRunning) {
             // Start the individual sequence at the selected item. Never dispatch
             // a prev-reset command from the per-Pokémon search button.
@@ -2035,7 +2065,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         inputPending = true
         retryAction = { requestGoInput(store.item(item.id, session) ?: item, search, directlyStarted) }
         setInputStatus("Pokémon GOで個体を検索中")
-        refreshPendingRows()
+        refreshPendingRows(trackLaterItem = rebaseLaterItem)
         var delivered = false
         val accepted = individualRequester(if (collision) item.copy(requireUniqueIvMatch = true) else item, target) { ok, message ->
             if (delivered || runGeneration != continuousGeneration) return@individualRequester
