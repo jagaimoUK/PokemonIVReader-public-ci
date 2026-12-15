@@ -1,0 +1,41 @@
+name: Android disposable synthetic media preflight
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - .github/workflows/android-162-synthetic-preflight.yml
+      - tools/android-162-hosted-probe/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-162-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  isolated-synthetic-only:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'test/android-162-synthetic-preflight-20261215'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check stock KVM access without changing privileges
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git remote get-url origin)" = 'https://github.com/jagaimoUK/PokemonIVReader-public-ci'
+          test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm || {
+            echo 'KVM unavailable under standard runner privileges. No workaround attempted.'
+            exit 78
+          }
+          : "${ANDROID_HOME:?runner Android SDK missing}"
+          command -v ffmpeg
+          echo "SDK root is present; stock KVM read/write access verified"
+      - name: Run synthetic playback and video clocks on isolated API 35
+        shell: bash
+        run: bash tools/android-162-hosted-probe/run.sh
