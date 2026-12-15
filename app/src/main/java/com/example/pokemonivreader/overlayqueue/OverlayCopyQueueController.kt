@@ -1907,13 +1907,17 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     private fun refreshPendingRows(trackLaterItem: Boolean = false) {
         if (!readerCleanupMode && visibleSteps.size != steps.size - cursor.position) {
             refresh(reload = false)
-            val currentList = list
-            val headId = visibleSteps.firstOrNull()?.item?.id
-            if (trackLaterItem && currentList != null && headId != null) {
-                pendingScrollRebase = PendingScrollRebase(currentList, store.currentSessionId, cursor.position, headId)
-            }
-            currentList?.setSelectionFromTop(0, 0)
+            selectListHead(trackLaterItem)
         } else refreshInputControls()
+    }
+
+    private fun selectListHead(trackRebase: Boolean) {
+        val currentList = list ?: return
+        val headId = visibleSteps.firstOrNull()?.item?.id
+        if (trackRebase && headId != null) {
+            pendingScrollRebase = PendingScrollRebase(currentList, store.currentSessionId, cursor.position, headId)
+        }
+        currentList.setSelectionFromTop(0, 0)
     }
 
     /** Busy-state changes do not change SQLite rows or the current scroll position. */
@@ -2252,7 +2256,10 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             retryAction = null
             stopContinuous()
             val held = steps.indices.filter { progress.isHeld(steps[it].cleanupProgressKey) }
-            val firstPending = pendingCollisions.mapNotNull { itemPositions[it.id] }.minOrNull()
+            // The hold message asks the user to resume the individual search. A cleanup
+            // cursor hides all those rows, even though their queries are still in SQLite.
+            val firstPending = (pendingCollisions.asSequence().map { it.id } + blockedKeepIds.asSequence())
+                .mapNotNull(itemPositions::get).minOrNull()
             // Only finishOnSendResults may commit the end cursor on a verified landing.
             // Keep the last cleanup row usable if opening #send fails or is stopped.
             (firstPending ?: held.firstOrNull())?.let { pending ->
@@ -2261,6 +2268,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             }
             if (blockedKeepIds.isNotEmpty()) {
                 refresh(reload = false)
+                if (firstPending != null) selectListHead(trackRebase = true)
                 setInputStatus("保護未確認の重要個体${blockedKeepIds.size}件に重なる整理を保留しました。" +
                     "該当する個体の「検索 自動入力」で名前と保護タグを確認してから整理を再開できます。")
             } else if (pendingCollisions.isNotEmpty()) {

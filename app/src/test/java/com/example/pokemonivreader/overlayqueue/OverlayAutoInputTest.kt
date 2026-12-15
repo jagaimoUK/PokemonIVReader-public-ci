@@ -1006,7 +1006,8 @@ class OverlayAutoInputTest {
             OverlayPair("Quagsire&cp600", "AQuag"),
         ))
         val session = store.currentSessionId
-        val (mew, quagsire) = items()
+        val originalRows = items()
+        val (mew, quagsire) = originalRows
         assertTrue(store.reserveKeepTag(quagsire.id, session))
         assertTrue(store.recordKeepTagCompletion(quagsire.id, session))
         val reopened = OverlayQueueStore(context)
@@ -1014,23 +1015,58 @@ class OverlayAutoInputTest {
         assertTrue(reopened.keepTagReserved(quagsire.id))
         assertFalse(reopened.keepTagVerified(quagsire.id))
         val queries = mutableListOf<String>()
-        val c = controller!!
-        c.cleanupRequester = { batch, _, done ->
-            queries += batch.query
-            done(true, "整理済み")
-            true
+        var c = controller!!
+        fun attachRequesters() {
+            c.cleanupRequester = { batch, _, done ->
+                queries += batch.query
+                done(true, "整理済み")
+                true
+            }
+            c.sendLandingRequester = { done -> done(true, "終了"); true }
         }
-        c.sendLandingRequester = { done -> done(true, "終了"); true }
+        attachRequesters()
         callbacks[0](true, "保存確認")
         drainNext()
         callbacks[1](true, "保存確認")
         drainNext()
         assertEquals(listOf("+Wooper"), queries.map { it.substringBefore('&') })
 
-        c.closePanel()
+        fun queueList() = c.javaClass.getDeclaredField("list").apply { isAccessible = true }
+            .get(c) as android.widget.ListView
+        fun assertBlockedSearchVisible(): Button {
+            val list = queueList()
+            val first = (list.adapter.getItem(0) as OverlayQueuePresentation.Step).item
+            assertEquals(mew.id, first?.id)
+            assertEquals(mew.search, first?.search)
+            val searchButton = buttons(list.adapter.getView(0, null, list))
+                .single { it.text.toString().removePrefix("✓ ") == "検索 自動入力" }
+            assertTrue(searchButton.isEnabled)
+            assertEquals(originalRows.map { it.id to it.search }, items().map { it.id to it.search })
+            return searchButton
+        }
+        assertBlockedSearchVisible()
+        c.destroy()
+        c = OverlayCopyQueueController.get(context).also { controller = it }
+        attachRequesters()
         c.openPanel()
+        drainNext()
+        val visibleSearch = assertBlockedSearchVisible()
+        var searchRequests = 0
+        c.individualRequester = { item, target, done ->
+            searchRequests++
+            assertEquals(mew.id, item.id)
+            assertEquals(mew.search, item.search)
+            assertEquals(GoTextInputAccessibilityService.Target.SEARCH, target)
+            done(false, "停止しました")
+            true
+        }
+        visibleSearch.performClick()
+        assertEquals(1, searchRequests)
+        assertFalse(store.keepTagCompleted(mew.id))
+        assertEquals(listOf("+Wooper"), queries.map { it.substringBefore('&') })
+
         fun resumeCleanup() {
-            val list = c.javaClass.getDeclaredField("list").apply { isAccessible = true }.get(c) as android.widget.ListView
+            val list = queueList()
             val held = (0 until list.adapter.count).first {
                 (list.adapter.getItem(it) as OverlayQueuePresentation.Step).expression != null
             }
@@ -1039,6 +1075,7 @@ class OverlayAutoInputTest {
         }
         resumeCleanup()
         assertEquals(listOf("+Wooper"), queries.map { it.substringBefore('&') })
+        assertBlockedSearchVisible()
         assertTrue(reopened.reserveKeepTag(mew.id, session))
         assertTrue(reopened.recordKeepTagCompletion(mew.id, session))
         resumeCleanup()
@@ -1078,11 +1115,13 @@ class OverlayAutoInputTest {
             OverlayPair("Bulbasaur&cp400", "ABulba", targetName = "フシギバナ"),
             OverlayPair("Mew&cp500", "AMew", targetName = "ミュウ"),
         ))
+        items().forEach { store.recordKeepTag(it.id) }
         ShadowSettings.setCanDrawOverlays(true)
         val c = OverlayCopyQueueController.get(context).also { controller = it }
-        var failNext = true
+        var requested = 0
         c.cleanupRequester = { _, _, done ->
-            if (failNext) done(false, "一時停止") else done(true, "完了")
+            requested++
+            done(false, "一時停止")
             true
         }
         c.openPanel()
@@ -1095,6 +1134,7 @@ class OverlayAutoInputTest {
         buttons(initialList.adapter.getView(firstCleanupIdx, null, initialList))
             .single { it.text.toString().startsWith("自動整理") }.performClick()
         drainNext()
+        assertEquals(1, requested)
         val stoppedPos = (cursorField.get(c) as OverlayQueueCursor).position
         assertEquals(firstCleanupIdx, stoppedPos)
         c.closePanel()
