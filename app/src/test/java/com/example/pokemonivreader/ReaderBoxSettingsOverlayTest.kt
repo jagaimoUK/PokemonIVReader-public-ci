@@ -164,7 +164,13 @@ class ReaderBoxSettingsOverlayTest {
                 }
             },
         )
-        val popup = ReaderResumePopup(activity, setting) { if (enabled) results.snapshot() else null }
+        var sendRequests = 0
+        var requested: (() -> Boolean)? = null
+        val popup = ReaderResumePopup(
+            activity, setting,
+            boxPreviewResults = { if (enabled) results.snapshot() else null },
+            sendBoxPreview = { active, _ -> sendRequests++; requested = active },
+        )
         val anchor = TextView(activity)
         activity.setContentView(anchor)
         var starts = 0
@@ -211,6 +217,14 @@ class ReaderBoxSettingsOverlayTest {
             }
             assertFalse(displayed.contains("r1"))
             assertFalse(displayed.contains("r2"))
+            assertEquals(0, sendRequests)
+            click(dialog, "リトレーン後で厳選を試算")
+            assertEquals(1, sendRequests)
+            assertTrue(requested!!.invoke())
+            click(dialog, "戻る")
+            assertFalse("Leaving a pending preview invalidates its launch", requested!!.invoke())
+            click(dialog, "この回の試算")
+            assertFalse("Reopening cannot revive a stale send", requested!!.invoke())
             click(dialog, "戻る")
             click(dialog, "評価方法")
             click(dialog, "検出どおり")

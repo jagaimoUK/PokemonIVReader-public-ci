@@ -200,7 +200,25 @@ class ScreenCaptureService : Service() {
         boxPreviewResults = {
             if (boxPurificationPreviewEnabled()) boxPurificationPreviews.snapshot() else null
         },
+        sendBoxPreview = ::sendBoxPurificationPreview,
     ).also { resumePopup = it }
+
+    private fun sendBoxPurificationPreview(isStillRequested: () -> Boolean, report: (String) -> Unit) {
+        fun canSend() = !hasStopped && overlayVisible && !autoReading && !capturePending.get() &&
+            !scanInProgress.get() && pipeline.size() == 0 && !appraisalReview.isShowing &&
+            boxPurificationPreviewEnabled() && isStillRequested()
+        if (!canSend()) return report("読み取りを止め、試算をオンにしてから開いてください。")
+        val current = boxPurificationPreviews.transferSnapshot()
+        if (current.limited || current.evidence.size > BoxPurificationPreviewPacket.MAX_ROWS) {
+            return report("一回に送れるのは24体までです。BOXの対象を絞って読み取ってください。")
+        }
+        if (current.evidence.isEmpty()) return report("同じBOX枠で確認できたシャドウ個体がありません。")
+        ReaderWebTransfer.openPurificationPreview(
+            this, current,
+            stillCurrent = { canSend() && boxPurificationPreviews.transferSnapshot() == current },
+            report = report,
+        )
+    }
 
     private fun showIdleBoxSettings() {
         if (hasStopped || !overlayVisible) return
@@ -1685,7 +1703,10 @@ class ScreenCaptureService : Service() {
                                 outcome.phase == OverlayIvProcessor.Phase.REVIEW) && boxPurificationPreviewEnabled()
                         ) {
                             outcome.purificationPreview?.let { note ->
-                                boxPurificationPreviews.recordProjection(generation, recordId, outcome.speciesName, note)
+                                boxPurificationPreviews.recordProjection(
+                                    generation, recordId, outcome.speciesName, note,
+                                    sourceSpeciesId = outcome.purificationPreviewSourceSpeciesId,
+                                )
                             }
                         }
                     }

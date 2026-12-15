@@ -61,6 +61,41 @@ internal object ReaderWebTransfer {
         }
     }
 
+    /** A separate user tap opens the read-only preview. Never call the ordinary/auto fallback. */
+    fun openPurificationPreview(
+        context: Context,
+        snapshot: BoxPurificationPreviewSession.TransferSnapshot,
+        stillCurrent: () -> Boolean,
+        report: (String) -> Unit,
+    ) {
+        if (!busy.compareAndSet(false, true)) return report("別の厳選画面を開いています。")
+        val app = context.applicationContext
+        worker.execute {
+            val proof = runCatching { AutoIvRecords.revalidateBoxPurificationPreview(app, snapshot.evidence) }
+                .getOrNull()
+            val attempt = if (proof == null) null else runCatching {
+                BoxPurificationPreviewPacket.fragment(snapshot.evidence.map { it.measured })
+            }
+            Handler(Looper.getMainLooper()).post {
+                try {
+                    if (!stillCurrent()) return@post report("読み取り回または設定が変わったため、試算を送っていません。")
+                    if (attempt == null || proof == null || !AutoIvRecords.isBoxPurificationProofCurrent(app, proof)) {
+                        return@post report("保存済みの実測データが変わったため、試算を送っていません。")
+                    }
+                    val fragment = attempt.getOrElse { error ->
+                        return@post report((error as? IllegalArgumentException)?.message ?: "試算を準備できませんでした。")
+                    }
+                    val target = Uri.parse("${ReaderWebEndpoints.APP}#$fragment")
+                    app.startActivity(Intent(Intent.ACTION_VIEW, target).addCategory(Intent.CATEGORY_BROWSABLE)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    ReaderOverlayVisibility.hideForWebSelection()
+                } catch (_: Exception) {
+                    report("ブラウザを開けませんでした。")
+                } finally { busy.set(false) }
+            }
+        }
+    }
+
     fun send(context: Context) {
         if (!busy.compareAndSet(false, true)) return
         val app = context.applicationContext

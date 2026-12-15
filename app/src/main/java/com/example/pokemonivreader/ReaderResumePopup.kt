@@ -33,6 +33,7 @@ internal class ReaderResumePopup(
     private val context: Context,
     private val purifiedEvaluation: BoxPurifiedEvaluationSetting? = null,
     private val boxPreviewResults: (() -> BoxPurificationPreviewSession.Snapshot?)? = null,
+    private val sendBoxPreview: ((isStillRequested: () -> Boolean, report: (String) -> Unit) -> Unit)? = null,
 ) {
     private enum class FloatingSize { STANDARD, EXPANDED }
     private enum class BoxSettingsPage { ROOT, DISPLAY, COLLECTION, LOGS, EVALUATION, PREVIEW_RESULTS }
@@ -1211,6 +1212,7 @@ internal class ReaderResumePopup(
             .setNegativeButton("閉じる", null)
             .create()
         var page = BoxSettingsPage.ROOT
+        var renderGeneration = 0L
         fun add(view: View) {
             body.addView(view, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
         }
@@ -1231,6 +1233,7 @@ internal class ReaderResumePopup(
         }
         fun render(next: BoxSettingsPage) {
             page = next
+            val thisRender = ++renderGeneration
             help.dismiss()
             body.removeAllViews()
             scroll.scrollTo(0, 0)
@@ -1328,8 +1331,21 @@ internal class ReaderResumePopup(
                     if (snapshot == null || snapshot.cards.isEmpty()) {
                         note("表示できる試算がありません。")
                     } else {
-                        note("読み取り時点の参考試算です。厳選本体・検索・送信・整理は変更しません。")
+                        note("読み取り時点の参考試算です。通常の厳選結果・検索式・GO整理は変更しません。")
                         if (snapshot.limited) note("この回の最新" + snapshot.cards.size + "件を表示しています。")
+                        sendBoxPreview?.let { send ->
+                            if (snapshot.held > 0) note("情報を確定できなかった${snapshot.held}体は送信対象外です。")
+                            val status = TextView(dialog.context).apply { textSize = 13f }
+                            action("リトレーン後で厳選を試算", "元の個体値とシャドウ区分を使い、ブラウザで別に試算します。") {
+                                fun requested() = boxSettingsDialog === dialog && dialog.isShowing &&
+                                    page == BoxSettingsPage.PREVIEW_RESULTS && thisRender == renderGeneration
+                                if (requested()) {
+                                    status.text = "この回の実測データを確認しています。"
+                                    send(::requested) { message -> if (requested()) status.text = message }
+                                }
+                            }
+                            add(status)
+                        }
                         for (card in snapshot.cards) {
                             note(card.title, heading = true)
                             note(card.lines.joinToString("\n"))
