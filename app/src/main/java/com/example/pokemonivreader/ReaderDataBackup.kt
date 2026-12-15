@@ -25,8 +25,10 @@ internal object ReaderDataBackup {
     private const val MAX_TOTAL = 96 * 1024 * 1024
     private const val MAX_SINGLE = 24 * 1024 * 1024
     private const val MAX_CAPTURES = 400
+    private const val OCR_PREF = "pokemon_iv_reader"
+    private const val OCR_HISTORY_KEY = "auto_iv_records_v1"
     private val preferences = listOf(
-        "pokemon_iv_reader", "overlay_copy_queue_settings", "overlay_queue_placement",
+        OCR_PREF, "overlay_copy_queue_settings", "overlay_queue_placement",
         "go_button_templates_v1", "reader_cleanup_search_v1", "flashcard_review_v1"
     )
     private val secretName = Regex("(?i)(token|password|secret|api.?key|credential|authorization|session.?cookie)")
@@ -45,7 +47,23 @@ internal object ReaderDataBackup {
             "履歴 / " + queueItems + "項目\n設定: " + preferenceKeys +
             "件\n保存画像: " + captures + "枚\n学習見本ZIP: " + visualBytes + "バイト"
     }
-    data class Restored(val summary: Summary, val skippedSettings: Int, val importedFiles: Int)
+    data class Restored(
+        val summary: Summary, val skippedSettings: Int, val importedFiles: Int,
+        val importedHistoryRecords: Int, val skippedHistoryRecords: Int
+    ) {
+        fun describe(): String = buildString {
+            append("復元処理が完了しました。\n")
+            append("追加した読み取り履歴: ").append(importedHistoryRecords).append("件\n")
+            if (skippedHistoryRecords > 0) {
+                append("保存済みの履歴を優先したため、ZIPの読み取り履歴は ")
+                    .append(skippedHistoryRecords).append("件を追加しませんでした。\n")
+            }
+            append("\nZIPに含まれていた内容：\n").append(summary.describe())
+            append("\n既存の設定を優先した項目: ").append(skippedSettings).append("件")
+            append("\n追加した画像: ").append(importedFiles).append("枚")
+            append("\n画面を開き直して内容を確認してください。")
+        }
+    }
     private data class Parsed(val data: JSONObject, val entries: Map<String, ByteArray>, val summary: Summary)
 
     private fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
@@ -121,7 +139,7 @@ internal object ReaderDataBackup {
         val pref = data.getJSONObject("preferences")
         var keys = 0
         for (name in preferences) keys += pref.getJSONObject(name).length()
-        val records = pref.getJSONObject("pokemon_iv_reader").optJSONObject("auto_iv_records_v1")
+        val records = pref.getJSONObject(OCR_PREF).optJSONObject(OCR_HISTORY_KEY)
             ?.optString("value")?.let { JSONArray(it).length() } ?: 0
         return Summary(records, data.getJSONObject("queue").getJSONArray("sessions").length(),
             data.getJSONObject("queue").getJSONArray("items").length(), keys,
@@ -330,6 +348,8 @@ internal object ReaderDataBackup {
         val incoming = parsed.data.getJSONObject("queue")
         val store = OverlayQueueStore(context)
         var skipped = 0
+        var importedHistory = 0
+        var skippedHistory = 0
         try {
             val db = store.writableDatabase
             db.beginTransaction()
@@ -354,8 +374,13 @@ internal object ReaderDataBackup {
                     val editor = stored.edit()
                     var count = 0
                     for (key in values.keys()) {
-                        if (stored.contains(key)) { skipped++; continue }
+                        val isHistory = name == OCR_PREF && key == OCR_HISTORY_KEY
+                        if (stored.contains(key)) {
+                            if (isHistory) skippedHistory = parsed.summary.records else skipped++
+                            continue
+                        }
                         addPreference(editor, key, preferenceValue(values.getJSONObject(key)))
+                        if (isHistory) importedHistory = parsed.summary.records
                         count++
                     }
                     if (count > 0) check(editor.commit()) { "設定を保存できませんでした" }
@@ -386,6 +411,6 @@ internal object ReaderDataBackup {
             }
         }
         VisualFormMemory.store(context).restoreBackup(parsed.entries.getValue("visual-memory.zip"))
-        return Restored(parsed.summary, skipped, addedFiles)
+        return Restored(parsed.summary, skipped, addedFiles, importedHistory, skippedHistory)
     }
 }

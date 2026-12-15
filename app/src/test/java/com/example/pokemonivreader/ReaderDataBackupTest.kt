@@ -60,6 +60,68 @@ class ReaderDataBackupTest {
         }
     }
 
+    @Test fun mixedSameCpHistoryRoundTripsWithoutGuessingLegacyStatusOrCopyingUnknown() {
+        val historyKey = "auto_iv_records_v1"
+        val pref = context.getSharedPreferences("pokemon_iv_reader", Context.MODE_PRIVATE)
+        val cases = mapOf(
+            "shadow" to "SHADOW", "purified" to "PURIFIED", "normal" to "NORMAL_CONFIRMED",
+            "unknown" to "UNKNOWN", "legacy-unmarked" to null,
+        )
+        val records = JSONArray()
+        for ((id, state) in cases) {
+            val row = JSONObject().put("recordId", id).put("sourceId", "carvanha")
+                .put("source", "キバニア").put("cp", 500)
+                .put("attack", 1).put("defense", 2).put("hp", 3).put("ivReliable", true)
+            if (state != null) row.put("shadowState", state).put("shadowMethod", "manual")
+            records.put(row)
+        }
+        assertTrue(pref.edit().putString(historyKey, records.toString()).commit())
+        // Same v1 schema as before; the legacy record lacks both status fields.
+        val bytes = ReaderDataBackup.export(context)
+        assertEquals(5, ReaderDataBackup.inspect(bytes, context).records)
+        assertTrue(pref.edit().remove(historyKey).commit())
+        val restored = ReaderDataBackup.restore(context, bytes)
+        assertEquals(5, restored.importedHistoryRecords)
+        assertEquals(0, restored.skippedHistoryRecords)
+        assertTrue(restored.describe().contains("追加した読み取り履歴: 5件"))
+        assertEquals(records.toString(), pref.getString(historyKey, ""))
+        val rows = AutoIvRecords.load(context).associateBy { it.recordId }
+        assertEquals(cases.mapValues { ShadowRecognizer.State.fromStored(it.value.orEmpty()) },
+            rows.mapValues { it.value.shadow })
+        val lines = AutoIvRecords.prompt(rows.values.toList()).lineSequence()
+            .filter { " CP" in it }.toSet()
+        assertEquals(setOf("1,2,3 CP500 | carvanha_shadow", "1,2,3 CP500 | carvanha | purified",
+            "1,2,3 CP500 | carvanha | normal"), lines)
+    }
+
+    @Test fun existingHistoryIsPreservedAndSkippedArchiveRowsAreNotReportedAsAdded() {
+        val historyKey = "auto_iv_records_v1"
+        val pref = context.getSharedPreferences("pokemon_iv_reader", Context.MODE_PRIVATE)
+        val archive = JSONArray()
+        for (state in listOf("SHADOW", "PURIFIED", "NORMAL_CONFIRMED", "UNKNOWN")) {
+            archive.put(JSONObject().put("recordId", "backup-$state")
+                .put("shadowState", state).put("cp", 500))
+        }
+        assertTrue(pref.edit().putString(historyKey, archive.toString()).commit())
+        val bytes = ReaderDataBackup.export(context)
+        val current = JSONArray().put(JSONObject().put("recordId", "active")
+            .put("shadowState", "PURIFIED").put("shadowMethod", "manual").put("cp", 500)).toString()
+        // Even an intentionally cleared but still stored key follows the existing keep-local rule.
+        for (stored in listOf(current, "[]")) {
+            assertTrue(pref.edit().putString(historyKey, stored).commit())
+            val restored = ReaderDataBackup.restore(context, bytes)
+            assertEquals(4, restored.summary.records)
+            assertEquals(0, restored.importedHistoryRecords)
+            assertEquals(4, restored.skippedHistoryRecords)
+            assertEquals(0, restored.skippedSettings)
+            assertEquals(stored, pref.getString(historyKey, ""))
+            val message = restored.describe()
+            assertTrue(message.contains("追加した読み取り履歴: 0件"))
+            assertTrue(message.contains("4件を追加しませんでした"))
+            assertTrue(message.contains("ZIPに含まれていた内容：\nOCR履歴: 4件"))
+        }
+    }
+
     @Test fun populatedQueueRefusesOverwriteWithoutChangingHistory() {
         val bytes = seed()
         try {
