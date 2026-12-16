@@ -154,7 +154,7 @@ class BattleLiveCaptureService : Service() {
                             packageName + ".battleliveclip", item.file)
                         val info = BattleClipExporter.inspect(applicationContext, source)
                         val lower = item.boundaries.startMs * 1000 - item.firstPtsUs
-                        val upper = item.boundaries.endMs * 1000 - item.firstPtsUs
+                        val upper = BattleVideoPreRollSession.endExclusiveUs(item.boundaries) - item.firstPtsUs
                         // No truncated or guessed start/end, and never claim audio.
                         if (lower < 0L || upper > info.durationUs || upper <= lower || info.hasAudio) {
                             return@withContext false

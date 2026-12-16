@@ -18,6 +18,11 @@ internal class BattleVideoPreRollSession(
         fun discard()
     }
 
+    companion object {
+        /** OCR floors source PTS to milliseconds; retain that entire evidence bucket. */
+        fun endExclusiveUs(end: BattleBoundaryCandidates.Candidate): Long = (end.endMs + 1) * 1_000L
+    }
+
     /** Payload ownership transfers to this session; codec buffers must be copied before release. */
     class EncodedSample(val ptsUs: Long, val sync: Boolean, val data: ByteArray)
     private val stream = BattleBoundaryCandidates.Stream()
@@ -28,6 +33,7 @@ internal class BattleVideoPreRollSession(
     private var pending: Pending? = null
     private var pendingStartMs: Long? = null
     private var verifiedEnd: BattleBoundaryCandidates.Candidate? = null
+    private var encodedEndEvidence = false
     private var closed = false
 
     init {
@@ -39,8 +45,8 @@ internal class BattleVideoPreRollSession(
         require(sample.ptsUs > lastPts && sample.data.isNotEmpty())
         lastPts = sample.ptsUs
         val writer = pending
-        if (writer != null) {
-            write(writer, sample)
+        if (writer != null && write(writer, sample)) {
+            if (verifiedEnd?.endMs == sample.ptsUs / 1_000L) encodedEndEvidence = true
             publishWhenReady()
         }
         cache(sample)
@@ -54,6 +60,8 @@ internal class BattleVideoPreRollSession(
         if (candidate != null) {
             if (pendingStartMs == candidate.startMs && pending != null) {
                 verifiedEnd = candidate
+                // Result OCR can finish after the corresponding encoded sample.
+                encodedEndEvidence = preRoll.any { it.ptsUs / 1_000L == candidate.endMs }
                 publishWhenReady()
             } else discard()
         } else if (previousStart != proposed) {
@@ -99,8 +107,14 @@ internal class BattleVideoPreRollSession(
 
     private fun publishWhenReady() {
         val end = verifiedEnd ?: return
-        if (lastPts < end.endMs * 1_000L) return
+        if (lastPts < endExclusiveUs(end)) return
         val writer = pending ?: return
+        // A later sample proves the exclusive boundary can be exported, not
+        // that the corroborating frame survived the encoder's frame drops.
+        if (!encodedEndEvidence) {
+            discard()
+            return
+        }
         resetPending()
         try {
             writer.verified(end)
@@ -114,6 +128,7 @@ internal class BattleVideoPreRollSession(
         pending = null
         pendingStartMs = null
         verifiedEnd = null
+        encodedEndEvidence = false
         bytesWritten = 0L
     }
 
