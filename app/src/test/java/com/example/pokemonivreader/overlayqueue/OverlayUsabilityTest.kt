@@ -381,6 +381,64 @@ class OverlayUsabilityTest {
         assertEquals(rows.map{it.search},all().map{it.search})
     }
 
+    @Test fun stoppingNonSelectionInputDoesNotOverwriteSelectionPositionOrSearch() {
+        val session = store.importPairs(List(30) { pair(cp = 500 + it) })
+        val before = all()
+        val prefs = context.getSharedPreferences("overlay_queue_placement", 0)
+        val payload = org.json.JSONObject().put("format", "pokemoniv-search-queue-v1")
+            .put("items", org.json.JSONArray().apply {
+                repeat(12) { put(org.json.JSONObject().put("search", "Eevee&cp${600 + it}")) }
+            })
+        val cleanup = com.example.pokemonivreader.readerquickmenu.ReaderCleanupStore(context)
+        cleanup.importPayload(payload.toString())
+        val queries = cleanup.queries()
+        fun layout(view: ListView) {
+            val mode = View.MeasureSpec.EXACTLY
+            view.measure(View.MeasureSpec.makeMeasureSpec(400, mode), View.MeasureSpec.makeMeasureSpec(320, mode))
+            view.layout(0, 0, 400, 320)
+        }
+        val looper = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        val (panel, list) = open()
+        val c = controller!!
+        layout(list)
+        list.setSelectionFromTop(7, -9)
+        layout(list)
+        assertEquals(7, list.firstVisiblePosition)
+        assertTrue(c.showReaderCleanup())
+        looper.idle()
+        layout(list)
+        assertEquals(0, list.firstVisiblePosition)
+        assertEquals(session, prefs.getLong("scroll_session_id", -1))
+        assertEquals(7, prefs.getInt("scroll_row", -1))
+        assertEquals(-9, prefs.getInt("scroll_offset", 0))
+
+        var sent: String? = null
+        var lateCallback: ((Boolean, String) -> Unit)? = null
+        c.inputRequester = { target, query, callback ->
+            assertEquals(GoTextInputAccessibilityService.Target.SEARCH, target)
+            sent = query
+            lateCallback = callback
+            true
+        }
+        val row = list.adapter.getView(0, null, list)
+        assertTrue(buttons(row).single { it.contentDescription == "非厳選検索式 1 をGO検索欄に入力" }.performClick())
+        assertEquals(queries.first(), sent)
+        assertTrue(buttons(panel).single { it.text == "停止" }.performClick())
+        lateCallback!!.invoke(false, "synthetic stale failure")
+        assertEquals(7, prefs.getInt("scroll_row", -1))
+        assertEquals(-9, prefs.getInt("scroll_offset", 0))
+        assertEquals(before, all())
+        assertEquals(queries, cleanup.queries())
+
+        val display = android.widget.PopupMenu(context, panel).menu.also(c::populateOtherMenu)
+            .getItem(0).subMenu!!
+        val switch = (0 until display.size()).map(display::getItem).single { it.title == "厳選へ切替" }
+        assertTrue(display.performIdentifierAction(switch.itemId, 0))
+        looper.idle()
+        layout(list)
+        assertEquals(7, list.firstVisiblePosition)
+    }
+
     @Test fun changedVisibleSuffixAfterLaterSearchPreservesSelectedIdentityOnFailureAndReopen() {
         val prefs=context.getSharedPreferences("overlay_queue_placement",0)
         prefs.edit().putBoolean("continuous_enabled_v1",true).commit()
