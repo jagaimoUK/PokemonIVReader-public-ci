@@ -1921,12 +1921,8 @@ internal class BoxReverseAutoScan(
             // Refresh only the selected slot's status. The existing collector is unchanged.
             val before = slotStatusEvidence[index]
             if (linked != null) {
-                val status = observed?.takeIf { it.cp == cp }?.hint
-                val earlier = before?.hint
-                if (status !in setOf(BoxSlotStatus.SHADOW, BoxSlotStatus.PURIFIED) ||
-                    before?.manualStatus != null ||
-                    (earlier in setOf(BoxSlotStatus.SHADOW, BoxSlotStatus.PURIFIED) && earlier != status) ||
-                    !port.updateSavedStatus(linked, checkNotNull(status), manual = false)) {
+                val status = BoxSlotStatus.savedStatusRefresh(cp, before, observed)
+                if (status == null || !port.updateSavedStatus(linked, status, manual = false)) {
                     reviewBoxCps("保存済み区分は変更しませんでした。未検出・矛盾・手動指定・履歴の状態を確認してください。")
                     return@readManualBoxPage
                 }

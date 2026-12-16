@@ -80,6 +80,22 @@ class BoxHistoryStatusTest {
             BoxSlotStatus.forReverseCapture(old, cps, 2, true, reopened))
     }
 
+    @Test fun recollectingOneBadgeDoesNotResolveStoredConflictForSavedHistory() {
+        val shadow = BoxSlotStatus.Observation(500, setOf(BoxSlotStatus.SHADOW))
+        val purified = shadow.copy(evidence = setOf(BoxSlotStatus.PURIFIED))
+        val conflict = shadow.withEarlier(purified)
+        assertEquals(ShadowRecognizer.BoxEvidence.CONFLICT, conflict.badge())
+        assertNull(BoxSlotStatus.savedStatusRefresh(500, conflict, shadow))
+        assertNull(BoxSlotStatus.savedStatusRefresh(500, conflict, purified))
+        assertNull(BoxSlotStatus.savedStatusRefresh(500, shadow, purified))
+        assertNull(BoxSlotStatus.savedStatusRefresh(500, shadow.copy(manualStatus = BoxSlotStatus.NORMAL), shadow))
+        assertNull(BoxSlotStatus.savedStatusRefresh(500, null, shadow.copy(cp = 501)))
+        assertNull(BoxSlotStatus.savedStatusRefresh(500, null, conflict))
+        assertNull(BoxSlotStatus.savedStatusRefresh(500, shadow, null))
+        assertEquals(BoxSlotStatus.SHADOW, BoxSlotStatus.savedStatusRefresh(500, shadow, shadow))
+        assertEquals(BoxSlotStatus.PURIFIED, BoxSlotStatus.savedStatusRefresh(500, null, purified))
+    }
+
     @Test fun mixedBoxDecisionsSurviveHistoryReloadAndUseExistingTransferAndSearchContracts() {
         val context = RuntimeEnvironment.getApplication()
         val captures = listOf(
