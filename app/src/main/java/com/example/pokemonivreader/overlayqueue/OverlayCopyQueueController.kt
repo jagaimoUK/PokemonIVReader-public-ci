@@ -271,6 +271,8 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     // Retain the last visible item and exact pixel offset when the panel is collapsed.
     // A different import session starts at the top rather than an unrelated old row.
     private fun saveListScroll() {
+        // The non-selection list has a different row basis even in the same SQLite session.
+        if (readerCleanupMode) return
         val currentList = list ?: return
         val session = store.currentSessionId
         val headId = visibleSteps.firstOrNull()?.item?.id ?: -1L
@@ -288,6 +290,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     }
 
     private fun restoreListScroll() {
+        if (readerCleanupMode) return
         val currentList = list ?: return
         if (placement.getLong("scroll_session_id", -1L) != store.currentSessionId) return
         val position = placement.getInt("scroll_row", 0)
@@ -299,7 +302,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             head == (visibleSteps.firstOrNull()?.item?.id ?: -1L))
         if (!matchesBasis()) return
         currentList.post {
-            if (list !== currentList || store.currentSessionId != session || !matchesBasis()) return@post
+            if (list !== currentList || readerCleanupMode || store.currentSessionId != session || !matchesBasis()) return@post
             val count = currentList.adapter?.count ?: 0
             if (count > 0) currentList.setSelectionFromTop(position.coerceIn(0, count - 1), offset)
         }
