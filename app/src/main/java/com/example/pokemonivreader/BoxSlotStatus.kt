@@ -57,6 +57,15 @@ internal enum class BoxSlotStatus(val label: String) {
             }
             return observations[index]?.takeIf { it.cp == expected }?.badge()
         }
+        /** One new badge cannot clear a stored contradiction or replace a manual status. */
+        fun savedStatusRefresh(cp: Int, earlier: Observation?, observed: Observation?): BoxSlotStatus? {
+            val status = observed?.takeIf { it.cp == cp }?.hint
+            if (status != SHADOW && status != PURIFIED) return null
+            if (earlier?.manualStatus != null || earlier?.badge() == ShadowRecognizer.BoxEvidence.CONFLICT) return null
+            val oldStatus = earlier?.hint
+            return status.takeUnless { (oldStatus == SHADOW || oldStatus == PURIFIED) && oldStatus != status }
+        }
+
         /** CP layout cannot distinguish swapped members of a reopened duplicate group. */
         fun duplicateBadgeCps(cps: List<Int?>, slots: Map<Int, Observation>): Set<Int> {
             val counts = cps.filterNotNull().groupingBy { it }.eachCount()
