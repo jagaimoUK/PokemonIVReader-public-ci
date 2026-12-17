@@ -47,6 +47,12 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".BattleLiveCaptureConsentActivity" android:exported="false" />
+        <service android:name=".BattleLiveCaptureService" android:exported="false" android:foregroundServiceType="mediaProjection" />
+        <provider android:name=".BattleLiveClipProvider" android:authorities="${applicationId}.battleliveclip"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/battle_live_clip_paths" />
+        </provider>
         <service android:name=".ScreenCaptureService" android:exported="false" android:foregroundServiceType="mediaProjection" />
 
         <!-- Keep the Web/share receiver out of the reader main task. It finishes
