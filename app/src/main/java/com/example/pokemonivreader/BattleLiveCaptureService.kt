@@ -52,6 +52,8 @@ class BattleLiveCaptureService : Service() {
     private var pipeline: BattleProjectionPipeline? = null
     private var recognizer: BattleClipScanner.LiveObserver? = null
     private val maxSession = Runnable { halt() }
+    private val stopExportTimeout = Runnable { finishServiceStop() }
+    @Volatile private var savingAccepted = false
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() { halt() }
         override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
@@ -66,7 +68,7 @@ class BattleLiveCaptureService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) {
-            halt()
+            halt(completeAccepted = true)
             return START_NOT_STICKY
         }
         if (lifecycle.state != BattleLiveCaptureLifecycle.State.IDLE) return START_NOT_STICKY
@@ -149,7 +151,7 @@ class BattleLiveCaptureService : Service() {
                 val item = current ?: return
                 val saved = try {
                     withContext(Dispatchers.IO) {
-                        if (!running) return@withContext false
+                        if (!running && !savingAccepted) return@withContext false
                         val source = FileProvider.getUriForFile(applicationContext,
                             packageName + ".battleliveclip", item.file)
                         val info = BattleClipExporter.inspect(applicationContext, source)
@@ -178,6 +180,7 @@ class BattleLiveCaptureService : Service() {
                 item.file.delete()
                 exports.abort(item)?.file?.delete()
             }
+            main.post { if (savingAccepted && exports.isIdle()) finishServiceStop() }
         }
     }
 
@@ -192,12 +195,17 @@ class BattleLiveCaptureService : Service() {
         }
     }
 
-    private fun halt() {
+    private fun halt(completeAccepted: Boolean = false) {
         if (!lifecycle.stop()) return
+        // Seal before disabling frame intake. Only already verified, fully staged files can drain.
+        val discard = if (completeAccepted) {
+            savingAccepted = exports.sealForDrain()
+            null
+        } else exports.stop()
         running = false
         main.removeCallbacks(maxSession)
-        exports.stop()?.file?.delete()
-        exportScope.cancel()
+        discard?.file?.delete()
+        if (!savingAccepted) exportScope.cancel()
         worker?.let { thread ->
             Handler(thread.looper).post {
                 recognizer?.close()
@@ -213,12 +221,27 @@ class BattleLiveCaptureService : Service() {
             runCatching { ps.stop() }
         }
         projection = null
+        if (savingAccepted) {
+            // Projection has stopped; foreground state is kept only for bounded file IO.
+            runCatching { getSystemService(NotificationManager::class.java).notify(
+                NOTICE, notification("録画は停止しました。確認済みの対戦を保存中", showStop = false)) }
+            main.postDelayed(stopExportTimeout, 30_000L)
+        } else finishServiceStop()
+    }
+
+    private fun finishServiceStop() {
+        savingAccepted = false
+        main.removeCallbacks(stopExportTimeout)
+        exports.stop()?.file?.delete()
+        exportScope.cancel()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
         halt()
+        savingAccepted = false
+        main.removeCallbacks(stopExportTimeout)
         exports.stop()?.file?.delete()
         exportScope.cancel()
         super.onDestroy()
@@ -229,13 +252,14 @@ class BattleLiveCaptureService : Service() {
             NotificationChannel(CHANNEL, "対戦録画（試験版）", NotificationManager.IMPORTANCE_LOW))
     }
 
-    private fun notification(label: String): Notification {
+    private fun notification(label: String, showStop: Boolean = true): Notification {
         val stop = PendingIntent.getService(this, NOTICE, Intent(this, javaClass).setAction(STOP),
             PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.presence_video_online).setContentTitle(label)
             .setContentText("終了画面を確認した試合のみ、端末内に保存します。")
-            .setOnlyAlertOnce(true).setOngoing(true).addAction(Notification.Action.Builder(0, "録画終了", stop).build())
+            .setOnlyAlertOnce(true).setOngoing(true)
+            .apply { if (showStop) addAction(Notification.Action.Builder(0, "録画終了", stop).build()) }
             .build()
     }
 }

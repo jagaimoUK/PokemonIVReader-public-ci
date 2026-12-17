@@ -38,6 +38,14 @@ internal class BattleLiveClipExportQueue(private val maxBytes: Long = 260_000_00
         return next
     }
 
+    /** Reject any new verified files while leaving only the already accepted files to drain. */
+    @Synchronized fun sealForDrain(): Boolean {
+        stopped = true
+        return active != null
+    }
+
+    @Synchronized fun isIdle(): Boolean = active == null
+
     /** The running coroutine still owns its input; return only the waiting source. */
     @Synchronized fun stop(): Clip? {
         stopped = true
