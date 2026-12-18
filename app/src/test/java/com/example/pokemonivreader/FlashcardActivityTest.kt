@@ -69,6 +69,11 @@ class FlashcardActivityTest {
                 request("https://pokemoniv-production.up.railway.app/app-api/flashcards", false)))
             assertEquals(403, web.webViewClient.shouldInterceptRequest(web,
                 request(FlashcardActivity.LOCAL_PAGE, false))!!.statusCode)
+            // Only the narrow native bridge may reach this production path.
+            for (main in listOf(false, true)) {
+                assertEquals(403, web.webViewClient.shouldInterceptRequest(web,
+                    request(FlashcardProgressDevice.ENDPOINT, main))!!.statusCode)
+            }
         } finally { controller.pause().stop().destroy() }
     }
 }

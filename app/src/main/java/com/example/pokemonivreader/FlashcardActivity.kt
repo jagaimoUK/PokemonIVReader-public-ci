@@ -17,16 +17,23 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
-/** Only APK-bundled, immutable HTML/JS may access the notification bridge. */
+/** Only APK-bundled, immutable HTML/JS may access the native bridge. */
 class FlashcardActivity : Activity() {
     private lateinit var web: WebView
     private var uploadCallback: ValueCallback<Array<Uri>>? = null
     private val backupFile get() = File(cacheDir, "flashcard-export.json")
     private var requestedDue = 0L
     private var requestedHour = 9
+    private val progress by lazy { FlashcardProgressDevice(FlashcardProgressCredentialStore(applicationContext)) }
+    @Volatile private var progressClosed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,7 +86,35 @@ class FlashcardActivity : Activity() {
         web.loadUrl(LOCAL_PAGE)
     }
 
+    private fun deliverProgress(id: Int, result: JSONObject) = runOnUiThread {
+        if (!progressClosed && !isFinishing && !isDestroyed && web.url == LOCAL_PAGE) {
+            web.evaluateJavascript(FlashcardProgressDevice.callbackScript(id, result), null)
+        }
+    }
+
+    private fun queueProgress(id: Int, job: () -> JSONObject) {
+        if (id <= 0 || progressClosed) return
+        try {
+            progressWorker.execute { if (!progressClosed) deliverProgress(id, job()) }
+        } catch (_: RejectedExecutionException) {
+            deliverProgress(id, FlashcardProgressDevice.error(429, "device_busy"))
+        }
+    }
+
     inner class Bridge {
+        @JavascriptInterface fun progressConnection(id: Int) = queueProgress(id) { progress.connection() }
+        @JavascriptInterface fun pairProgress(id: Int, code: String) {
+            if (id <= 0) return
+            if (code.length > 96) deliverProgress(id, FlashcardProgressDevice.error(400, "invalid_pairing_code"))
+            else queueProgress(id) { progress.pair(code) }
+        }
+        @JavascriptInterface fun syncProgress(id: Int, payload: String) {
+            if (id <= 0) return
+            if (payload.length > FlashcardProgressDevice.MAX_BYTES) {
+                deliverProgress(id, FlashcardProgressDevice.error(413, "request_too_large"))
+            } else queueProgress(id) { progress.sync(payload) }
+        }
+        @JavascriptInterface fun disconnectProgress(id: Int) = queueProgress(id) { progress.disconnect() }
         @JavascriptInterface fun isEnabled() = FlashcardReminder.preferences(this@FlashcardActivity).getBoolean("enabled", false)
         @JavascriptInterface fun notificationHour() = FlashcardReminder.preferences(this@FlashcardActivity).getInt("hour", 9)
         @JavascriptInterface fun setSchedule(enabled: Boolean, due: Double, hour: Int) {
@@ -130,12 +165,18 @@ class FlashcardActivity : Activity() {
     }
 
     override fun onDestroy() {
+        progressClosed = true
         uploadCallback?.onReceiveValue(null); uploadCallback = null
         web.removeJavascriptInterface("FlashcardAndroid"); web.destroy()
         super.onDestroy()
     }
 
     companion object {
+        // Serialize token updates across Activity recreation. Queued jobs for
+        // closed Activities do not start; a started operation is never retried.
+        private val progressWorker = ThreadPoolExecutor(
+            1, 1, 30L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(2),
+        ).apply { allowCoreThreadTimeOut(true) }
         private const val ORIGIN = "https://pokemoniv-production.up.railway.app"
         internal const val LOCAL_PAGE = ORIGIN + "/reader-flashcards-local"
         private const val NOTIFICATION_PERMISSION = 1601
