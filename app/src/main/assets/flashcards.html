@@ -6,13 +6,14 @@
 <style>
 :root{color-scheme:light;--bg:#eff5f1;--panel:#ffffff;--ink:#263e34;--muted:#5e7165;--green:#4d6e59;--soft:#d9f0e5;--review:#fbe2db}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}main{max-width:680px;margin:auto;padding:16px 18px calc(22px + env(safe-area-inset-bottom))}h1{font-size:24px;margin:0}h2{font-size:20px}p{margin:8px 0}button,input,select{font:inherit;color:inherit}button,input,select{border:0;border-radius:22px;min-height:52px;padding:12px 18px;background:var(--soft)}button{cursor:pointer;touch-action:manipulation}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #7b957e;outline-offset:3px}button:disabled{opacity:.42;cursor:default}button.primary{background:var(--green);color:#fff}button.review{background:var(--review)}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.row>*{min-width:0}.grow{flex:1}.quiet{color:var(--muted);font-size:14px}.panel{background:var(--panel);border-radius:28px;padding:18px;margin:14px 0}.stack{display:grid;gap:12px}.wide{width:100%}label{display:block}.check{display:flex;gap:10px;align-items:center;min-height:48px}.check input{min-height:auto;width:22px;height:22px;padding:0;accent-color:var(--green)}[hidden]{display:none!important}#status{min-height:24px;overflow-wrap:anywhere}#status.error{color:#794230}#card{position:relative;isolation:isolate;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;width:100%;min-height:48dvh;padding:30px 16px 88px;background:var(--panel);border-radius:36px;text-align:center;touch-action:pan-y;user-select:none}#species{font-size:clamp(24px,6vw,34px);font-weight:650;margin-bottom:26px}#moveLine{font-size:clamp(18px,4.8vw,24px);display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap}#answer{font-size:clamp(20px,6vw,36px);font-weight:650;margin-top:30px;letter-spacing:0;white-space:nowrap}#hint{margin-top:26px;color:var(--muted);font-size:14px}#card>span{position:relative;z-index:1;pointer-events:none}#reveal{position:absolute;inset:0;width:100%;height:100%;z-index:2;background:transparent;border-radius:36px}#grades{position:absolute;inset:0;display:flex}#grades button{flex:1;width:50%;min-width:0;border-radius:0;padding:16px;display:flex;align-items:flex-end;justify-content:center;font-size:18px;color:var(--ink)}#grades #again{background:linear-gradient(to top,var(--review) 0 72px,transparent 72px)}#grades #correct{background:linear-gradient(to top,var(--soft) 0 72px,transparent 72px)}#grades button:disabled{opacity:1}#grades button:focus-visible{outline-offset:-5px}#study{min-height:85dvh;display:flex;flex-direction:column}#study .spacer{flex:1;min-height:12px}#editor{padding-bottom:20px}#results{max-height:270px;overflow:auto;display:grid;gap:6px}#results button{text-align:left}.moves{max-height:240px;overflow:auto}.entries{max-height:380px;overflow:auto}.entry{display:flex;align-items:center;gap:10px;margin-bottom:8px}.entry span{flex:1;font-size:14px}.chips button[aria-pressed=true]{background:var(--green);color:white}details summary{cursor:pointer;min-height:48px;padding:10px 0}#login input{width:100%;background:#fff}#notifications{font-size:14px}.top{margin-bottom:16px}#undo{min-width:110px}#sessionInfo{font-size:14px}#completed{min-height:48dvh;display:flex;flex-direction:column;justify-content:center;gap:18px;text-align:center}#completed button{min-height:64px}#turnAnswers{display:grid;gap:6px;margin-top:16px;width:100%;font-size:14px}.turn-row{display:flex;justify-content:center;gap:12px;flex-wrap:wrap}#turnAnswers small{color:var(--muted);font-size:12px}#sequenceOptions{display:grid;gap:8px;grid-template-columns:repeat(2,minmax(0,1fr))}#sequenceOptions select{width:100%;padding:10px;font-size:14px}#charged{overflow-wrap:anywhere;max-width:100%}#status[data-grade]{border-radius:18px;padding:12px}#status[data-grade="correct"]{background:var(--soft)}#status[data-grade="again"]{background:var(--review)}
 @media(max-height:720px){#card{padding:20px 12px 84px}#species{margin-bottom:14px;font-size:24px}#moveLine{font-size:17px;gap:8px}#answer{margin-top:20px}#turnAnswers{gap:4px;margin-top:12px}}
+#completed{gap:12px;justify-content:flex-start}#completed h2{margin:0}.resultStats{background:var(--panel);border-radius:20px;padding:10px}.nextStudy{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.nextStudy button{padding:8px;line-height:1.3}.nextStudy button:only-child{grid-column:1/-1}#completed details{border-top:1px solid #ccd9d1}#completed details button,#homeReplay{width:100%}#reason{align-self:center;margin:8px 0}.nextStudy:has(button[hidden]+button[hidden]){display:none}
 </style></head><body><main>
 <div class="row top"><h1 class="grow">技カウント</h1><button id="homeBtn" hidden>デッキへ</button></div>
 <p id="status" class="quiet" role="status" aria-live="polite"></p>
 <section id="home" hidden>
- <div class="panel stack"><label for="deck">デッキ</label><select id="deck" class="wide"></select><p id="deckInfo" class="quiet"></p>
- <div class="row chips" role="group" aria-label="問題数"><button data-size="10" aria-pressed="true">10問</button><button data-size="30" aria-pressed="false">30問</button><button data-size="50" aria-pressed="false">50問</button></div>
- <button id="start" class="primary wide">はじめる</button><button id="resume" hidden>中断した学習を再開</button>
+ <div class="panel stack"><label for="deck">デッキ</label><select id="deck" class="wide"></select><p id="deckInfo" class="quiet"></p><p id="homeEligibility" class="quiet" role="status"></p><p id="homeWait" class="quiet" hidden></p>
+ <div class="row chips" role="group" aria-label="問題数の上限"><button data-size="10" aria-pressed="true">上限10問</button><button data-size="30" aria-pressed="false">上限30問</button></div>
+ <button id="start" class="primary wide">はじめる</button><button id="resume" hidden>中断した学習を再開</button><details><summary>その他の出題方法</summary><p class="quiet">デッキ全体から選んだ上限まで。</p><button id="homeReplay" type="button">全問シャッフル（正解済みを含む）</button></details>
  <p class="quiet">期限が来た問題・苦手な問題から出題します。答えは通常技の回数、初回のエネルギーは0です。</p></div>
  <div class="row"><button id="edit" class="grow">デッキを編集</button><button id="create" class="grow">デッキを作る</button></div>
  <details class="panel"><summary>同期・復習通知</summary>
@@ -25,7 +26,11 @@
 <section id="study" hidden>
  <div class="row"><p id="progress" class="grow quiet"></p><button id="undo" disabled>ひとつ戻す</button></div>
  <div id="card" role="group" aria-label="技カウントカード"><button id="reveal" aria-label="タップで答えを表示"></button><div id="grades" role="group" aria-label="答えの記録" hidden><button id="again" aria-label="左半分：見直し" disabled>見直し</button><button id="correct" aria-label="右半分：正解" disabled>正解</button></div><span id="species"></span><span id="moveLine"><span id="fast"></span><span aria-hidden="true">→</span><span id="charged"></span></span><span id="answer" hidden></span><span id="turnAnswers" hidden></span><span id="hint">タップで答え</span></div>
- <div id="completed" hidden><h2>おつかれさま</h2><button id="finishHome">デッキに戻る</button><button id="replay" class="primary">シャッフルしてもう一度</button></div>
+ <p id="reason" class="quiet" hidden></p>
+ <div id="completed" hidden><h2>学習結果</h2><div class="resultStats"><p id="sessionScore" role="status" hidden></p><p id="retryScore" class="quiet" hidden></p><p id="eligibleCount" class="quiet"></p></div>
+ <button id="retryMissed" class="primary" hidden>誤答だけ復習</button><p id="retryWait" class="quiet" hidden></p>
+ <div class="nextStudy"><button id="next10" hidden>次の10問</button><button id="next30" hidden>次の30問</button></div><button id="finishHome">デッキに戻る</button>
+ <details><summary>その他の出題方法</summary><p class="quiet" id="shuffleScope"></p><button id="replay">全問シャッフル（正解済みを含む）</button></details></div>
  <div class="spacer"></div><p id="sessionInfo" class="quiet">答えを表示したら、左半分をタップで見直し、右半分をタップで正解。</p>
 </section>
 <section id="editor" hidden>
@@ -79,9 +84,10 @@
     return [...groups.values()];
   }
   const baseSpecies=id=>id.replace(/_shadow$/,'');
+  const studyKey=(c,moves)=>[baseSpecies(c.species),c.fast,path(c),signature(c,moves)].join('|');
   function deduplicate(items,moves){
     const map=new Map();for(const c of items){
-      const k=[baseSpecies(c.species),c.fast,path(c),signature(c,moves)].join('|');
+      const k=studyKey(c,moves);
       const old=map.get(k);if(!old||old.species.endsWith('_shadow')&&!c.species.endsWith('_shadow'))map.set(k,c);
     }return [...map.values()];
   }
@@ -141,26 +147,70 @@
     valid.sort((a,b)=>(b.last||0)-(a.last||0));
     return stateFor(card,valid[0],moves);
   }
+  function latestMissed(state,knownGrade){
+    // Before lastCorrect existed, a recorded miss reset reps and incremented lapses.
+    if(!state.seen)return false;
+    if(typeof state.lastCorrect==='boolean')return !state.lastCorrect;
+    if(typeof knownGrade==='boolean')return !knownGrade;
+    return state.reps===0&&state.lapses>0;
+  }
   function review(state,correct,now=Date.now()){
     if(typeof correct!=='boolean'||!Number.isFinite(now))throw Error('評価が不正です');
-    const s={...state,seen:state.seen+1,last:now};
+    const s={...state,seen:state.seen+1,last:now,lastCorrect:correct};
     // Two-button adaptation of SM-2: correct=q4, review=q2, plus a 10min relearning step.
     const q=correct?4:2;
     s.ease=Math.max(1.3,state.ease+0.1-(5-q)*(0.08+(5-q)*0.02));
-    if(correct&&state.seen&&state.due>now)return s; // Early practice never postpones a scheduled review.
+    if(correct&&state.seen&&state.due>now&&!latestMissed(state))return s; // Early practice never postpones a scheduled review.
     if(correct){s.reps++;s.interval=s.reps===1?1:s.reps===2?6:Math.ceil(state.interval*state.ease);s.due=now+s.interval*DAY;}
     else{s.reps=0;s.interval=0;s.lapses++;s.due=now+600000;}
     return s;
   }
-  function select(items,stored,moves,limit,now=Date.now()){
-    if(![10,30,50].includes(limit))throw Error('10・30・50問から選択してください');
-    const buckets=[[],[],[]];
-    for(const c of items){const s=reviewState(c,stored,moves);const group=s.seen?(s.due<=now?0:2):1;buckets[group].push({c,s});}
-    // Overdue first; hard cards win ties. New cards have a stable order.
-    buckets[0].sort((a,b)=>b.s.lapses-a.s.lapses||a.s.due-b.s.due||key(a.c).localeCompare(key(b.c)));
-    buckets[1].sort((a,b)=>key(a.c).localeCompare(key(b.c)));
-    buckets[2].sort((a,b)=>b.s.lapses-a.s.lapses||a.s.due-b.s.due);
-    return buckets.flat().slice(0,limit).map(x=>x.c);
+  function planStudy(items,stored,moves,now=Date.now(),{previousSession=null}={}){
+    // Old results could mark an early retry correct without changing the review's reps/due.
+    // Use the last retained session grade when present; never rewrite stored histories on load.
+    const knownGrades=new Map();
+    for(let i=0;i<Math.min(previousSession?.index||0,previousSession?.cards?.length||0);i++){
+      const grade=previousSession.grades?.[i];
+      if(typeof grade==='boolean')knownGrades.set(studyKey(previousSession.cards[i],moves),grade);
+    }
+    const groups=['missed','learning','due','new'];
+    const counts={missed:0,learning:0,due:0,new:0};
+    const buckets=groups.map(()=>[]),reasons=Object.create(null);
+    let nextDue=null;
+    for(const c of deduplicate(items,moves)){
+      const id=key(c);
+      const s=reviewState(c,stored,moves);
+      const group=latestMissed(s,knownGrades.get(studyKey(c,moves)))?0:!s.seen?3:s.due>now?-1:s.reps<2?1:2;
+      if(group<0){
+        // Capacity is an upper bound; early correct cards never fill it.
+        if(nextDue===null||s.due<nextDue)nextDue=s.due;
+        continue;
+      }
+      buckets[group].push({c,s,id});
+      counts[groups[group]]++;
+      reasons[id]=groups[group];
+    }
+    for(const bucket of buckets)bucket.sort((a,b)=>
+      b.s.lapses-a.s.lapses||a.s.due-b.s.due||a.id.localeCompare(b.id));
+    return {cards:buckets.flat().map(x=>x.c),counts,reasons,nextDue};
+  }
+  function select(items,stored,moves,limit,now=Date.now(),options={}){
+    if(![10,30].includes(limit))throw Error('10・30問から選択してください');
+    return planStudy(items,stored,moves,now,options).cards.slice(0,limit);
+  }
+  function retryMissed(session,items,stored,moves,now=Date.now()){
+    const offered=new Set((session?.cards||[]).map(c=>studyKey(c,moves)));
+    const plan=planStudy(items,stored,moves,now,{previousSession:session});
+    const cards=plan.cards.filter(c=>offered.has(studyKey(c,moves))&&plan.reasons[key(c)]==='missed');
+    const last=session?.cards[Math.min(session.index,session.cards.length)-1];
+    if(last&&cards[0]&&studyKey(last,moves)===studyKey(cards[0],moves)){
+      if(cards.length>1)cards.push(cards.shift());
+      else {
+        const state=reviewState(cards[0],stored,moves);
+        if(state.due>now)return {cards:[],waitUntil:state.due};
+      }
+    }
+    return {cards,waitUntil:null};
   }
   function dueInfo(decks,catalog,stored,now=Date.now()){
     const all=new Map();for(const d of decks)for(const c of deckCards(d,catalog).items)all.set(key(c),c);
@@ -175,31 +225,103 @@
     for(const d of existing.values())result.push(d);
     return result;
   }
-  return {DAY,key,sequence,sequenceCounts,answer,relativeCounts,counts,afterHeavy,alternatives,deduplicate,shuffle,cards,deckCards,signature,stateFor,reviewState,review,select,dueInfo,mergeDecks};
+  function gradeSession(session,correct){
+    const grades=Array.isArray(session.grades)?session.grades.slice():[];
+    // Earlier answers in a legacy session are unknown, not incorrect.
+    while(grades.length<session.index)grades.push(null);
+    grades[session.index]=correct;
+    return {...session,index:session.index+1,grades};
+  }
+  function sessionResult(session){
+    let correct=0,answered=0;const missed=[];
+    for(let i=0;i<Math.min(session.index,session.cards.length);i++){
+      const grade=session.grades?.[i];
+      if(grade===true){correct++;answered++;}
+      else if(grade===false){missed.push(session.cards[i]);answered++;}
+    }
+    return {correct,answered,missed,percent:answered?Math.round(100*correct/answered):null};
+  }
+  return {DAY,key,studyKey,sequence,sequenceCounts,answer,relativeCounts,counts,afterHeavy,alternatives,deduplicate,shuffle,cards,deckCards,signature,stateFor,reviewState,review,planStudy,select,retryMissed,dueInfo,mergeDecks,gradeSession,sessionResult};
 });
 </script><script>(async function(){
 'use strict';
 const C=Flashcards,$=id=>document.getElementById(id),ORIGIN='https://pokemoniv-production.up.railway.app';
 const native=window.FlashcardAndroid;
+let refreshTimer;
 let db,catalog,decks=[],reviews={},session=null,undo=null,limit=10,revealed=false,busy=false,draft=null,editingSpecies=null,syncing=false,updated=0;
 function message(value,error=false){delete $('status').dataset.grade;$('status').textContent=value;$('status').className=error?'error':'quiet';}
 function transaction(stores,fn){return new Promise((resolve,reject)=>{const tx=db.transaction(stores,'readwrite');tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('保存できません'));fn(tx);});}
 function read(store,key){return new Promise((resolve,reject)=>{const req=db.transaction(store).objectStore(store).get(key);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
 function put(tx,key,value){tx.objectStore('kv').put(value,key);}
-function show(id){for(const view of ['home','study','editor'])$(view).hidden=view!==id;$('homeBtn').hidden=id==='home';window.scrollTo(0,0);}
+function show(id){clearTimeout(refreshTimer);const changed=$(id).hidden;for(const view of ['home','study','editor'])$(view).hidden=view!==id;$('homeBtn').hidden=id==='home';if(changed)window.scrollTo(0,0);}
 function moveName(id){return catalog.moves[id]?.ja||catalog.moves[id]?.name||id;}
 function questionName(c){const ids=C.sequence(c);return c.sequence?ids.map(moveName).join(' → '):moveName(c.charged);}
 function monName(id){return catalog.species[id]?.ja||catalog.species[id]?.name||id;}
 function currentDeck(){return decks.find(d=>d.id===$('deck').value);}
+function sessionDeck(){return decks.find(d=>d.id===session?.deck);}
+function scopeItems(deck){return deck?C.deckCards(deck,catalog).items:[];}
+function plan(items,now){return C.planStudy(items,reviews,catalog.moves,now,{previousSession:session});}
+function completedSession(deck){return deck&&session?.deck===deck.id&&session.index>=session.cards.length?session:null;}
+function cooldown(deck,items,old,now){
+ if(!deck||old?.deck!==deck.id||old.index<old.cards.length)return 0;
+ return C.retryMissed(old,items,reviews,catalog.moves,now).waitUntil;
+}
+function nextCards(cards,cap,old,waitUntil,reasons){
+ const selected=cards.slice(0,cap);
+ const last=old?.cards.at(-1);
+ const studyKey=c=>C.studyKey(c,catalog.moves);
+ if(!last||!selected.length||studyKey(last)!==studyKey(selected[0]))return selected;
+ // Do not change the selected set. If the only card just failed, use the
+ // same cooling-off window as the explicit retry path.
+ if(selected.length===1)return waitUntil?[]:selected;
+ if(reasons[C.key(selected[1])]!==reasons[C.key(selected[0])])return selected;
+ return [selected[1],selected[0],...selected.slice(2)];
+}
+function refreshAt(next,now,render){
+ clearTimeout(refreshTimer);
+ if(Number.isFinite(next)&&next>now)refreshTimer=setTimeout(()=>{if(!busy)render();},Math.min(next-now,2**31-1));
+}
+const reasonName={missed:'前回不正解',learning:'再学習の期限到達',due:'復習期限到達',new:'未学習'};
+const todayDone='今日のおすすめ学習は完了です。';
 function updateNotify(){const info=C.dueInfo(decks,catalog,reviews);if(native){native.setSchedule($('notify').checked,info.next||0,+$('hour').value);$('notifyInfo').textContent='アプリを閉じていても通知します。省電力設定により通知時刻が遅れる場合があります。';}else{$('notify').disabled=true;$('notifyInfo').textContent='復習通知は読み取りアプリのサイドボタンから使えます。';}}
 window.flashcardNotificationState=function(enabled){$('notify').checked=!!enabled;};
 function home(){show('home');const selected=$('deck').value;$('deck').replaceChildren();for(const d of decks){const option=document.createElement('option');option.value=d.id;option.textContent=d.name;$('deck').append(option);}if(decks.some(d=>d.id===selected))$('deck').value=selected;
- $('resume').hidden=!session||session.index>=session.cards.length;$('start').disabled=!decks.length;deckInfo();updateNotify();}
-function deckInfo(){const d=currentDeck();if(!d)return;const result=C.deckCards(d,catalog);const due=result.items.filter(c=>{const s=C.reviewState(c,reviews,catalog.moves);return s.seen&&s.due<=Date.now();}).length;
- $('deckInfo').textContent=`${result.items.length}枚・復習 ${due}枚`+(result.invalid?`・技データを確認中 ${result.invalid}件`:'');$('start').disabled=!result.items.length;}
+ const finished=session&&session.index>=session.cards.length;
+ $('resume').hidden=!session||Boolean(finished&&!C.sessionResult(session).answered);$('resume').textContent=finished?'前回の結果を見る':'途中から再開';$('start').disabled=!decks.length;deckInfo();updateNotify();}
+function deckInfo(){const d=currentDeck(),result=d?C.deckCards(d,catalog):{items:[],invalid:0};
+ const now=Date.now(),{cards,counts,reasons,nextDue}=plan(result.items,now);
+ const old=completedSession(d);
+ const wait=cooldown(d,result.items,old,now),count=nextCards(cards,limit,old,wait,reasons).length;
+ $('deckInfo').textContent=result.items.length+'枚'+(result.invalid?'・技データ確認中 '+result.invalid+'件':'');
+ $('homeEligibility').textContent=cards.length?`不正解 ${counts.missed}問・期限到達 ${counts.learning+counts.due}問・未学習 ${counts.new}問`:result.items.length?todayDone:'このデッキにカードはありません。';
+ $('start').textContent=count?`はじめる（${count}問）`:'はじめる';$('start').disabled=!count;
+ $('homeWait').hidden=!!count||!wait;
+ if(wait)$('homeWait').textContent=retryTimeText(wait);
+ $('homeReplay').disabled=!result.items.length;
+ refreshAt(Math.min(...[wait,nextDue].filter(t=>t>now)),now,()=>{if(!$('home').hidden)deckInfo();});}
+function retryTimeText(wait){return '最後の1問は ' + new Date(wait).toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'}) + ' から誤答だけ復習できます。';}
 function notifyDate(){const info=C.dueInfo(decks,catalog,reviews);return info.next?new Date(info.next).toLocaleString('ja-JP'):'';}
 function draw(){show('study');const c=session.cards[session.index];$('undo').disabled=!undo||busy;$('completed').hidden=!!c;
- if(!c){$('card').hidden=true;$('grades').hidden=true;$('progress').textContent=`${session.cards.length}問 おつかれさま`;$('sessionInfo').textContent='次の復習：'+(notifyDate()||'未設定');return;}
+ if(!c){const result=C.sessionResult(session),score=$('sessionScore'),retry=$('retryMissed');
+  const first=session.firstResult||result,now=Date.now(),deck=sessionDeck();
+  const items=scopeItems(deck),{cards,counts,reasons,nextDue}=plan(items,now);
+  const missed=C.retryMissed(session,items,reviews,catalog.moves,now);
+  const missedCount=Math.min([10,30].includes(session.cap)?session.cap:30,missed.cards.length);
+  score.hidden=!first.answered;score.textContent=first.answered?`初回正答率 ${first.percent}%（${first.answered}問：正解 ${first.correct}・不正解 ${first.answered-first.correct}）`+(first.answered<(first.total??session.cards.length)?'・記録のある回答のみ':''):'';
+  $('retryScore').hidden=!session.firstResult||!result.answered;
+  $('retryScore').textContent=`今回の誤答復習 ${result.percent}%（${result.correct} / ${result.answered}問）`;
+  retry.hidden=!missedCount;retry.disabled=busy;retry.textContent=`誤答だけ復習（${missedCount}問）`;
+  $('retryWait').hidden=!missed.waitUntil;
+  if(missed.waitUntil)$('retryWait').textContent=retryTimeText(missed.waitUntil);
+  $('eligibleCount').textContent=cards.length?`不正解 ${counts.missed}問・復習期限到達 ${counts.learning+counts.due}問・未学習 ${counts.new}問`:deck?todayDone:'元のデッキが見つかりません。';
+  for(const cap of [10,30]){const button=$('next'+cap),available=nextCards(cards,cap,session,missed.waitUntil,reasons).length;button.hidden=!available;button.disabled=busy;button.textContent=`次の${cap}問（${available}問出題）`;}
+  $('replay').disabled=busy||!items.length;
+  $('shuffleScope').textContent='デッキ全体から選んだ上限まで。';
+  $('reason').hidden=true;$('card').hidden=true;$('grades').hidden=true;$('progress').textContent=`${session.cards.length}問 おつかれさま`;$('sessionInfo').textContent='次の復習：'+(notifyDate()||'未設定');
+  refreshAt(Math.min(missed.waitUntil||Infinity,nextDue||Infinity),now,()=>{if(!$('completed').hidden&&!$('study').hidden)draw();});
+  return;}
+ const reason=reasonName[session.reasons?.[C.key(c)]]||(session.mode==='all'?'全問シャッフル':'');
+ $('reason').textContent=reason;$('reason').hidden=!reason;
  $('card').hidden=false;$('grades').hidden=!revealed;$('reveal').hidden=revealed;$('progress').textContent=`${session.index+1} / ${session.cards.length}`;
  $('species').textContent=monName(c.species);$('fast').textContent=moveName(c.fast)+'（'+catalog.moves[c.fast].turns+'ターン）';$('charged').textContent=questionName(c);
  const values=C.answer(c,catalog.moves);$('answer').textContent=values.join(' → ');$('answer').hidden=!revealed;
@@ -211,9 +333,29 @@ function draw(){show('study');const c=session.cards[session.index];$('undo').dis
  $('hint').textContent=revealed?'':'タップで答え';$('hint').hidden=revealed;
  $('card').setAttribute('aria-label',revealed?'左半分で見直し、右半分で正解':'技カウントカード');$('again').disabled=$('correct').disabled=!revealed||busy;
  $('sessionInfo').textContent='答えを表示したら、左半分をタップで見直し、右半分をタップで正解。';}
-async function start(replay=false){if(busy)return;busy=true;try{const cards=replay?C.shuffle(C.deduplicate(session.cards,catalog.moves)):C.select(C.deckCards(currentDeck(),catalog).items,reviews,catalog.moves,limit);if(!cards.length)return;const next={deck:replay?session.deck:currentDeck().id,cards,index:0};await transaction(['kv'],tx=>{put(tx,'session',next);put(tx,'undo',null);} );session=next;undo=null;revealed=false;draw();message('');}catch(e){message('保存できません。学習は開始していません。',true);}finally{busy=false;}}
+async function start(mode='deck',cap=limit,fromFinished=false){
+ if(busy)return;
+ busy=true;
+ let started=false;
+ try{
+  const deck=fromFinished?sessionDeck():currentDeck();
+  const old=fromFinished?session:completedSession(deck);
+  const items=scopeItems(deck),now=Date.now(),planned=plan(items,now);
+  cap=[10,30].includes(cap)?cap:30;
+  const cards=mode==='missed'?C.retryMissed(old,items,reviews,catalog.moves,now).cards.slice(0,cap):
+    mode==='all'?C.shuffle(C.deduplicate(items,catalog.moves)).slice(0,cap):nextCards(planned.cards,cap,old,cooldown(deck,items,old,now),planned.reasons);
+  if(!cards.length)return;
+  const reasons=mode==='all'?{}:Object.fromEntries(cards.map(c=>[C.key(c),mode==='missed'?'missed':planned.reasons[C.key(c)]]));
+  const {answered,correct,percent}=old?C.sessionResult(old):{};
+  const firstResult=mode==='missed'?(old.firstResult||{answered,correct,percent,total:old.cards.length}):null;
+  const next={deck:deck.id,cards,index:0,grades:[],mode,reasons,firstResult,cap};
+  await transaction(['kv'],tx=>{put(tx,'session',next);put(tx,'undo',null);});
+  session=next;undo=null;revealed=false;started=true;message('');
+ }catch(e){message('保存できません。学習は開始していません。',true);}
+ finally{busy=false;if(started||fromFinished)draw();else deckInfo();}
+}
 async function grade(correct){if(busy||!revealed||!session?.cards[session.index])return;busy=true;draw();const c=session.cards[session.index],id=C.key(c),previous=reviews[id],oldSession=structuredClone(session),next=C.review(C.reviewState(c,reviews,catalog.moves),correct);
- const nextSession={...session,index:session.index+1};try{await transaction(['kv','reviews'],tx=>{tx.objectStore('reviews').put(next,id);put(tx,'session',nextSession);put(tx,'undo',{id,previous:previous||null,session:oldSession});});reviews[id]=next;undo={id,previous:previous||null,session:oldSession};session=nextSession;revealed=false;message(correct?'前の問題を「正解」で保存しました':'前の問題を「見直し」で保存しました');$('status').dataset.grade=correct?'correct':'again';updateNotify();}catch(e){message('保存に失敗しました。同じカードでもう一度記録してください。',true);}finally{busy=false;draw();}}
+ const nextSession=C.gradeSession(session,correct);try{await transaction(['kv','reviews'],tx=>{tx.objectStore('reviews').put(next,id);put(tx,'session',nextSession);put(tx,'undo',{id,previous:previous||null,session:oldSession});});reviews[id]=next;undo={id,previous:previous||null,session:oldSession};session=nextSession;revealed=false;message(correct?'前の問題を「正解」で保存しました':'前の問題を「見直し」で保存しました');$('status').dataset.grade=correct?'correct':'again';updateNotify();}catch(e){message('保存に失敗しました。同じカードでもう一度記録してください。',true);}finally{busy=false;draw();}}
 async function undoGrade(){if(!undo||busy)return;busy=true;try{const u=undo;await transaction(['kv','reviews'],tx=>{if(u.previous)tx.objectStore('reviews').put(u.previous,u.id);else tx.objectStore('reviews').delete(u.id);put(tx,'session',u.session);put(tx,'undo',null);});if(u.previous)reviews[u.id]=u.previous;else delete reviews[u.id];session=u.session;undo=null;revealed=true;message('直前の記録を戻しました');updateNotify();}catch(e){message('記録を戻せませんでした',true);}finally{busy=false;draw();}}
 async function saveDecks(next){await transaction(['kv'],tx=>put(tx,'decks',next));decks=next;}
 function populateEditor(maxVisible=80){const result=C.deckCards(draft,catalog);$('editCount').textContent=result.items.length+'枚';$('entries').replaceChildren();for(const c of result.items.slice(0,maxVisible)){const row=document.createElement('div');row.className='entry';const label=document.createElement('span');label.textContent=`${monName(c.species)} · ${moveName(c.fast)} → ${questionName(c)}`;const remove=document.createElement('button');remove.textContent='外す';remove.onclick=()=>{draft.excluded=[...new Set([...(draft.excluded||[]),C.key(c),C.key({...c,species:c.species.endsWith('_shadow')?c.species.replace(/_shadow$/,''):c.species+'_shadow'})])];populateEditor();};row.append(label,remove);$('entries').append(row);}if(result.items.length>maxVisible){const more=document.createElement('button');more.textContent=`さらに表示（残り${result.items.length-maxVisible}枚）`;more.onclick=()=>populateEditor(maxVisible+80);$('entries').append(more);}}
@@ -246,8 +388,8 @@ try{db=await new Promise((resolve,reject)=>{const req=indexedDB.open('pokemon-mo
  for(const [id,move] of Object.entries(catalog.moves))if(!move.turns&&window.FLASHCARD_BOOTSTRAP.moves[id]?.turns)move.turns=window.FLASHCARD_BOOTSTRAP.moves[id].turns;
 decks=C.mergeDecks(await read('kv','decks')||[],catalog.decks);session=await read('kv','session')||null;if(session){const d=decks.find(d=>d.id===session.deck);if(d){const contexts=new Map(C.deckCards(d,catalog).items.map(c=>[C.key(c),c]));session.cards=session.cards.map(c=>contexts.get(C.key(c))||contexts.get(C.key({...c,species:c.species.replace(/_shadow$/,'')}))||c);}}undo=await read('kv','undo')||null;
  const all=await new Promise((resolve,reject)=>{const r=db.transaction('reviews').objectStore('reviews').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});reviews=Object.fromEntries(all.map(r=>[r.id,r]));await saveDecks(decks);
- $('deck').onchange=deckInfo;$('start').onclick=()=>start(false);$('replay').onclick=()=>start(true);$('finishHome').onclick=()=>{home();sync();};$('resume').onclick=()=>{revealed=false;draw();};$('homeBtn').onclick=()=>{if(busy)return;if(!$('editor').hidden){draft=null;home();return;}home();sync();};
- for(const button of document.querySelectorAll('[data-size]'))button.onclick=()=>{limit=+button.dataset.size;for(const b of document.querySelectorAll('[data-size]'))b.setAttribute('aria-pressed',String(b===button));};
+ $('deck').onchange=deckInfo;$('start').onclick=()=>start();$('replay').onclick=()=>start('all',session.cap||limit,true);$('homeReplay').onclick=()=>start('all');$('retryMissed').onclick=()=>start('missed',session.cap||30,true);for(const cap of [10,30])$('next'+cap).onclick=()=>start('deck',cap,true);$('finishHome').onclick=()=>{if(busy)return;home();sync();};$('resume').onclick=()=>{if(busy)return;revealed=false;draw();};$('homeBtn').onclick=()=>{if(busy)return;if(!$('editor').hidden){draft=null;home();return;}home();sync();};
+ for(const button of document.querySelectorAll('[data-size]'))button.onclick=()=>{limit=+button.dataset.size;for(const b of document.querySelectorAll('[data-size]'))b.setAttribute('aria-pressed',String(b===button));deckInfo();};
  let suppressTap=false,down=null;
  const ignored=e=>busy||(suppressTap&&e.detail!==0);
  $('reveal').onclick=e=>{if(ignored(e)||!session?.cards[session.index])return;revealed=true;draw();};
