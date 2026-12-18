@@ -36,6 +36,12 @@ class FlashcardActivityTest {
             val html = response.data.bufferedReader().use { it.readText() }
             assertTrue(html.contains("FlashcardAndroid"))
             assertFalse(html.contains("/*BOOTSTRAP*/"))
+            // Assert the Activity serves the active Android study modes from
+            // the signed APK's asset instead of depending on a Web deploy.
+            for (id in listOf("retryMissed", "next10", "next30", "homeReplay")) {
+                assertTrue("Bundled study control missing: $id", html.contains("id=\"$id\""))
+            }
+            assertFalse(html.contains("data-size=\"50\""))
             // Source-only builds must not ship a specific user's legacy custom meta.
             // Already-saved decks are kept separately by the app's IndexedDB merge.
             val bootstrap = html.substringAfter("window.FLASHCARD_BOOTSTRAP=")

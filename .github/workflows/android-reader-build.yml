@@ -55,6 +55,7 @@ jobs:
       - name: Validate unsigned Release build and run unit tests
         run: |
           chmod +x gradlew
+          node tools/test_flashcards_study.cjs
           ./gradlew :app:assembleRelease :app:testDebugUnitTest --no-daemon --stacktrace
       - name: Summarize tests and bounded performance checks
         run: |
