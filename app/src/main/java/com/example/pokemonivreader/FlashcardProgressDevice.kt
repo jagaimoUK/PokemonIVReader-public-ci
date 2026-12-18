@@ -34,7 +34,7 @@ internal class FlashcardProgressDevice(
         val expires = safeInteger(reply.opt("expires_at"))
         val scope = reply.opt("scope") as? String
         val currentTime = now()
-        if (reply.keySet() != setOf("connection", "expires_at", "scope") ||
+        if (reply.keys().asSequence().toSet() != setOf("connection", "expires_at", "scope") ||
             token == null || scope == null || !SCOPE.matches(scope) ||
             !DEVICE.matches(token) || expires == null || expires <= currentTime ||
             expires > currentTime + 31L * 24 * 60 * 60
@@ -56,7 +56,7 @@ internal class FlashcardProgressDevice(
         }
         val changes = request.optJSONArray("changes")
         val scope = request.opt("scope") as? String
-        if (request.keySet() != REQUEST_KEYS || request.opt("op") != "sync" ||
+        if (request.keys().asSequence().toSet() != REQUEST_KEYS || request.opt("op") != "sync" ||
             scope == null || !SCOPE.matches(scope) ||
             safeInteger(request.opt("since")) == null || changes == null ||
             changes.length() > MAX_CHANGES || !publicData(changes)
@@ -72,7 +72,7 @@ internal class FlashcardProgressDevice(
             }
             throw error
         }
-        if (reply.keySet() != RESPONSE_KEYS || safeInteger(reply.opt("revision")) == null ||
+        if (reply.keys().asSequence().toSet() != RESPONSE_KEYS || safeInteger(reply.opt("revision")) == null ||
             safeInteger(reply.opt("cursor")) == null ||
             reply.opt("more") !is Boolean || reply.opt("changes") !is JSONArray ||
             reply.opt("accepted") !is JSONArray || reply.opt("conflicts") !is JSONArray ||
@@ -175,7 +175,7 @@ internal class FlashcardProgressDevice(
     }
 
     private fun publicData(value: Any?): Boolean = when (value) {
-        is JSONObject -> value.keySet().all { field ->
+        is JSONObject -> value.keys().asSequence().all { field ->
             field.lowercase() !in PRIVATE_KEYS && !SECRET.containsMatchIn(field) && publicData(value.opt(field))
         }
         is JSONArray -> (0 until value.length()).all { publicData(value.opt(it)) }
