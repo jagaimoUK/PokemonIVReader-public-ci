@@ -3,9 +3,14 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
 const {runInNewContext, Script} = require('node:vm');
+const {createHash} = require('node:crypto');
 const asset = readFileSync(join(__dirname, '../app/src/main/assets/flashcards.html'), 'utf8');
 const scripts = [...asset.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1]);
-assert.equal(scripts.length, 3);
+assert.equal(scripts.length, 5);
+// Bundled copies must match the independently tested Web sync sources byte for byte.
+const gitBlob = source => createHash('sha1').update('blob '+Buffer.byteLength(source)+'\0').update(source).digest('hex');
+assert.equal(gitBlob(scripts[2]), '301fa64b3615cdfd8fd8cadb22847b8039d0a6e8');
+assert.equal(gitBlob(scripts[3]), 'ac08ae49196004e1a20d8fcc8efd7ca8c1ecac02');
 for (const source of scripts) new Script(source);
 const context = {module: {exports: {}}};
 runInNewContext(scripts[1], context);

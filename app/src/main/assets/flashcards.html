@@ -7,6 +7,7 @@
 :root{color-scheme:light;--bg:#eff5f1;--panel:#ffffff;--ink:#263e34;--muted:#5e7165;--green:#4d6e59;--soft:#d9f0e5;--review:#fbe2db}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}main{max-width:680px;margin:auto;padding:16px 18px calc(22px + env(safe-area-inset-bottom))}h1{font-size:24px;margin:0}h2{font-size:20px}p{margin:8px 0}button,input,select{font:inherit;color:inherit}button,input,select{border:0;border-radius:22px;min-height:52px;padding:12px 18px;background:var(--soft)}button{cursor:pointer;touch-action:manipulation}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #7b957e;outline-offset:3px}button:disabled{opacity:.42;cursor:default}button.primary{background:var(--green);color:#fff}button.review{background:var(--review)}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.row>*{min-width:0}.grow{flex:1}.quiet{color:var(--muted);font-size:14px}.panel{background:var(--panel);border-radius:28px;padding:18px;margin:14px 0}.stack{display:grid;gap:12px}.wide{width:100%}label{display:block}.check{display:flex;gap:10px;align-items:center;min-height:48px}.check input{min-height:auto;width:22px;height:22px;padding:0;accent-color:var(--green)}[hidden]{display:none!important}#status{min-height:24px;overflow-wrap:anywhere}#status.error{color:#794230}#card{position:relative;isolation:isolate;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;width:100%;min-height:48dvh;padding:30px 16px 88px;background:var(--panel);border-radius:36px;text-align:center;touch-action:pan-y;user-select:none}#species{font-size:clamp(24px,6vw,34px);font-weight:650;margin-bottom:26px}#moveLine{font-size:clamp(18px,4.8vw,24px);display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap}#answer{font-size:clamp(20px,6vw,36px);font-weight:650;margin-top:30px;letter-spacing:0;white-space:nowrap}#hint{margin-top:26px;color:var(--muted);font-size:14px}#card>span{position:relative;z-index:1;pointer-events:none}#reveal{position:absolute;inset:0;width:100%;height:100%;z-index:2;background:transparent;border-radius:36px}#grades{position:absolute;inset:0;display:flex}#grades button{flex:1;width:50%;min-width:0;border-radius:0;padding:16px;display:flex;align-items:flex-end;justify-content:center;font-size:18px;color:var(--ink)}#grades #again{background:linear-gradient(to top,var(--review) 0 72px,transparent 72px)}#grades #correct{background:linear-gradient(to top,var(--soft) 0 72px,transparent 72px)}#grades button:disabled{opacity:1}#grades button:focus-visible{outline-offset:-5px}#study{min-height:85dvh;display:flex;flex-direction:column}#study .spacer{flex:1;min-height:12px}#editor{padding-bottom:20px}#results{max-height:270px;overflow:auto;display:grid;gap:6px}#results button{text-align:left}.moves{max-height:240px;overflow:auto}.entries{max-height:380px;overflow:auto}.entry{display:flex;align-items:center;gap:10px;margin-bottom:8px}.entry span{flex:1;font-size:14px}.chips button[aria-pressed=true]{background:var(--green);color:white}details summary{cursor:pointer;min-height:48px;padding:10px 0}#login input{width:100%;background:#fff}#notifications{font-size:14px}.top{margin-bottom:16px}#undo{min-width:110px}#sessionInfo{font-size:14px}#completed{min-height:48dvh;display:flex;flex-direction:column;justify-content:center;gap:18px;text-align:center}#completed button{min-height:64px}#turnAnswers{display:grid;gap:6px;margin-top:16px;width:100%;font-size:14px}.turn-row{display:flex;justify-content:center;gap:12px;flex-wrap:wrap}#turnAnswers small{color:var(--muted);font-size:12px}#sequenceOptions{display:grid;gap:8px;grid-template-columns:repeat(2,minmax(0,1fr))}#sequenceOptions select{width:100%;padding:10px;font-size:14px}#charged{overflow-wrap:anywhere;max-width:100%}#status[data-grade]{border-radius:18px;padding:12px}#status[data-grade="correct"]{background:var(--soft)}#status[data-grade="again"]{background:var(--review)}
 @media(max-height:720px){#card{padding:20px 12px 84px}#species{margin-bottom:14px;font-size:24px}#moveLine{font-size:17px;gap:8px}#answer{margin-top:20px}#turnAnswers{gap:4px;margin-top:12px}}
 #completed{gap:12px;justify-content:flex-start}#completed h2{margin:0}.resultStats{background:var(--panel);border-radius:20px;padding:10px}.nextStudy{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.nextStudy button{padding:8px;line-height:1.3}.nextStudy button:only-child{grid-column:1/-1}#completed details{border-top:1px solid #ccd9d1}#completed details button,#homeReplay{width:100%}#reason{align-self:center;margin:8px 0}.nextStudy:has(button[hidden]+button[hidden]){display:none}
+#syncPanel #restore{max-width:100%}
 </style></head><body><main>
 <div class="row top"><h1 class="grow">技カウント</h1><button id="homeBtn" hidden>デッキへ</button></div>
 <p id="status" class="quiet" role="status" aria-live="polite"></p>
@@ -16,8 +17,20 @@
  <button id="start" class="primary wide">はじめる</button><button id="resume" hidden>中断した学習を再開</button><details><summary>その他の出題方法</summary><p class="quiet">デッキ全体から選んだ上限まで。</p><button id="homeReplay" type="button">全問シャッフル（正解済みを含む）</button></details>
  <p class="quiet">期限が来た問題・苦手な問題から出題します。答えは通常技の回数、初回のエネルギーは0です。</p></div>
  <div class="row"><button id="edit" class="grow">デッキを編集</button><button id="create" class="grow">デッキを作る</button></div>
- <details class="panel"><summary>同期・復習通知</summary>
+ <details class="panel" id="syncPanel"><summary>同期・復習通知</summary>
   <button id="sync" class="wide">メタ・ランキングを更新</button><p id="syncInfo" class="quiet"></p>
+  <section aria-labelledby="progressSyncTitle">
+   <h3 id="progressSyncTitle">Webとアプリの学習データ</h3>
+   <p id="progressSyncStatus" role="status" class="quiet"></p>
+   <button id="progressEnable" type="button">学習データの同期を開始</button>
+   <button id="progressSyncNow" type="button" hidden>今すぐ同期</button>
+   <button id="progressPause" type="button" hidden>この端末の同期を停止</button>
+   <button id="progressPairWeb" type="button">Android用の接続コードを発行</button>
+   <input id="progressPairOutput" class="wide" aria-label="Android用の接続コード" readonly hidden>
+   <div id="progressPairReader" hidden><p class="quiet">Webの技カードで発行した5分間有効なコードを使います。カスタムメタの接続キーとは別です。</p><label for="progressPairInput">Webで発行した接続コード</label><input id="progressPairInput" class="wide" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="text"><button id="progressPairGo" type="button">接続して学習データを同期</button></div>
+   <button id="progressDevices" type="button">Androidの接続を確認</button><div id="progressLinkedList"></div>
+   <div id="progressConflictList"></div>
+  </section>
   <div id="login"><p class="quiet">カスタムメタとの同期は、厳選アプリと同じ接続キーで接続します。</p><input id="key" type="password" autocomplete="off" placeholder="接続キー" aria-label="接続キー"><button id="connect" class="wide">接続して同期</button></div>
   <div id="notifications"><label class="check"><input type="checkbox" id="notify">復習日に通知する</label><label>通知する時間 <select id="hour"><option value="9">9時</option><option value="12">12時</option><option value="18">18時</option><option value="21">21時</option></select></label><p id="notifyInfo" class="quiet"></p></div>
   <button id="export" class="wide">学習データを書き出す</button><label class="quiet">バックアップから復元 <input id="restore" type="file" accept="application/json,.json"></label>
@@ -243,16 +256,385 @@
   }
   return {DAY,key,studyKey,sequence,sequenceCounts,answer,relativeCounts,counts,afterHeavy,alternatives,deduplicate,shuffle,cards,deckCards,signature,stateFor,reviewState,review,planStudy,select,retryMissed,dueInfo,mergeDecks,gradeSession,sessionResult};
 });
+</script><script>/* Transport-independent, persisted flashcard outbox. No device-clock ordering. */
+(function(root,factory){
+ const api=factory(); if(typeof module==='object'&&module.exports)module.exports=api;else root.FlashcardsSync=api;
+})(globalThis,()=>{
+ 'use strict';
+ const copy=x=>structuredClone(x), rev=x=>Number.isSafeInteger(x)&&x>=0;
+ const bytesOf=x=>new TextEncoder().encode(JSON.stringify(x)).byteLength;
+ const atom='[A-Za-z0-9_-]{1,100}', cardID=new RegExp('^'+atom+'\\|'+atom+'\\|(?:'+atom+'|sequence:'+atom+'(?:>'+atom+'){3})$'), deckID=/^custom:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+ const data=x=>x.delete===true?{delete:true}:{value:copy(x.value)};
+ function key(x){
+  if(!['review','deck'].includes(x?.kind)||typeof x.id!=='string'||!x.id||x.id.length>768||/[\x00-\x1f]/.test(x.id))throw Error('invalid entity');
+  return x.kind+':'+x.id;
+ }
+ function wire(x,base_rev,op_id){return {kind:x.kind,id:x.id,base_rev,op_id,...data(x)};}
+ function fresh(){return {cursor:0,known:{},pending:{},conflicts:{},blocked:{}};}
+ function put(next,item,opId){
+  const k=key(item),local={kind:item.kind,id:item.id,...data(item)},p=next.pending[k];
+  if(next.blocked?.[k])delete next.blocked[k];
+  if(next.conflicts[k])next.conflicts[k].local=local;
+  else if(p){
+   if(!p.sent){
+    if(local.delete&&!p.wire.base_rev)delete next.pending[k];
+    else next.pending[k]={wire:wire(local,p.wire.base_rev,opId),sent:false};
+   }else next.pending[k]={...p,next:{local,opId}};
+  }else if(!local.delete||next.known[k]?.rev)next.pending[k]={wire:wire(local,next.known[k]?.rev||0,opId),sent:false};
+  return next;
+ }
+ function enqueue(state,item,opId){return put(copy(state),item,opId);}
+ function enqueueMany(state,items,nextId){
+  const next=copy(state);for(const item of items)put(next,item,nextId());return next;
+ }
+ function block(next,item,reason){
+  const k=key(item),p=next.pending[k];
+  if(!p||p.wire.op_id!==item.op_id)return next;
+  (next.blocked ||= {})[k]={local:p.next?.local||{kind:item.kind,id:item.id,...data(item)},reason};
+  delete next.pending[k];
+  return next;
+ }
+ function quarantine(state,item,reason){return block(copy(state),item,reason);}
+ function prepare(state,limit=24){
+  let next=copy(state),changes=[],bytes=160;
+  const candidates=Object.keys(next.pending);
+  for(const k of candidates){
+   const p=next.pending[k],w=p.wire;
+   const badId=!(w.kind==='deck'?deckID:cardID).test(w.id);
+   const tooLarge=!w.delete&&bytesOf(w.value)>512*1024;
+   if(badId||tooLarge){
+    // A sent receipt must still be retried unchanged; the server adjudicates.
+    if(!p.sent){block(next,w,tooLarge?'size':'shape');continue;}
+   }
+   const n=bytesOf(w)+1;
+   if(changes.length>=limit||bytes+n>2000000)break;
+   changes.push(copy(w));bytes+=n;p.sent=true;
+  }
+  return {state:next,request:{since:state.cursor,changes}};
+ }
+ function consume(state,result,request){
+  if(result.cursor<state.cursor)return {state,writes:[]};
+  if(!rev(result.cursor)||!rev(result.revision)||result.cursor>result.revision||typeof result.more!=='boolean'||
+     ![result.changes,result.accepted,result.conflicts].every(Array.isArray))throw Error('invalid response');
+  const next=copy(state),current=new Map(),sent=new Set(request.changes.map(x=>x.op_id)),writes=new Map();
+  for(const [k,p] of Object.entries(next.pending))current.set(p.wire.op_id,k);
+  let previous=request.since;
+  for(const row of result.changes){
+   const k=key(row);
+   if(!rev(row.rev)||row.rev<=previous||row.rev>result.cursor||((row.delete===true)===Object.hasOwn(row,'value')))throw Error('invalid delta');
+   previous=row.rev;
+   if((next.known[k]?.rev||0)>=row.rev)continue;
+   next.known[k]={rev:row.rev,...data(row)};
+   if(!next.pending[k]&&!next.conflicts[k]&&!next.blocked?.[k])writes.set(k,copy(row));
+  }
+  const seen=new Set();
+  const validate=(r,n)=>{
+   if(!sent.has(r.op_id)||seen.has(r.op_id)||!rev(n)||n>result.revision)throw Error('invalid receipt');
+   seen.add(r.op_id);return current.get(r.op_id);
+  };
+  for(const a of result.accepted){
+   const k=validate(a,a.rev);if(!k)continue;
+   const p=next.pending[k], remote=next.known[k];
+   if(!remote||remote.rev<a.rev)next.known[k]={rev:a.rev,...data(p.wire)};
+   delete next.pending[k];
+   if(p.next) next.pending[k]={wire:wire(p.next.local,a.rev,p.next.opId),sent:false};
+   else if(remote?.rev>a.rev)writes.set(k,{kind:p.wire.kind,id:p.wire.id,...copy(remote)});
+  }
+  for(const c of result.conflicts){
+   const k=validate(c,c.current_rev);if(!k)continue;
+   const p=next.pending[k];
+   if(k!==key(c))throw Error('invalid conflict');
+   next.conflicts[k]={local:p.next?.local||{kind:c.kind,id:c.id,...data(p.wire)},reported_rev:c.current_rev};
+   delete next.pending[k];
+  }
+  if(seen.size!==sent.size)throw Error('incomplete receipts');
+  next.cursor=result.cursor;
+  return {state:next,writes:[...writes.values()]};
+ }
+ function resolve(state,k,choice,knownRev,opId){
+  const next=copy(state), c=next.conflicts[k], known=next.known[k];
+  if(!c||!known||known.rev!==knownRev||known.rev<c.reported_rev)throw Error('refresh first');
+  const {kind,id}=c.local;
+  delete next.conflicts[k];
+  if(choice==='remote')return {state:next,writes:[{kind,id,...copy(known)}]};
+  if(choice!=='local')throw Error('unknown choice');
+  next.pending[k]={wire:wire(c.local,knownRev,opId),sent:false};
+  return {state:next,writes:[]};
+ }
+ return {fresh,enqueue,enqueueMany,prepare,consume,resolve,quarantine};
+});
+</script><script>/* Private study sync. Same persistent contract in Web and the bundled reader. */
+(function (root) {
+ 'use strict';
+ const S=root.FlashcardsSync,K='studySyncV1',RAND=()=>crypto.randomUUID();
+ function setup(o){
+  const el=id=>document.getElementById(id), native=root.FlashcardAndroid;
+  const callbacks=new Map(); let serial=0, running=false, nativeLink=null;
+  const scopeOK=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+  root.__readerFlashcardProgressResult=(id,json)=>{
+   const p=callbacks.get(id);if(!p)return;callbacks.delete(id);clearTimeout(p.timer);
+   try{const r=JSON.parse(json);if(!r?.ok){const e=Error(r?.status===401?'再接続してください。':'Androidとの接続に失敗しました。');e.status=r?.status;throw e;}p.ok(r.value);}
+   catch(e){p.fail(e);}
+  };
+  function device(method,...args){
+   return new Promise((ok,fail)=>{
+    if(typeof native?.[method]!=='function')return fail(Error('このAPKは学習同期に未対応です。'));
+    const id=++serial;
+    const timer=setTimeout(()=>{callbacks.delete(id);fail(Error('応答を確認できません。端末に学習データは残っています。'));},17000);
+    callbacks.set(id,{ok,fail,timer});
+    try{native[method](id,...args);}catch(e){clearTimeout(timer);callbacks.delete(id);fail(Error('同期を開始できません。'));}
+   });
+  }
+  async function request(b){
+   if(native){if(b.op==='sync')return device('syncProgress',JSON.stringify(b));throw Error('この操作はWebで行います。');}
+   const r=await fetch('/app-api/flashcards-progress-web',{method:'POST',credentials:'same-origin',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(b),signal:AbortSignal.timeout(15000),cache:'no-store'});
+   if(r.status===401)throw Error('厳選アプリに接続し直してください。学習データは残っています。');
+   if(r.status===409)throw Error('同期の版・接続状態を確認してください。学習データは残っています。');
+   if(!r.ok){const e=Error('学習データを同期できません。端末に記録は残っています。');e.status=r.status;throw e;}
+   return r.json();
+  }
+  function info(t){if(el('progressSyncStatus'))el('progressSyncStatus').textContent=t;}
+  function change(stores,fn){
+   return new Promise((ok,fail)=>{
+    const tx=o.db.transaction(stores,'readwrite');
+    let outcome, error;
+    tx.oncomplete=()=>ok(outcome);
+    tx.onabort=()=>fail(error||tx.error||Error('学習データを保存できません。'));
+    const kv=tx.objectStore('kv'), q=kv.get(K);
+    q.onsuccess=()=>{try{outcome=fn(tx,kv,q.result);}catch(e){error=e;tx.abort();}};
+   });
+  }
+  function queue(tx,items){
+   if(!items.length)return;
+   const kv=tx.objectStore('kv'), q=kv.get(K);
+   q.onsuccess=()=>{
+    try{
+     const c=q.result;if(!c)return;
+     c.state=S.enqueueMany(c.state,items,RAND);
+     kv.put(c,K);
+    }catch{tx.abort();}
+   };
+  }
+  function guardWrite(tx,checks,apply){
+   if(!checks.length){apply();return;}
+   let left=checks.length;
+   for(const [s,k,expected,compare] of checks){
+    const req=tx.objectStore(s).get(k);
+    req.onsuccess=()=>{
+     try{
+      const got=req.result??null;
+      if(compare?!compare(got,expected??null):JSON.stringify(got)!==JSON.stringify(expected??null)){
+       tx.abort();return;
+      }
+      if(--left===0)apply();
+     }catch{try{tx.abort();}catch{}}
+    };
+   }
+  }
+  function writeRows(tx,kv,writes,storedDecks){
+   const reviews=tx.objectStore('reviews'), decks=new Map(storedDecks.map(d=>[d.id,d]));
+   let updated=false;
+   for(const row of writes){
+    if(row.kind==='review'){
+     if(row.delete)reviews.delete(row.id);else reviews.put(row.value,row.id);
+    }else{
+     if(row.delete)decks.delete(row.id);else decks.set(row.id,row.value);
+     updated=true;
+    }
+   }
+   if(updated)kv.put([...decks.values()],'decks');
+  }
+  function withDecks(tx,kv,writes){
+   if(!writes.length)return;
+   const undo=kv.get('undo');undo.onsuccess=()=>{if(writes.some(row=>row.kind==='review'&&row.id===undo.result?.id))kv.put(null,'undo');};
+   const req=kv.get('decks');req.onsuccess=()=>{try{writeRows(tx,kv,writes,req.result||[]);}catch{tx.abort();}};
+  }
+  async function refresh(){
+   const c=await o.read('kv',K), on=c?.active===true;
+   if(native&&nativeLink===null){try{nativeLink=await device('progressConnection');}catch{nativeLink={connected:false};}}
+   const linkOK=!native||(nativeLink?.connected===true&&scopeOK(nativeLink.scope)&&nativeLink.scope===c?.scope);
+   el('progressEnable').hidden=on||!!native;
+   el('progressPairWeb').hidden=!!native;
+   el('progressPairReader').hidden=!native||linkOK;
+   el('progressDevices').hidden=!!native;
+   el('progressSyncNow').hidden=!on||!linkOK;
+   el('progressPause').hidden=!on;
+   if(on&&!linkOK){info('学習記録は端末に保存しています。同じアカウントに再接続してください。');}
+   else if(!on){info('端末に保存中。Webとアプリを接続すると、学習履歴と自作デッキが同期されます。');}
+   else{
+    const date=c.last?new Date(c.last).toLocaleString('ja-JP'):'まだ同期していません';
+    info('最終同期：'+date+' ｜ 未送信 '+Object.keys(c.state.pending).length+'件'+(Object.keys(c.state.blocked||{}).length?' ｜ 端末に保留 '+Object.keys(c.state.blocked).length+'件':''));
+   }
+   const list=el('progressConflictList');list.replaceChildren();
+   for(const entry of Object.values(c?.state?.blocked||{})){
+    const notice=document.createElement('p');
+    notice.textContent='端末に保存したまま保留：'+o.label(entry.local)+(entry.reason==='size'?'（容量上限）':'（形式を確認）');
+    list.append(notice);
+   }
+   const summary=x=>{
+    if(x?.delete)return '記録なし';
+    const v=x?.value;
+    if(!v)return '読み込み待ち';
+    if(v.source==='custom')return v.name+'（登録 '+((v.rows?.length||0)+(v.extra?.length||0))+'行）';
+    const grade=typeof v.lastCorrect==='boolean'?(v.lastCorrect?'直近は正解':'直近は見直し'):'直近の結果は不明';
+    return grade+'、回答 '+v.seen+'回、次の復習 '+(v.due?new Date(v.due).toLocaleString('ja-JP'):'未設定');
+   };
+   for(const [k,conflict] of Object.entries(c?.state?.conflicts||{})){
+    const remote=c.state.known[k];
+    const row=document.createElement('div'),title=document.createElement('p');
+    title.textContent='確認が必要：'+o.label(conflict.local);
+    const detail=document.createElement('p');detail.textContent='この端末：'+summary(conflict.local)+' ／ 共有側：'+summary(remote);
+    row.append(title,detail);
+    if(remote&&remote.rev>=conflict.reported_rev){
+     for(const [choice,label] of [['local','この端末の記録を使う'],['remote','共有側の記録を使う']]){
+      const b=document.createElement('button');b.type='button';b.textContent=label;
+      b.onclick=async()=>{
+       if(running||!o.canApply()||(o.beginApply&&o.beginApply()!==true))return;
+       let changed=false;
+       try{
+        await change(['kv','reviews'],(tx,kv,z)=>{
+         if(!z?.active)throw Error('sync paused');
+         const value=S.resolve(z.state,k,choice,remote.rev,RAND());
+         kv.put({...z,state:value.state},K);withDecks(tx,kv,value.writes);
+        });
+        changed=true;await o.onApply();
+       }catch{info('記録が更新されました。同期してから確認してください。');}
+       finally{o.endApply?.();}
+       if(changed){await refresh();await run(true);}
+      };row.append(b);
+     }
+    }
+    list.append(row);
+   }
+   return c;
+  }
+  async function enable(scope){
+   if(!native)scope=(await request({op:'list'})).scope;
+   if(!scopeOK(scope))throw Error('接続先を確認できません。学習データは残っています。');
+   // Read the existing two stores in the same transaction as initial outbox;
+   // no destructive migration and actor identification remains server-side.
+   await change(['kv','reviews'],(tx,kv,c)=>{
+    if(c){if(c.scope!==scope)throw Error('前回と異なる接続先です。学習データは送信していません。');kv.put({...c,active:true},K);return;}
+    const reviews=tx.objectStore('reviews').getAll(),decks=kv.get('decks');
+    const seed=()=>{
+     if(reviews.readyState!=='done'||decks.readyState!=='done')return;
+     try{
+      let state=S.fresh();
+      // A fresh seed can be large; mutate this brand-new state linearly.
+      for(const r of (reviews.result||[]))state.pending['review:'+r.id]={wire:{kind:'review',id:r.id,base_rev:0,op_id:RAND(),value:r},sent:false};
+      for(const d of (decks.result||[]))if(d.source==='custom')state.pending['deck:'+d.id]={wire:{kind:'deck',id:d.id,base_rev:0,op_id:RAND(),value:d},sent:false};
+      kv.put({active:true,scope,state,last:null},K);
+     }catch{tx.abort();}
+    };
+    reviews.onsuccess=decks.onsuccess=seed;
+   });
+   await refresh();await run(true);
+  }
+  async function run(explicit=false){
+   if(running||!o.canApply())return;
+   running=true;
+   try{
+    for(let pass=0;pass<(explicit?8:2);pass++){
+     if(!o.canApply())break;
+     if(native&&(!nativeLink?.connected||!scopeOK(nativeLink.scope)))break;
+     const packet=await change(['kv'],(_tx,kv,c)=>{
+      if(!c?.active)return null;
+      if(!scopeOK(c.scope)||(native&&c.scope!==nativeLink.scope))throw Error('接続先が異なるため同期は停止しました。');
+      const p=S.prepare(c.state,c.single?1:24);kv.put({...c,state:p.state},K);
+      return {request:p.request,scope:c.scope};
+     });
+     if(!packet)break;
+     const batch=packet.request;
+     let result;
+     try{result=await request({op:'sync',scope:packet.scope,...batch});}
+     catch(e){
+      // Server validation is atomic. Only a single rejected operation can be
+      // quarantined, never an entire rejected batch or a rate/network error.
+      if((e.status!==400&&e.status!==413)||!batch.changes.length||!o.canApply())throw e;
+      await change(['kv'],(_tx,kv,c)=>{
+       if(!c?.active||c.scope!==packet.scope)return;
+       if(batch.changes.length===1)c.state=S.quarantine(c.state,batch.changes[0],e.status===413?'size':'shape');
+       c.single=true;kv.put(c,K);
+      });
+      continue;
+     }
+     if(!o.canApply()||(o.beginApply&&o.beginApply()!==true))break; // Retry idempotently after study.
+     let more;
+     try{more=await change(['kv','reviews'],(tx,kv,c)=>{
+      if(!c?.active||c.scope!==packet.scope)return false;
+      const x=S.consume(c.state,result,batch);
+      kv.put({...c,last:Date.now(),single:c.single&&Object.keys(x.state.pending).length>0,state:x.state},K);
+      withDecks(tx,kv,x.writes);
+      return result.more||Object.keys(x.state.pending).length>0;
+     });
+     await o.onApply();
+     }finally{o.endApply?.();}
+     if(!more)break;
+    }
+    await refresh();
+   }catch(e){if(native){nativeLink=null;await refresh().catch(()=>{});}info(e.message||'同期に失敗しました。学習データは残っています。');}
+   finally{running=false;}
+  }
+  function guard(fn){return async()=>{try{await fn();}catch(e){info(e.message||'接続できませんでした。学習データは残っています。');}};}
+  el('progressEnable').onclick=guard(enable);
+  el('progressSyncNow').onclick=()=>void run(true);
+  el('progressPause').onclick=guard(async()=>{
+   if(native){await device('disconnectProgress');nativeLink={connected:false};}
+   await change(['kv'],(_tx,kv,c)=>{if(c)kv.put({...c,active:false},K);});await refresh();
+  });
+  el('progressPairWeb').onclick=guard(async()=>{
+   const p=await request({op:'pair'});const box=el('progressPairOutput');
+   if(!/^fc1p\.[A-Za-z0-9_-]{43}$/.test(p?.pairing_code))throw Error('接続コードを取得できません。');
+   box.hidden=false;box.value=p.pairing_code;box.focus();box.select();
+   info('5分以内に、このコードを読み取りアプリの技カードへ貼り付けてください。');
+  });
+  el('progressPairGo').onclick=guard(async()=>{
+   const i=el('progressPairInput'), code=i.value.trim(); i.value='';
+   nativeLink=await device('pairProgress',code);
+   const old=await o.read('kv',K);
+   if(old&&old.scope!==nativeLink.scope){await device('disconnectProgress');nativeLink={connected:false};await refresh();throw Error('前回と異なる接続先です。学習データは送信していません。');}
+   await enable(nativeLink.scope);
+  });
+  el('progressDevices').onclick=guard(async()=>{
+   const p=await request({op:'list'});const list=el('progressLinkedList');list.replaceChildren();
+   for(const l of p.connections||[]){
+    const b=document.createElement('button');b.type='button';
+    b.textContent='Android接続を解除（期限：'+new Date(l.expires_at*1000).toLocaleDateString('ja-JP')+'）';
+    b.onclick=guard(async()=>{if(confirm('この接続だけを解除します。学習データは消しません。')){await request({op:'revoke',id:l.id});el('progressDevices').click();}});
+    list.append(b);
+   }
+   if(!list.children.length)list.textContent='接続済みのAndroidはありません。';
+  });
+  window.addEventListener('online',()=>void run(true));
+  return {queue,guard:guardWrite,refresh,run};
+ }
+ root.setupFlashcardsProgress=setup;
+})(globalThis);
 </script><script>(async function(){
 'use strict';
 const C=Flashcards,$=id=>document.getElementById(id),ORIGIN='https://pokemoniv-production.up.railway.app';
 const native=window.FlashcardAndroid;
-let refreshTimer;
-let db,catalog,decks=[],reviews={},session=null,undo=null,limit=10,revealed=false,busy=false,draft=null,editingSpecies=null,syncing=false,updated=0;
+let refreshTimer,progressSync,storedSession=null;
+let db,catalog,decks=[],reviews={},session=null,undo=null,limit=10,revealed=false,busy=false,draft=null,draftOriginal=null,editingSpecies=null,syncing=false,updated=0;
 function message(value,error=false){delete $('status').dataset.grade;$('status').textContent=value;$('status').className=error?'error':'quiet';}
 function transaction(stores,fn){return new Promise((resolve,reject)=>{const tx=db.transaction(stores,'readwrite');tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('保存できません'));fn(tx);});}
 function read(store,key){return new Promise((resolve,reject)=>{const req=db.transaction(store).objectStore(store).get(key);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
 function put(tx,key,value){tx.objectStore('kv').put(value,key);}
+function guardProgress(tx,checks,apply){if(progressSync?.guard)progressSync.guard(tx,checks,apply);else apply();}
+function withLatestDecks(tx,apply){
+ const req=tx.objectStore('kv').get('decks');
+ req.onsuccess=()=>{try{apply(Array.isArray(req.result)?req.result:[]);}catch{tx.abort();}};
+}
+function keepLatestCustom(stored,presets){
+ const local=new Map(stored.filter(d=>d.source==='custom').map(d=>[d.id,d]));
+ const ordered=[];
+ for(const d of presets){
+  if(d.source!=='custom')ordered.push(d);
+  else if(local.has(d.id)){ordered.push(local.get(d.id));local.delete(d.id);}
+ }
+ return ordered.concat([...local.values()]);
+}
 function show(id){clearTimeout(refreshTimer);const changed=$(id).hidden;for(const view of ['home','study','editor'])$(view).hidden=view!==id;$('homeBtn').hidden=id==='home';if(changed)window.scrollTo(0,0);}
 function moveName(id){return catalog.moves[id]?.ja||catalog.moves[id]?.name||id;}
 function questionName(c){const ids=C.sequence(c);return c.sequence?ids.map(moveName).join(' → '):moveName(c.charged);}
@@ -350,16 +732,32 @@ async function start(mode='deck',cap=limit,fromFinished=false){
   const firstResult=mode==='missed'?(old.firstResult||{answered,correct,percent,total:old.cards.length}):null;
   const next={deck:deck.id,cards,index:0,grades:[],mode,reasons,firstResult,cap};
   await transaction(['kv'],tx=>{put(tx,'session',next);put(tx,'undo',null);});
-  session=next;undo=null;revealed=false;started=true;message('');
+  session=next;storedSession=structuredClone(next);undo=null;revealed=false;started=true;message('');
  }catch(e){message('保存できません。学習は開始していません。',true);}
  finally{busy=false;if(started||fromFinished)draw();else deckInfo();}
 }
 async function grade(correct){if(busy||!revealed||!session?.cards[session.index])return;busy=true;draw();const c=session.cards[session.index],id=C.key(c),previous=reviews[id],oldSession=structuredClone(session),next=C.review(C.reviewState(c,reviews,catalog.moves),correct);
- const nextSession=C.gradeSession(session,correct);try{await transaction(['kv','reviews'],tx=>{tx.objectStore('reviews').put(next,id);put(tx,'session',nextSession);put(tx,'undo',{id,previous:previous||null,session:oldSession});});reviews[id]=next;undo={id,previous:previous||null,session:oldSession};session=nextSession;revealed=false;message(correct?'前の問題を「正解」で保存しました':'前の問題を「見直し」で保存しました');$('status').dataset.grade=correct?'correct':'again';updateNotify();}catch(e){message('保存に失敗しました。同じカードでもう一度記録してください。',true);}finally{busy=false;draw();}}
-async function undoGrade(){if(!undo||busy)return;busy=true;try{const u=undo;await transaction(['kv','reviews'],tx=>{if(u.previous)tx.objectStore('reviews').put(u.previous,u.id);else tx.objectStore('reviews').delete(u.id);put(tx,'session',u.session);put(tx,'undo',null);});if(u.previous)reviews[u.id]=u.previous;else delete reviews[u.id];session=u.session;undo=null;revealed=true;message('直前の記録を戻しました');updateNotify();}catch(e){message('記録を戻せませんでした',true);}finally{busy=false;draw();}}
-async function saveDecks(next){await transaction(['kv'],tx=>put(tx,'decks',next));decks=next;}
+ const nextSession=C.gradeSession(session,correct);try{await transaction(['kv','reviews'],tx=>guardProgress(tx,[['reviews',id,previous??null],['kv','session',storedSession],['kv','undo',undo]],
+  ()=>{tx.objectStore('reviews').put(next,id);put(tx,'session',nextSession);put(tx,'undo',{id,previous:previous||null,session:oldSession});progressSync?.queue(tx,[{kind:'review',id,value:next}]);}));reviews[id]=next;undo={id,previous:previous||null,session:oldSession};session=nextSession;storedSession=structuredClone(nextSession);revealed=false;message(correct?'前の問題を「正解」で保存しました':'前の問題を「見直し」で保存しました');$('status').dataset.grade=correct?'correct':'again';updateNotify();}catch(e){message('保存できませんでした。別の画面で学習・同期した場合は、アプリを開き直してください。',true);}finally{busy=false;draw();}}
+async function undoGrade(){if(!undo||busy)return;busy=true;try{const u=undo;await transaction(['kv','reviews'],tx=>guardProgress(tx,[['reviews',u.id,reviews[u.id]??null],['kv','session',storedSession],['kv','undo',u]],
+  ()=>{if(u.previous)tx.objectStore('reviews').put(u.previous,u.id);else tx.objectStore('reviews').delete(u.id);put(tx,'session',u.session);put(tx,'undo',null);progressSync?.queue(tx,[{kind:'review',id:u.id,...(u.previous?{value:u.previous}:{delete:true})}]);}));if(u.previous)reviews[u.id]=u.previous;else delete reviews[u.id];session=u.session;storedSession=structuredClone(u.session);undo=null;revealed=true;message('直前の記録を戻しました');updateNotify();}catch(e){message('記録を戻せませんでした。別の画面で学習・同期した場合は、アプリを開き直してください。',true);}finally{busy=false;draw();}}
+async function saveDecks(next,localDeck=null,original=null){
+ let saved;
+ await transaction(['kv'],tx=>{
+  const latest=()=>{
+   withLatestDecks(tx,stored=>{
+    saved=localDeck?stored.filter(d=>d.id!==localDeck.id).concat(localDeck):keepLatestCustom(stored,next);
+    put(tx,'decks',saved);
+    if(localDeck?.source==='custom')progressSync?.queue(tx,[{kind:'deck',id:localDeck.id,value:localDeck}]);
+   });
+  };
+  if(localDeck)guardProgress(tx,[['kv','decks',original,(all,expected)=>JSON.stringify(all?.find(d=>d.id===localDeck.id)??null)===JSON.stringify(expected)]],latest);
+  else latest();
+ });
+ decks=saved;
+}
 function populateEditor(maxVisible=80){const result=C.deckCards(draft,catalog);$('editCount').textContent=result.items.length+'枚';$('entries').replaceChildren();for(const c of result.items.slice(0,maxVisible)){const row=document.createElement('div');row.className='entry';const label=document.createElement('span');label.textContent=`${monName(c.species)} · ${moveName(c.fast)} → ${questionName(c)}`;const remove=document.createElement('button');remove.textContent='外す';remove.onclick=()=>{draft.excluded=[...new Set([...(draft.excluded||[]),C.key(c),C.key({...c,species:c.species.endsWith('_shadow')?c.species.replace(/_shadow$/,''):c.species+'_shadow'})])];populateEditor();};row.append(label,remove);$('entries').append(row);}if(result.items.length>maxVisible){const more=document.createElement('button');more.textContent=`さらに表示（残り${result.items.length-maxVisible}枚）`;more.onclick=()=>populateEditor(maxVisible+80);$('entries').append(more);}}
-function edit(create){draft=create?{id:'custom:'+crypto.randomUUID(),name:'新しいデッキ',source:'custom',rows:[],extra:[],excluded:[]}:structuredClone(currentDeck());if(!draft)return;
+function edit(create){if(busy)return;draftOriginal=create?null:structuredClone(currentDeck()??null);draft=create?{id:'custom:'+crypto.randomUUID(),name:'新しいデッキ',source:'custom',rows:[],extra:[],excluded:[]}:structuredClone(currentDeck());if(!draft)return;
  $('deckName').value=draft.name;$('deckName').disabled=draft.source!=='custom';$('search').value='';$('moveEditor').hidden=true;$('results').replaceChildren();$('source').replaceChildren();for(const l of catalog.leagues){const o=document.createElement('option');o.value=l.id;o.textContent=l.name;$('source').append(o);}show('editor');populateEditor();}
 function chooseSpecies(id){editingSpecies=id;$('moveEditor').hidden=false;$('editingSpecies').textContent=monName(id);const p=catalog.species[id],active=C.deckCards(draft,catalog).items.filter(c=>c.species===id);
  for(const [kind,elem] of [['fast','fastOptions'],['charged','chargedOptions']]){$(elem).replaceChildren();const selected=new Set(active.map(c=>c[kind]));if(!selected.size){const def=(catalog.leagues.find(l=>l.id===$('source').value)?.rows||[]).find(r=>r.species===id);for(const m of def?.[kind]||p[kind].slice(0,kind==='fast'?1:2))selected.add(m);}
@@ -374,7 +772,9 @@ function search(){const q=$('search').value.trim().normalize('NFKC').toLocaleLow
  for(const [id,p] of Object.entries(catalog.species)){if(!allowed.has(id)||![id,p.ja,p.name,...p.aliases||[]].join(' ').normalize('NFKC').toLocaleLowerCase().includes(q))continue;const b=document.createElement('button');b.textContent=`${p.ja||p.name} · ${p.name}`;b.onclick=()=>chooseSpecies(id);$('results').append(b);if(++count>=40)break;}}
 async function api(path,args){const headers={'Content-Type':'application/json'};const key=$('key').value.trim();if(key)headers.Authorization='Bearer '+key;const response=await fetch(path,{method:'POST',headers,body:JSON.stringify(args),credentials:'same-origin',signal:AbortSignal.timeout(12000)});if(!response.ok)throw Error(response.status===401?'接続キーを確認してください':'同期できませんでした');return response.json();}
 async function sync(force=false){if(syncing||session?.index<session?.cards.length)return;syncing=true;try{
- const last=await read('kv','catalogChecked');if(force||!last||Date.now()-last>86400000){const response=await fetch('/reader-api/v1/flashcards',{headers:{'If-None-Match':'"'+catalog.revision+'"'},signal:AbortSignal.timeout(12000)});if(response.status!==304){if(!response.ok)throw Error('ランキングを更新できませんでした');const next=await response.json();validateCatalog(next);catalog=next;decks=C.mergeDecks(decks,catalog.decks);await transaction(['kv'],tx=>{put(tx,'catalog',catalog);put(tx,'decks',decks);});}await transaction(['kv'],tx=>put(tx,'catalogChecked',Date.now()));}
+ const last=await read('kv','catalogChecked');if(force||!last||Date.now()-last>86400000){const response=await fetch('/reader-api/v1/flashcards',{headers:{'If-None-Match':'"'+catalog.revision+'"'},signal:AbortSignal.timeout(12000)});if(response.status!==304){if(!response.ok)throw Error('ランキングを更新できませんでした');const next=await response.json();validateCatalog(next);catalog=next;let merged;await transaction(['kv'],tx=>withLatestDecks(tx,stored=>{
+ merged=C.mergeDecks(stored,catalog.decks);put(tx,'catalog',catalog);put(tx,'decks',merged);
+}));decks=merged;}await transaction(['kv'],tx=>put(tx,'catalogChecked',Date.now()));}
  try{const data=await api('/app-api/flashcards',{});const privateIds=new Set(data.decks.map(d=>d.id));decks=decks.filter(d=>d.source!=='meta'||privateIds.has(d.id));decks=C.mergeDecks(decks,data.decks);await saveDecks(decks);$('login').hidden=true;$('syncInfo').textContent=`ランキング：${catalog.retrieved}／カスタムメタも同期済み。`+(data.augmentation?.running?'技構成の自動評価中です。':'');const failed=data.augmentation?.jobs?.find(j=>j.state==='failed');if(failed)$('syncInfo').textContent+='自動評価を完了できなかったメタがあります：'+failed.error;}catch(e){$('login').hidden=false;$('syncInfo').textContent=`ランキング：${catalog.retrieved}。カスタムメタは接続後に同期します。`;}
  updated=Date.now();await transaction(['kv'],tx=>put(tx,'updated',updated));if(!$('home').hidden)home();if(force)message('更新しました');
  }catch(e){message('保存済みデッキで利用できます。'+e.message,true);}finally{syncing=false;}}
@@ -386,9 +786,47 @@ try{db=await new Promise((resolve,reject)=>{const req=indexedDB.open('pokemon-mo
  // Older saved catalogs lack move durations. Fill only metadata from bundled source;
  // preserve their energy values and the user's private decks and review records.
  for(const [id,move] of Object.entries(catalog.moves))if(!move.turns&&window.FLASHCARD_BOOTSTRAP.moves[id]?.turns)move.turns=window.FLASHCARD_BOOTSTRAP.moves[id].turns;
-decks=C.mergeDecks(await read('kv','decks')||[],catalog.decks);session=await read('kv','session')||null;if(session){const d=decks.find(d=>d.id===session.deck);if(d){const contexts=new Map(C.deckCards(d,catalog).items.map(c=>[C.key(c),c]));session.cards=session.cards.map(c=>contexts.get(C.key(c))||contexts.get(C.key({...c,species:c.species.replace(/_shadow$/,'')}))||c);}}undo=await read('kv','undo')||null;
+decks=C.mergeDecks(await read('kv','decks')||[],catalog.decks);session=await read('kv','session')||null;storedSession=structuredClone(session);if(session){const d=decks.find(d=>d.id===session.deck);if(d){const contexts=new Map(C.deckCards(d,catalog).items.map(c=>[C.key(c),c]));session.cards=session.cards.map(c=>contexts.get(C.key(c))||contexts.get(C.key({...c,species:c.species.replace(/_shadow$/,'')}))||c);}}undo=await read('kv','undo')||null;
  const all=await new Promise((resolve,reject)=>{const r=db.transaction('reviews').objectStore('reviews').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});reviews=Object.fromEntries(all.map(r=>[r.id,r]));await saveDecks(decks);
- $('deck').onchange=deckInfo;$('start').onclick=()=>start();$('replay').onclick=()=>start('all',session.cap||limit,true);$('homeReplay').onclick=()=>start('all');$('retryMissed').onclick=()=>start('missed',session.cap||30,true);for(const cap of [10,30])$('next'+cap).onclick=()=>start('deck',cap,true);$('finishHome').onclick=()=>{if(busy)return;home();sync();};$('resume').onclick=()=>{if(busy)return;revealed=false;draw();};$('homeBtn').onclick=()=>{if(busy)return;if(!$('editor').hidden){draft=null;home();return;}home();sync();};
+ const canApplyProgress=()=>!busy&&!syncing&&!document.hidden&&!$('home').hidden;
+ if(typeof native?.progressConnection==='function'&&typeof setupFlashcardsProgress==='function'){
+  progressSync=setupFlashcardsProgress({
+   db,read,canApply:canApplyProgress,
+   beginApply:()=>{if(!canApplyProgress())return false;busy=true;return true;},
+   endApply:()=>{busy=false;},
+   label:item=>item.kind==='deck'?(item.value?.name||'自作デッキ'):(monName(item.id.split('|')[0])+'の復習記録'),
+   onApply:async()=>{
+    const state=await new Promise((resolve,reject)=>{
+     const tx=db.transaction(['kv','reviews']), r=tx.objectStore('reviews').getAll(),kv=tx.objectStore('kv'),
+           d=kv.get('decks'), u=kv.get('undo');
+     tx.oncomplete=()=>resolve([r.result,d.result,u.result]);
+     tx.onerror=tx.onabort=()=>reject(tx.error||Error('学習記録を読み直せません。'));
+    });
+    reviews=Object.fromEntries(state[0].map(x=>[x.id,x]));
+    if(Array.isArray(state[1]))decks=state[1];
+    undo=state[2]||null;
+    if(!$('home').hidden){const keep=$('deck').value;home();if(decks.some(d=>d.id===keep))$('deck').value=keep;deckInfo();}
+    updateNotify();
+   }
+  });
+  const pairButton=$('progressPairGo'), pair=pairButton.onclick;
+  pairButton.onclick=async event=>{
+   if(pairButton.disabled||!canApplyProgress())return;
+   pairButton.disabled=true;
+   try{
+    const enrollment=await read('kv','studySyncV1');
+    if(!canApplyProgress())return;
+    if(!enrollment&&!confirm('この端末の学習履歴と自作デッキをWebと共有しますか？ 端末に保存した記録は消えません。'))return;
+    await pair(event);
+   }catch{$('progressSyncStatus').textContent='接続できませんでした。学習データは端末に残っています。';}
+   finally{pairButton.disabled=false;}
+  };
+ }else{
+  for(const id of ['progressEnable','progressPairWeb','progressDevices'])$(id).hidden=true;
+  $('progressSyncStatus').textContent='このAPKでは学習同期を利用できません。記録は端末に保存されます。';
+ }
+ const returnHome=()=>{home();void sync().then(()=>progressSync?.run());};
+ $('deck').onchange=deckInfo;$('start').onclick=()=>start();$('replay').onclick=()=>start('all',session.cap||limit,true);$('homeReplay').onclick=()=>start('all');$('retryMissed').onclick=()=>start('missed',session.cap||30,true);for(const cap of [10,30])$('next'+cap).onclick=()=>start('deck',cap,true);$('finishHome').onclick=()=>{if(!busy)returnHome();};$('resume').onclick=()=>{if(busy)return;revealed=false;draw();};$('homeBtn').onclick=()=>{if(busy)return;if(!$('editor').hidden){draft=null;home();return;}returnHome();};
  for(const button of document.querySelectorAll('[data-size]'))button.onclick=()=>{limit=+button.dataset.size;for(const b of document.querySelectorAll('[data-size]'))b.setAttribute('aria-pressed',String(b===button));deckInfo();};
  let suppressTap=false,down=null;
  const ignored=e=>busy||(suppressTap&&e.detail!==0);
@@ -409,12 +847,20 @@ decks=C.mergeDecks(await read('kv','decks')||[],catalog.decks);session=await rea
   const compiled=C.cards([row],catalog);if(compiled.invalid||!compiled.items.length){message('使用順の技を確認してください',true);return;}
   draft.extra.push(row);const keys=new Set(compiled.items.map(C.key));draft.excluded=(draft.excluded||[]).filter(k=>!keys.has(k));populateEditor();message('使用順を別問題に追加しました。最後に保存してください。');
  };
- $('saveDeck').onclick=async()=>{if(busy)return;busy=true;try{draft.name=$('deckName').value.trim();if(!draft.name)throw Error('デッキ名を入力してください');const next=decks.filter(d=>d.id!==draft.id).concat(draft);await saveDecks(next);home();$('deck').value=draft.id;deckInfo();message('デッキを保存しました');}catch(e){message(e.message,true);}finally{busy=false;}};
+ $('saveDeck').onclick=async()=>{if(busy)return;busy=true;try{draft.name=$('deckName').value.trim();if(!draft.name)throw Error('デッキ名を入力してください');const next=decks.filter(d=>d.id!==draft.id).concat(draft);await saveDecks(next,draft,draftOriginal);home();$('deck').value=draft.id;deckInfo();message('デッキを保存しました');}catch(e){message(e.message,true);}finally{busy=false;}};
  $('sync').onclick=()=>sync(true);$('connect').onclick=async()=>{try{await api('/app-api/session',{});$('key').value='';await sync(true);}catch(e){message(e.message,true);}};
  $('notify').onchange=updateNotify;$('hour').onchange=updateNotify;if(native){$('notify').checked=native.isEnabled();$('hour').value=String(native.notificationHour());}
  $('export').onclick=async()=>{const content=JSON.stringify({version:1,decks,reviews:Object.values(reviews)});if(native){native.exportBackup(content);return;}const url=URL.createObjectURL(new Blob([content],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='move-count-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);};
- $('restore').onchange=async()=>{try{const data=JSON.parse(await $('restore').files[0].text());validateBackup(data);if(!confirm('同じIDのデッキ・復習記録をバックアップの内容で置き換えますか？'))return;const replacements=new Map(decks.map(d=>[d.id,d]));for(const d of data.decks)replacements.set(d.id,d);const next=[...replacements.values()];await transaction(['kv','reviews'],tx=>{put(tx,'decks',next);put(tx,'session',null);put(tx,'undo',null);for(const r of data.reviews)tx.objectStore('reviews').put(r,r.id);});decks=next;for(const r of data.reviews)reviews[r.id]=r;session=null;undo=null;home();message('復元しました');}catch(e){message('復元できません。'+e.message,true);}finally{$('restore').value='';}};
- home();message('');sync();setInterval(()=>{if(!$('home').hidden)sync();},300000);
+ $('restore').onchange=async()=>{if(busy){$('restore').value='';return;}busy=true;try{const data=JSON.parse(await $('restore').files[0].text());validateBackup(data);const enrolled=!!(await read('kv','studySyncV1'));if(!confirm('同じIDのデッキ・復習記録をバックアップの内容で置き換えますか？'+(enrolled?' 取り込んだ復習記録と自作デッキも、同期が有効なときにWebへ共有されます。':' 取り込んだ内容はこの端末に保存されます。')))return;let next;await transaction(['kv','reviews'],tx=>withLatestDecks(tx,stored=>{
+ const replacements=new Map(stored.map(d=>[d.id,d]));for(const d of data.decks)replacements.set(d.id,d);next=[...replacements.values()];
+ put(tx,'decks',next);put(tx,'session',null);put(tx,'undo',null);for(const r of data.reviews)tx.objectStore('reviews').put(r,r.id);
+ if(enrolled)progressSync?.queue(tx,[...data.reviews.map(r=>({kind:'review',id:r.id,value:r})),...data.decks.filter(d=>d.source==='custom').map(d=>({kind:'deck',id:d.id,value:d}))]);
+}));decks=next;for(const r of data.reviews)reviews[r.id]=r;session=null;storedSession=null;undo=null;home();message('復元しました');}catch(e){message('復元できません。'+e.message,true);}finally{busy=false;$('restore').value='';}};
+ window.addEventListener('focus',()=>{if(!$('home').hidden)void progressSync?.run();});
+ home();message('');
+ if(progressSync)void progressSync.refresh().catch(()=>{ $('progressSyncStatus').textContent='接続を確認できません。学習データは端末に残っています。'; });
+ void sync().then(()=>progressSync?.run());
+ setInterval(()=>{if(!$('home').hidden)sync();},300000);
 }catch(e){message('学習データを開けません。保存データを消さずにアプリを開き直してください。'+e.message,true);}
 })();
 </script></body></html>
