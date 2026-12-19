@@ -16,8 +16,8 @@
  <button id="start" class="primary wide">はじめる</button><button id="resume" hidden>中断した学習を再開</button><details><summary>その他の出題方法</summary><p class="quiet">デッキ全体から選んだ上限まで。</p><button id="homeReplay" type="button">全問シャッフル（正解済みを含む）</button></details>
  <p class="quiet">期限が来た問題・苦手な問題から出題します。答えは通常技の回数、初回のエネルギーは0です。</p></div>
  <div class="row"><button id="edit" class="grow">デッキを編集</button><button id="create" class="grow">デッキを作る</button></div>
- <details class="panel"><summary>同期・復習通知</summary>
-  <button id="sync" class="wide">メタ・ランキングを更新</button><p id="syncInfo" class="quiet"></p>
+ <details class="panel" id="syncPanel"><summary>同期・復習通知</summary>
+  <button id="sync" class="wide" type="button">技・ランキングを更新</button><p id="catalogSyncStatus" class="quiet" role="status" aria-live="polite"></p><p id="syncInfo" class="quiet"></p><p id="privateSyncStatus" class="quiet" role="status" aria-live="polite"></p>
   <div id="login"><p class="quiet">カスタムメタとの同期は、厳選アプリと同じ接続キーで接続します。</p><input id="key" type="password" autocomplete="off" placeholder="接続キー" aria-label="接続キー"><button id="connect" class="wide">接続して同期</button></div>
   <div id="notifications"><label class="check"><input type="checkbox" id="notify">復習日に通知する</label><label>通知する時間 <select id="hour"><option value="9">9時</option><option value="12">12時</option><option value="18">18時</option><option value="21">21時</option></select></label><p id="notifyInfo" class="quiet"></p></div>
   <button id="export" class="wide">学習データを書き出す</button><label class="quiet">バックアップから復元 <input id="restore" type="file" accept="application/json,.json"></label>
@@ -249,6 +249,7 @@ const C=Flashcards,$=id=>document.getElementById(id),ORIGIN='https://pokemoniv-p
 const native=window.FlashcardAndroid;
 let refreshTimer;
 let db,catalog,decks=[],reviews={},session=null,undo=null,limit=10,revealed=false,busy=false,draft=null,editingSpecies=null,syncing=false,updated=0;
+let manualCatalogPending=false,manualCatalogRunning=false,privateConnecting=false;
 function message(value,error=false){delete $('status').dataset.grade;$('status').textContent=value;$('status').className=error?'error':'quiet';}
 function transaction(stores,fn){return new Promise((resolve,reject)=>{const tx=db.transaction(stores,'readwrite');tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('保存できません'));fn(tx);});}
 function read(store,key){return new Promise((resolve,reject)=>{const req=db.transaction(store).objectStore(store).get(key);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
@@ -372,17 +373,82 @@ function chooseSpecies(id){editingSpecies=id;$('moveEditor').hidden=false;$('edi
 }
 function search(){const q=$('search').value.trim().normalize('NFKC').toLocaleLowerCase();$('results').replaceChildren();if(!q)return;const league=catalog.leagues.find(l=>l.id===$('source').value),allowed=new Set(league?.rows.map(r=>r.species)||Object.keys(catalog.species));let count=0;
  for(const [id,p] of Object.entries(catalog.species)){if(!allowed.has(id)||![id,p.ja,p.name,...p.aliases||[]].join(' ').normalize('NFKC').toLocaleLowerCase().includes(q))continue;const b=document.createElement('button');b.textContent=`${p.ja||p.name} · ${p.name}`;b.onclick=()=>chooseSpecies(id);$('results').append(b);if(++count>=40)break;}}
-async function api(path,args){const headers={'Content-Type':'application/json'};const key=$('key').value.trim();if(key)headers.Authorization='Bearer '+key;const response=await fetch(path,{method:'POST',headers,body:JSON.stringify(args),credentials:'same-origin',signal:AbortSignal.timeout(12000)});if(!response.ok)throw Error(response.status===401?'接続キーを確認してください':'同期できませんでした');return response.json();}
-async function sync(force=false){if(syncing||session?.index<session?.cards.length)return;syncing=true;try{
- const last=await read('kv','catalogChecked');if(force||!last||Date.now()-last>86400000){const response=await fetch('/reader-api/v1/flashcards',{headers:{'If-None-Match':'"'+catalog.revision+'"'},signal:AbortSignal.timeout(12000)});if(response.status!==304){if(!response.ok)throw Error('ランキングを更新できませんでした');const next=await response.json();validateCatalog(next);catalog=next;decks=C.mergeDecks(decks,catalog.decks);await transaction(['kv'],tx=>{put(tx,'catalog',catalog);put(tx,'decks',decks);});}await transaction(['kv'],tx=>put(tx,'catalogChecked',Date.now()));}
- try{const data=await api('/app-api/flashcards',{});const privateIds=new Set(data.decks.map(d=>d.id));decks=decks.filter(d=>d.source!=='meta'||privateIds.has(d.id));decks=C.mergeDecks(decks,data.decks);await saveDecks(decks);$('login').hidden=true;$('syncInfo').textContent=`ランキング：${catalog.retrieved}／カスタムメタも同期済み。`+(data.augmentation?.running?'技構成の自動評価中です。':'');const failed=data.augmentation?.jobs?.find(j=>j.state==='failed');if(failed)$('syncInfo').textContent+='自動評価を完了できなかったメタがあります：'+failed.error;}catch(e){$('login').hidden=false;$('syncInfo').textContent=`ランキング：${catalog.retrieved}。カスタムメタは接続後に同期します。`;}
- updated=Date.now();await transaction(['kv'],tx=>put(tx,'updated',updated));if(!$('home').hidden)home();if(force)message('更新しました');
- }catch(e){message('保存済みデッキで利用できます。'+e.message,true);}finally{syncing=false;}}
+async function api(path,args){
+ const headers={'Content-Type':'application/json'};const key=$('key').value.trim();if(key)headers.Authorization='Bearer '+key;
+ const response=await fetch(path,{method:'POST',headers,body:JSON.stringify(args),credentials:'same-origin',signal:AbortSignal.timeout(12000)});
+ if(!response.ok){const e=Error('同期できませんでした');e.status=response.status;throw e;}return response.json();
+}
+function privateMessage(text){$('privateSyncStatus').textContent=text;}
+async function syncCustomMeta(explicit=false){
+ if(!canApplyCatalog()){if(explicit)privateMessage('接続しました。学習終了後にホームへ戻るとカスタムメタを同期します。');return;}
+ try{
+  const data=await api('/app-api/flashcards',{});
+  if(!canApplyCatalog()){if(explicit)privateMessage('接続しました。学習終了後にホームへ戻るとカスタムメタを同期します。');return;}
+  const privateIds=new Set(data.decks.map(d=>d.id));decks=decks.filter(d=>d.source!=='meta'||privateIds.has(d.id));decks=C.mergeDecks(decks,data.decks);await saveDecks(decks);
+  $('login').hidden=true;$('syncInfo').textContent='ランキング：'+catalog.retrieved+'／カスタムメタも同期済み。'+(data.augmentation?.running?'技構成の自動評価中です。':'');
+  const failed=data.augmentation?.jobs?.find(j=>j.state==='failed');if(failed)$('syncInfo').textContent+='自動評価を完了できなかったメタがあります：'+failed.error;
+  if(explicit)privateMessage('カスタムメタを同期しました。学習履歴はこの端末に残ります。');
+ }catch(e){
+  $('login').hidden=false;$('syncInfo').textContent='ランキング：'+catalog.retrieved+'。カスタムメタは接続後に同期します。';
+  if(explicit)privateMessage(e.status===401||e.status===403?'カスタムメタの認証を確認できませんでした。接続キーを確認してください。':'カスタムメタを同期できませんでした。端末のデータは残っています。');
+ }
+}
+function setCatalogStatus(text){$('catalogSyncStatus').textContent=text;}
+function catalogStamp(data){
+ const m=String(data?.timestamp||'').match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/);
+ return m?m[1]+'T'+m[2]:String(data?.retrieved||'');
+}
+function publicCatalog(data){
+ return {...data,decks:data.decks.filter(d=>d?.source==='meta'&&typeof d.id==='string'&&d.id.startsWith('meta:pvpoke:'))};
+}
+function canApplyCatalog(){return !$('home').hidden&&!busy&&!(session?.index<session?.cards.length);}
+async function sync(force=false){
+ if(force&&!manualCatalogRunning)manualCatalogPending=true;
+ if(syncing){if(force)setCatalogStatus('技データを更新中です。');return;}
+ if(!canApplyCatalog()){
+  if(manualCatalogPending)setCatalogStatus('学習の途中です。最後まで解いてホームに戻ると更新します。');
+  return;
+ }
+ const manual=manualCatalogPending;manualCatalogPending=false;manualCatalogRunning=manual;
+ syncing=true;
+ if(manual)setCatalogStatus('技データを確認中です…');
+ try{
+  const last=await read('kv','catalogChecked');
+  if(manual||!last||Date.now()-last>86400000){
+   const response=await fetch('/reader-api/v1/flashcards',{headers:{'If-None-Match':'"'+catalog.revision+'"'},credentials:'omit',cache:'no-cache',signal:AbortSignal.timeout(12000)});
+   let next=null;
+   if(response.status!==304&&response.status!==204){
+    if(!response.ok)throw Error('カタログ取得に失敗しました');
+    next=await response.json();validateCatalog(next);next=publicCatalog(next);
+   }
+   if(!canApplyCatalog()){if(manual){manualCatalogPending=true;setCatalogStatus('学習終了後に技データを更新します。');}return;}
+   if(next&&catalogStamp(next)<catalogStamp(catalog)){
+    if(manual)setCatalogStatus('配信データが端末より古いため、端末の技データを使います。');
+   }else{
+    const changed=next&&next.revision!==catalog.revision;
+    const merged=changed?C.mergeDecks(decks,next.decks):decks;
+    await transaction(['kv'],tx=>{if(changed){put(tx,'catalog',next);put(tx,'decks',merged);}put(tx,'catalogChecked',Date.now());});
+    if(changed){catalog=next;decks=merged;if(canApplyCatalog())home();}
+    if(manual)setCatalogStatus(changed?'技・ランキングを更新しました。':'技・ランキングは最新です。');
+   }
+  }
+  if(!canApplyCatalog())return;
+  if(!privateConnecting)await syncCustomMeta();
+  updated=Date.now();await transaction(['kv'],tx=>put(tx,'updated',updated));if(canApplyCatalog())home();
+ }catch(e){
+  if(manual)setCatalogStatus('技データを更新できませんでした。端末に保存済みのデータで学習できます。');
+  else if(!manualCatalogPending)message('保存済みデッキで利用できます。'+e.message,true);
+ }finally{
+  syncing=false;manualCatalogRunning=false;
+  if(manualCatalogPending&&canApplyCatalog())void sync();
+ }
+}
 function validateCatalog(d){if(d?.version!==1||!d.species||!d.moves||!Array.isArray(d.decks)||!Array.isArray(d.leagues))throw Error('データ形式が不正です');}
 function validateBackup(data){if(data?.version!==1||!Array.isArray(data.decks)||!Array.isArray(data.reviews))throw Error('バックアップ形式が不正です');for(const d of data.decks){if(typeof d.id!=='string'||typeof d.name!=='string'||!Array.isArray(d.rows)||!Array.isArray(d.extra||[])||!Array.isArray(d.excluded||[]))throw Error('デッキ形式が不正です');for(const r of [...d.rows,...d.extra||[]])if(typeof r.species!=='string'||!Array.isArray(r.fast)||!Array.isArray(r.charged)||r.sequences!==undefined&&(!Array.isArray(r.sequences)||!r.sequences.length||r.sequences.some(ids=>!Array.isArray(ids)||ids.length!==4||ids.some(id=>typeof id!=='string'))))throw Error('技の指定が不正です');}
  for(const r of data.reviews)if(typeof r.id!=='string'||typeof r.signature!=='string'||!['due','seen','lapses','reps','interval','ease'].every(k=>Number.isFinite(r[k])&&r[k]>=0))throw Error('復習記録が不正です');}
 try{db=await new Promise((resolve,reject)=>{const req=indexedDB.open('pokemon-move-flashcards',1);req.onupgradeneeded=()=>{req.result.createObjectStore('kv');req.result.createObjectStore('reviews');};req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);req.onblocked=()=>reject(Error('別の画面を閉じてください'));});
- catalog=await read('kv','catalog')||window.FLASHCARD_BOOTSTRAP;validateCatalog(catalog);
+ const cached=await read('kv','catalog'),bundled=window.FLASHCARD_BOOTSTRAP;
+ catalog=cached&&catalogStamp(cached)>=catalogStamp(bundled)?cached:bundled;validateCatalog(catalog);catalog=publicCatalog(catalog);
  // Older saved catalogs lack move durations. Fill only metadata from bundled source;
  // preserve their energy values and the user's private decks and review records.
  for(const [id,move] of Object.entries(catalog.moves))if(!move.turns&&window.FLASHCARD_BOOTSTRAP.moves[id]?.turns)move.turns=window.FLASHCARD_BOOTSTRAP.moves[id].turns;
@@ -410,7 +476,13 @@ decks=C.mergeDecks(await read('kv','decks')||[],catalog.decks);session=await rea
   draft.extra.push(row);const keys=new Set(compiled.items.map(C.key));draft.excluded=(draft.excluded||[]).filter(k=>!keys.has(k));populateEditor();message('使用順を別問題に追加しました。最後に保存してください。');
  };
  $('saveDeck').onclick=async()=>{if(busy)return;busy=true;try{draft.name=$('deckName').value.trim();if(!draft.name)throw Error('デッキ名を入力してください');const next=decks.filter(d=>d.id!==draft.id).concat(draft);await saveDecks(next);home();$('deck').value=draft.id;deckInfo();message('デッキを保存しました');}catch(e){message(e.message,true);}finally{busy=false;}};
- $('sync').onclick=()=>sync(true);$('connect').onclick=async()=>{try{await api('/app-api/session',{});$('key').value='';await sync(true);}catch(e){message(e.message,true);}};
+ $('sync').onclick=()=>sync(true);$('connect').onclick=async()=>{
+  if(privateConnecting)return;
+  privateConnecting=true;privateMessage('カスタムメタの接続を確認中です…');
+  try{await api('/app-api/session',{});$('key').value='';await syncCustomMeta(true);if(canApplyCatalog())home();}
+  catch(e){privateMessage(e.status===401||e.status===403?'接続キーを確認してください。':'カスタムメタに接続できませんでした。端末のデータは残っています。');}
+  finally{privateConnecting=false;}
+ };
  $('notify').onchange=updateNotify;$('hour').onchange=updateNotify;if(native){$('notify').checked=native.isEnabled();$('hour').value=String(native.notificationHour());}
  $('export').onclick=async()=>{const content=JSON.stringify({version:1,decks,reviews:Object.values(reviews)});if(native){native.exportBackup(content);return;}const url=URL.createObjectURL(new Blob([content],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='move-count-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);};
  $('restore').onchange=async()=>{try{const data=JSON.parse(await $('restore').files[0].text());validateBackup(data);if(!confirm('同じIDのデッキ・復習記録をバックアップの内容で置き換えますか？'))return;const replacements=new Map(decks.map(d=>[d.id,d]));for(const d of data.decks)replacements.set(d.id,d);const next=[...replacements.values()];await transaction(['kv','reviews'],tx=>{put(tx,'decks',next);put(tx,'session',null);put(tx,'undo',null);for(const r of data.reviews)tx.objectStore('reviews').put(r,r.id);});decks=next;for(const r of data.reviews)reviews[r.id]=r;session=null;undo=null;home();message('復元しました');}catch(e){message('復元できません。'+e.message,true);}finally{$('restore').value='';}};
