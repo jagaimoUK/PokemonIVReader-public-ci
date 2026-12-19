@@ -225,12 +225,17 @@ class OverlayAutoInputTest {
         val bubble = c.javaClass.getDeclaredField("bubble").apply { isAccessible = true }.get(c) as View
         assertEquals(View.VISIBLE, bubble.visibility)
         bubble.performClick()
-        assertTrue(visibleButtons().containsAll(listOf("戻る", "次へ")))
+        assertFalse(visibleButtons().any { it == "戻る" || it == "次へ" })
         buttons(panel()!!).single { it.text.toString() == "自動" }.performClick()
         assertTrue(visibleButtons().contains("手動"))
         c.destroy()
         OverlayCopyQueueController.get(context).also { controller = it; it.openPanel() }
         assertTrue(visibleButtons().contains("手動"))
+        assertFalse(visibleButtons().any { it == "戻る" || it == "次へ" })
+        val restoredDisplay = otherMenu().getItem(0).subMenu!!
+        assertEquals("戻る・次へを表示", restoredDisplay.getItem(0).title.toString())
+        assertTrue(restoredDisplay.performIdentifierAction(restoredDisplay.getItem(0).itemId, 0))
+        assertTrue(visibleButtons().containsAll(listOf("戻る", "次へ")))
     }
 
     @Test fun nameOkStopShowsRecoveryActionsAndRecentLogInSearchOverlay() {
