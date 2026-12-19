@@ -10,9 +10,9 @@ async function scenario(browser,width) {
   const homePath='/reader-flashcards-local';
   const context=await browser.newContext({viewport:{width,height:844},deviceScaleFactor:1,isMobile:true,hasTouch:true});
   const requests=[],errors=[];
-  const stale=structuredClone(catalog);stale.timestamp='2026-10-01 00:00:00';stale.retrieved='2026-10-01';stale.revision='stale';
+  const stale=structuredClone(catalog);stale.timestamp='2026-10-01 00:00:00';stale.retrieved='2026-10-01';stale.revision='a'.repeat(64);
   stale.species.clefable.charged=stale.species.clefable.charged.filter(id=>id!=='MYSTICAL_FIRE');
-  const newer=structuredClone(catalog);newer.timestamp='2026-12-25 00:00:00';newer.retrieved='2026-12-25';newer.revision='newer';
+  const newer=structuredClone(catalog);newer.timestamp='2026-12-25 00:00:00';newer.retrieved='2026-12-25';newer.revision='b'.repeat(64);
   let catalogResponse='same', privateResponse='unauthorized';
   newer.decks.push({id:'meta:legacy',source:'meta',name:'Non-public test deck',rows:[]});
   await context.route('**/*',async r=>{
@@ -21,6 +21,9 @@ async function scenario(browser,width) {
     if(u.pathname==='/__android_fixture__')return r.fulfill({contentType:'text/html',body:'<!doctype html><title>Synthetic fixture</title>'});
     if(u.pathname===homePath)return r.fulfill({contentType:'text/html; charset=utf-8',body:asset});
     if(u.pathname==='/reader-api/v1/flashcards'){
+      if(catalogResponse==='empty')return r.fulfill({json:{...newer,revision:'c'.repeat(64),species:{},moves:{},decks:[],leagues:[]}});
+      if(catalogResponse==='bad-date')return r.fulfill({json:{...newer,revision:'d'.repeat(64),timestamp:'2026-02-30 00:00:00'}});
+      if(catalogResponse==='bad-pool')return r.fulfill({json:{...newer,revision:'e'.repeat(64),species:{...newer.species,clefable:{...newer.species.clefable,charged:['ABSENT_MOVE']}}}});
       if(catalogResponse==='stale')return r.fulfill({json:stale});
       if(catalogResponse==='newer')return r.fulfill({json:newer});
       if(catalogResponse==='offline')return r.fulfill({status:503});
@@ -96,13 +99,27 @@ async function scenario(browser,width) {
     await click('#sync');await text('#catalogSyncStatus','更新できませんでした');
     catalogResponse='newer';
     await click('#sync');await text('#catalogSyncStatus','更新しました');
-    assert.equal(await page.evaluate(async()=> (await window.testRead('kv','catalog')).revision),'newer');
+    assert.equal(await page.evaluate(async()=> (await window.testRead('kv','catalog')).revision),newer.revision);
     assert.equal(await page.evaluate(async()=> (await window.testRead('kv','decks')).some(d=>d.id==='meta:legacy')),false);
     assert.equal(await page.evaluate(async()=> (await window.testRead('kv','catalog')).decks.some(d=>d.id==='meta:legacy')),false);
     await click('#connect');await text('#privateSyncStatus','接続キーを確認');
     privateResponse='unavailable';await click('#connect');await text('#privateSyncStatus','カスタムメタを同期できません');
     privateResponse='complete';await click('#connect');await text('#privateSyncStatus','カスタムメタを同期しました');
     privateResponse='unauthorized';
+    const saved=()=>page.evaluate(async()=>Promise.all([
+      window.testRead('kv','catalog'),window.testRead('kv','decks'),window.testRead('reviews',null),
+      window.testRead('kv','catalogChecked'),window.testRead('kv','session')
+    ]));
+    const good=await saved();
+    for(const invalid of ['empty','bad-date','bad-pool']){
+      catalogResponse=invalid;
+      await click('#sync');await text('#catalogSyncStatus','更新できませんでした');
+      assert.deepEqual(await saved(),good);
+    }
+    await page.reload();await page.locator('#deck option[value="custom:android-test"]').waitFor({state:'attached'});
+    assert.deepEqual(await saved(),good);
+    await page.locator('#deck').selectOption(deck.id);
+
     assert.deepEqual(await page.evaluate(()=>window.testRead('reviews',null)),JSON.parse(JSON.stringify(seed)).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0));
     catalogResponse='same';
     await click('[data-size="30"]');await text('#start','30問');

@@ -401,6 +401,32 @@ function catalogStamp(data){
 function publicCatalog(data){
  return {...data,decks:data.decks.filter(d=>d?.source==='meta'&&typeof d.id==='string'&&d.id.startsWith('meta:pvpoke:'))};
 }
+// Network data must be complete before it may replace any usable offline snapshot.
+// Keep validateCatalog permissive for already-saved older catalogs.
+function validateFetchedCatalog(data){
+ validateCatalog(data);
+ const next=publicCatalog(data), isObject=x=>!!x&&typeof x==='object'&&!Array.isArray(x);
+ const date=(value,form)=>typeof value==='string'&&form.test(value);
+ const time=String(next.timestamp||'').replace(' ','T');
+ const parsed=Date.parse(time+'Z');
+ const isoDate=(value)=>date(value,/^\d{4}-\d{2}-\d{2}$/)&&
+  Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
+ if(!/^[0-9a-f]{64}$/i.test(next.revision)||!date(time,/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/)||
+    !Number.isFinite(parsed)||new Date(parsed).toISOString().slice(0,19)!==time||!isoDate(next.retrieved)||
+    !isObject(next.species)||!isObject(next.moves)||!Object.keys(next.species).length||!Object.keys(next.moves).length)
+   throw Error('配信された技データの形式が不正です');
+ const exists=(object,key)=>typeof key==='string'&&Object.hasOwn(object,key);
+ const moveList=list=>Array.isArray(list)&&list.every(id=>exists(next.moves,id));
+ const rows=section=>Array.isArray(section?.rows)&&section.rows.length>0&&section.rows.every(r=>
+  exists(next.species,r?.species)&&moveList(r.fast)&&r.fast.length>0&&moveList(r.charged)&&r.charged.length>0);
+ const entriesValid=Object.values(next.moves).every(m=>isObject(m)&&typeof m.name==='string'&&
+  [m.gain,m.cost,m.turns].every(v=>Number.isFinite(v)&&v>=0))&&Object.values(next.species).every(p=>
+   isObject(p)&&typeof p.name==='string'&&moveList(p.fast)&&moveList(p.charged));
+ if(!entriesValid||!next.decks.length||!next.decks.every(rows)||!next.leagues.every(rows)||
+    !['rank:1500','rank:2500','rank:10000'].every(id=>next.leagues.filter(l=>l.id===id).length===1))
+   throw Error('配信された技とランキングのデータが不完全です');
+ return next;
+}
 function canApplyCatalog(){return !$('home').hidden&&!busy&&!(session?.index<session?.cards.length);}
 async function sync(force=false){
  if(force&&!manualCatalogRunning)manualCatalogPending=true;
@@ -419,7 +445,7 @@ async function sync(force=false){
    let next=null;
    if(response.status!==304&&response.status!==204){
     if(!response.ok)throw Error('カタログ取得に失敗しました');
-    next=await response.json();validateCatalog(next);next=publicCatalog(next);
+    next=validateFetchedCatalog(await response.json());
    }
    if(!canApplyCatalog()){if(manual){manualCatalogPending=true;setCatalogStatus('学習終了後に技データを更新します。');}return;}
    if(next&&catalogStamp(next)<catalogStamp(catalog)){
