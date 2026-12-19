@@ -11,6 +11,13 @@ const context = {module: {exports: {}}};
 runInNewContext(scripts[1], context);
 const C = context.module.exports;
 const catalog = JSON.parse(scripts[0].split('window.FLASHCARD_BOOTSTRAP=')[1].slice(0, -1));
+// Current legal pools and popular ranked configurations must use the shipped snapshot.
+assert.equal(catalog.moves.MYSTICAL_FIRE.ja,'マジカルフレイム');
+assert.ok(catalog.species.clefable.charged.includes('MYSTICAL_FIRE'));
+for(const id of ['rank:1500','rank:2500']){
+ const row=catalog.leagues.find(l=>l.id===id).rows.find(p=>p.species==='clefable');
+ assert.ok(row.charged.includes('MYSTICAL_FIRE'));
+}
 const plain = value => JSON.parse(JSON.stringify(value));
 
 function fixture(size = 32) {
