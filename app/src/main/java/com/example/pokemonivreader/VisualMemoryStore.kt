@@ -122,26 +122,52 @@ internal class VisualMemoryStore(private val directory: File, private val onChan
 
     @Synchronized fun exportBackup():ByteArray = VisualMemoryBackup.export(this)
 
-    /** Validate everything before touching the active index; immutable new IDs protect old files. */
-    @Synchronized fun restoreBackup(bytes:ByteArray):Int {
-        val imported=VisualMemoryBackup.decode(bytes)
-        val state=read();val samples=state.samples.toMutableList();val added=mutableSetOf<String>()
-        directory.mkdirs()
-        for(row in imported) {
-            if(samples.any { it.speciesId==row.species && it.ocrKey==row.ocrKey && VisualMemoryIndex.cosine(it.vector,row.vector)>0.9999 }) continue
-            val raw=java.io.ByteArrayOutputStream().use { bytes ->
-                java.io.DataOutputStream(bytes).use { out -> row.vector.forEach { out.writeFloat(it) } };bytes.toByteArray()
+    data class RestoreReport(val added: Int, val duplicate: Int, val skippedCapacity: Int)
+
+    @Synchronized fun restoreBackup(bytes:ByteArray):Int = restoreBackupReport(bytes).added
+
+    /** Keep existing references. When capacity is limited, accept eligible rows in archive order. */
+    @Synchronized fun restoreBackupReport(bytes: ByteArray): RestoreReport {
+        val imported = VisualMemoryBackup.decode(bytes)
+        val state = read()
+        val samples = state.samples.toMutableList()
+        val counts = samples.groupingBy { it.speciesId }.eachCount().toMutableMap()
+        var added = 0
+        var duplicate = 0
+        var skippedCapacity = 0
+        for (row in imported) {
+            if (samples.any { it.speciesId == row.species && it.ocrKey == row.ocrKey &&
+                    VisualMemoryIndex.cosine(it.vector, row.vector) > 0.9999 }) {
+                duplicate++
+                continue
             }
-            val id="restore-"+VisualMemoryBackup.digest(row.species.toByteArray()+raw+row.jpeg+row.ocrKey.toByteArray()).take(60)
-            atomicBytes(File(directory,"$id.jpg"),row.jpeg)
-            atomicBytes(File(directory,"$id.vec"),raw)
-            samples.removeAll { it.recordId==id }
-            samples+=VisualMemoryIndex.Sample(id,row.species,row.origin,row.vector,row.createdAt,row.ocrKey);added.add(id)
+            val count = counts[row.species] ?: 0
+            if (count >= PER_FORM || samples.size >= MAX_SAMPLES) {
+                skippedCapacity++
+                continue
+            }
+            val raw = java.io.ByteArrayOutputStream().use { bytes ->
+                java.io.DataOutputStream(bytes).use { out -> row.vector.forEach { out.writeFloat(it) } }
+                bytes.toByteArray()
+            }
+            val id = "restore-" + VisualMemoryBackup.digest(
+                row.species.toByteArray() + raw + row.jpeg + row.ocrKey.toByteArray()).take(60)
+            // Never replace a stored reference, even if a legacy index has an unexpected colliding ID.
+            check(samples.none { it.recordId == id } && state.captures.none { it.recordId == id }) {
+                "同じ識別子の見本が存在します"
+            }
+            directory.mkdirs()
+            atomicBytes(File(directory, "$id.jpg"), row.jpeg)
+            atomicBytes(File(directory, "$id.vec"), raw)
+            samples += VisualMemoryIndex.Sample(id, row.species, row.origin, row.vector, row.createdAt, row.ocrKey)
+            counts[row.species] = count + 1
+            added++
         }
-        val bounded=samples.groupBy { it.speciesId }.values.flatMap { rows ->
-            rows.sortedWith(compareBy<VisualMemoryIndex.Sample> { it.origin=="manual" }.thenBy { it.createdAt }).takeLast(PER_FORM)
-        }.sortedWith(compareBy<VisualMemoryIndex.Sample> { it.origin=="manual" }.thenBy { it.createdAt }).takeLast(MAX_SAMPLES)
-        write(State(bounded,state.captures));onChanged();return bounded.count { it.recordId in added }
+        if (added > 0) {
+            write(State(samples, state.captures))
+            onChanged()
+        }
+        return RestoreReport(added, duplicate, skippedCapacity)
     }
 
     @Synchronized fun forget(id:String): Boolean = try {

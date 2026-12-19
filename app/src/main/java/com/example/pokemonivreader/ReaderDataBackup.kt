@@ -49,7 +49,8 @@ internal object ReaderDataBackup {
     }
     data class Restored(
         val summary: Summary, val skippedSettings: Int, val importedFiles: Int,
-        val importedHistoryRecords: Int, val skippedHistoryRecords: Int
+        val importedHistoryRecords: Int, val skippedHistoryRecords: Int,
+        val visual: VisualMemoryStore.RestoreReport
     ) {
         fun describe(): String = buildString {
             append("復元処理が完了しました。\n")
@@ -61,6 +62,13 @@ internal object ReaderDataBackup {
             append("\nZIPに含まれていた内容：\n").append(summary.describe())
             append("\n既存の設定を優先した項目: ").append(skippedSettings).append("件")
             append("\n追加した画像: ").append(importedFiles).append("枚")
+            append("\n追加した認識見本: ").append(visual.added).append("件")
+            if (visual.duplicate > 0) {
+                append("\n同じ認識見本があるため追加しなかった件数: ").append(visual.duplicate).append("件")
+            }
+            if (visual.skippedCapacity > 0) {
+                append("\n上限に達したため追加しなかった認識見本: ").append(visual.skippedCapacity).append("件")
+            }
             append("\n画面を開き直して内容を確認してください。")
         }
     }
@@ -421,7 +429,8 @@ internal object ReaderDataBackup {
                 throw e
             }
         }
-        VisualFormMemory.store(context).restoreBackup(parsed.entries.getValue("visual-memory.zip"))
-        return Restored(parsed.summary, skipped, addedFiles, importedHistory, skippedHistory)
+        val visual = VisualFormMemory.store(context)
+            .restoreBackupReport(parsed.entries.getValue("visual-memory.zip"))
+        return Restored(parsed.summary, skipped, addedFiles, importedHistory, skippedHistory, visual)
     }
 }
