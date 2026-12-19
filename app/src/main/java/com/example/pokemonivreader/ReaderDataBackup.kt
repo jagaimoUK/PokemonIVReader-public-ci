@@ -342,8 +342,21 @@ internal object ReaderDataBackup {
         db.insertOrThrow(table, null, values)
     }
 
+    private fun requireIdenticalExistingCapture(target: File, incoming: ByteArray) {
+        check(target.isFile && digest(target.readBytes()) == digest(incoming)) {
+            "同名の保存画像が存在します。既存画像は変更していません"
+        }
+    }
+
     fun restore(context: Context, bytes: ByteArray): Restored {
         val parsed = parse(bytes, context.packageName)
+        val captures = File(context.filesDir, ScreenCaptureService.CAPTURE_DIR)
+        // Check deterministic conflicts before committing preferences or the queue.
+        for ((name, data) in parsed.entries) {
+            if (!name.startsWith("captures/")) continue
+            val target = File(captures, name.removePrefix("captures/"))
+            if (target.exists()) requireIdenticalExistingCapture(target, data)
+        }
         val pref = parsed.data.getJSONObject("preferences")
         val incoming = parsed.data.getJSONObject("queue")
         val store = OverlayQueueStore(context)
@@ -390,15 +403,13 @@ internal object ReaderDataBackup {
         } finally { store.close() }
         // Images are add-only: never replace a newer screenshot with an older one.
         var addedFiles = 0
-        val captures = File(context.filesDir, ScreenCaptureService.CAPTURE_DIR)
         for ((name, data) in parsed.entries) {
             if (!name.startsWith("captures/")) continue
             captures.mkdirs()
             val target = File(captures, name.removePrefix("captures/"))
             if (target.exists()) {
-                check(target.isFile && digest(target.readBytes()) == digest(data)) {
-                    "同名の保存画像が存在します。既存画像は変更していません"
-                }
+                // Recheck at write time; a new conflict can still cause partial restore.
+                requireIdenticalExistingCapture(target, data)
                 continue
             }
             check(target.createNewFile()) { "保存画像を作成できませんでした" }
