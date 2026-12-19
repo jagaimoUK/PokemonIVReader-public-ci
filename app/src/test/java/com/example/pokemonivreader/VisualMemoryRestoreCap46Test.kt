@@ -121,4 +121,61 @@ class VisualMemoryRestoreCap46Test {
             assertArrayEquals(name, content, java.io.File(targetPath, name).readBytes())
         }
     }
+
+    @Test fun secondVisualWriteFailureKeepsOldIndexAndAllowsRetry() {
+        val targetPath = dirs.newFolder("io-target")
+        var changes = 0
+        val target = VisualMemoryStore(targetPath) { changes++ }
+        val source = VisualMemoryStore(dirs.newFolder("io-source"))
+        val probe = VisualMemoryStore(dirs.newFolder("io-probe"))
+        val jpeg = ByteArrayOutputStream().use {
+            assertTrue(ImageIO.write(BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB), "jpg", it))
+            it.toByteArray()
+        }
+        fun seed(store: VisualMemoryStore, name: String, form: String, coordinate: Int) {
+            val vector = FloatArray(VisualMemoryIndex.DIMENSIONS).apply { this[coordinate] = 1f }
+            assertTrue(store.capture(name, vector, jpeg))
+            assertTrue(store.teach(name, form, "manual", name))
+        }
+        seed(target, "original", "dewgong", 0)
+        seed(source, "new-a", "azumarill", 1)
+        seed(source, "new-b", "skarmory", 2)
+        val archive = source.exportBackup()
+        val order = VisualMemoryBackup.decode(archive).map { it.species }
+        assertEquals(2, order.distinct().size)
+        assertEquals(VisualMemoryStore.RestoreReport(2, 0, 0), probe.restoreBackupReport(archive))
+        val idsByForm = probe.read().samples.associate { it.speciesId to it.recordId }
+        val first = idsByForm.getValue(order[0])
+        val second = idsByForm.getValue(order[1])
+
+        val oldId = target.read().samples.single().recordId
+        val originals = listOf("index.json", "$oldId.jpg", "$oldId.vec").associateWith {
+            java.io.File(targetPath, it).readBytes()
+        }
+        val obstruction = java.io.File(targetPath, "$second.jpg.tmp")
+        assertTrue(obstruction.mkdir())
+        val beforeChanges = changes
+        try {
+            target.restoreBackupReport(archive)
+            fail("Expected the second thumbnail write to fail")
+        } catch (_: java.io.IOException) {
+            // First files may already exist even though no new reference was persisted.
+        }
+        val reopened = VisualMemoryStore(targetPath) { changes++ }
+        assertEquals(beforeChanges, changes)
+        assertEquals(listOf(oldId), reopened.read().samples.map { it.recordId })
+        originals.forEach { (name, bytes) ->
+            assertArrayEquals(name, bytes, java.io.File(targetPath, name).readBytes())
+        }
+        assertTrue(java.io.File(targetPath, "$first.jpg").isFile)
+        assertTrue(java.io.File(targetPath, "$first.vec").isFile)
+        assertTrue(obstruction.delete())
+        assertEquals(VisualMemoryStore.RestoreReport(2, 0, 0), reopened.restoreBackupReport(archive))
+        assertEquals(beforeChanges + 1, changes)
+        assertEquals(setOf(oldId, first, second),
+            VisualMemoryStore(targetPath).read().samples.map { it.recordId }.toSet())
+        originals.filterKeys { it != "index.json" }.forEach { (name, bytes) ->
+            assertArrayEquals(name, bytes, java.io.File(targetPath, name).readBytes())
+        }
+    }
 }
