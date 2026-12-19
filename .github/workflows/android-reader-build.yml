@@ -25,6 +25,8 @@ jobs:
         run: bash tools/assert_canonical_repo.sh
       - name: Test manual signed APK release input and workflow guards
         run: python3 tools/test_signed_release_policy.py
+      - name: Check synthetic diagnostic log ingest and retrieval
+        run: python3 -m unittest discover -s tools/diagnostic_ingest -v
       - name: Validate independent source ZIP export tool
         run: python3 tools/test_export_public_snapshot.py
       - name: Validate public-only file boundaries and known credential formats

@@ -22,6 +22,7 @@ class ReaderApplication:Application() {
     override fun onCreate() {
         super.onCreate()
         VisualCloudBackup.install(this)
+        DiagnosticUpload.install(this)
         runCatching { ReaderIndividualSync.schedule(this) }
     }
 }

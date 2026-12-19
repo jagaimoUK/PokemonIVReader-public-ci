@@ -1,0 +1,10 @@
+**
+!tools/
+!tools/diagnostic_ingest/
+!tools/diagnostic_ingest/requirements.txt
+!tools/diagnostic_ingest/service.py
+!app/
+!app/src/
+!app/src/main/
+!app/src/main/assets/
+!app/src/main/assets/diagnostics_contract.json

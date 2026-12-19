@@ -1,5 +1,7 @@
 package com.example.pokemonivreader.overlayqueue
 
+import com.example.pokemonivreader.DiagnosticUpload
+
 /** In-memory observations for one run. Callers supply fixed codes and derived evidence only. */
 internal class GoAutomationTrace(
     val operation: String,
@@ -9,7 +11,7 @@ internal class GoAutomationTrace(
     val operationId: String = java.util.UUID.randomUUID().toString()
     val startedWallTime: Long = System.currentTimeMillis()
 
-    private data class Entry(val firstMs: Long, val detail: String, val event: String,
+    private data class Entry(val firstMs: Long, val detail: String, val event: String, val phase: String,
         var lastMs: Long, var repeats: Int = 1)
     private val observations = LinkedHashMap<String, Entry>()
     private val actions = LinkedHashMap<String, Entry>()
@@ -31,7 +33,7 @@ internal class GoAutomationTrace(
             log.remove(log.keys.first())
             omitted++
         }
-        log[detail] = Entry(elapsed, detail, event, elapsed)
+        log[detail] = Entry(elapsed, detail, event, phase, elapsed)
     }
 
     fun observe(now: Long, phase: String, scene: GoWorkflowPolicy.Scene, capture: String) {
@@ -47,6 +49,15 @@ internal class GoAutomationTrace(
             " tagList=${scene.tagList} selectAll=${scene.selectAll != null} bulkTag=${scene.bulkTag != null}" +
             " prev=${scene.prev != null} prevChecked=${scene.prevSelected ?: "unknown"} done=${scene.tagDone != null}" + cp)
     }
+
+    @Synchronized
+    fun uploadEventCountOmitted(): Int = omitted
+
+    @Synchronized
+    fun uploadEvents(): List<DiagnosticUpload.Event> =
+        (observations.values + actions.values).sortedBy { it.firstMs }.map {
+            DiagnosticUpload.Event(it.event,it.phase,it.firstMs,it.repeats)
+        }
 
     fun report(): String = report(windowOnly = false)
 
