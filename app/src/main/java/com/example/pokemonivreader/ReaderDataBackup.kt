@@ -337,15 +337,33 @@ internal object ReaderDataBackup {
         }
     }
 
+    private val queueTextFields = setOf("search_text", "nickname", "ivs", "target_name")
+
+    private fun matchesQueueTable(db: android.database.sqlite.SQLiteDatabase, name: String,
+                                  incoming: JSONArray, fields: List<String>): Boolean {
+        val sorted = (0 until incoming.length()).map { incoming.getJSONObject(it) }
+            .sortedBy { it.getLong("_id") }
+        db.query(name, fields.toTypedArray(), null, null, null, null, "_id ASC").use { cursor ->
+            for (row in sorted) {
+                if (!cursor.moveToNext()) return false
+                for ((index, field) in fields.withIndex()) {
+                    val expected = if (row.isNull(field)) JSONObject.NULL
+                    else if (field in queueTextFields) row.getString(field)
+                    else row.getLong(field)
+                    if (jsonValue(cursor, index) != expected) return false
+                }
+            }
+            return !cursor.moveToNext()
+        }
+    }
+
     private fun insertRow(db: android.database.sqlite.SQLiteDatabase, table: String,
                           row: JSONObject, fields: List<String>) {
         val values = ContentValues()
         for (field in fields) {
             if (row.isNull(field)) values.putNull(field)
-            else when (field) {
-                "search_text", "nickname", "ivs", "target_name" -> values.put(field, row.getString(field))
-                else -> values.put(field, row.getLong(field))
-            }
+            else if (field in queueTextFields) values.put(field, row.getString(field))
+            else values.put(field, row.getLong(field))
         }
         db.insertOrThrow(table, null, values)
     }
@@ -379,15 +397,23 @@ internal object ReaderDataBackup {
                     db, "SELECT COUNT(*) FROM sessions", null)
                 val existingItems = android.database.DatabaseUtils.longForQuery(
                     db, "SELECT COUNT(*) FROM items", null)
-                if (incoming.getJSONArray("sessions").length() > 0 &&
-                    (existingSessions != 0L || existingItems != 0L))
-                    error("端末に検索キュー履歴が残っています。上書きせず停止しました")
                 val sessions = incoming.getJSONArray("sessions")
                 val items = incoming.getJSONArray("items")
-                for (i in 0 until sessions.length()) insertRow(db, "sessions",
-                    sessions.getJSONObject(i), sessionFields)
-                for (i in 0 until items.length()) insertRow(db, "items",
-                    items.getJSONObject(i), itemFields)
+                if (sessions.length() > 0 && (existingSessions != 0L || existingItems != 0L)) {
+                    // Previous restore may have committed the same queue before an image write failed.
+                    // Exact equality is a no-op; any differences (including progress) reject the restore.
+                    check(existingSessions == sessions.length().toLong() &&
+                        existingItems == items.length().toLong() &&
+                        matchesQueueTable(db, "sessions", sessions, sessionFields) &&
+                        matchesQueueTable(db, "items", items, itemFields)) {
+                        "端末に検索キュー履歴が残っています。上書きせず停止しました"
+                    }
+                } else {
+                    for (i in 0 until sessions.length()) insertRow(db, "sessions",
+                        sessions.getJSONObject(i), sessionFields)
+                    for (i in 0 until items.length()) insertRow(db, "items",
+                        items.getJSONObject(i), itemFields)
+                }
                 // Existing settings win. Never clear or overwrite keys, including OCR records.
                 for (name in preferences) {
                     val values = pref.getJSONObject(name)
