@@ -96,28 +96,42 @@ internal object ReaderWebTransfer {
         }
     }
 
-    fun send(context: Context) {
-        if (!busy.compareAndSet(false, true)) return
+    fun send(context: Context, report: (String?) -> Unit) {
+        if (!busy.compareAndSet(false, true)) {
+            report("別の厳選画面を開いています。")
+            return
+        }
         val app = context.applicationContext
         worker.execute {
             val snapshot = runCatching { AutoIvRecords.prompt(AutoIvRecords.load(app)) }
             Handler(Looper.getMainLooper()).post {
-                try {
-                    val text = snapshot.getOrThrow()
-                    if (text.isBlank()) {
-                        android.util.Log.i("ReaderWebTransfer", "no auto records ready to send")
-                    } else {
-                        val target = uri(text)
-                        ReaderOverlayVisibility.hideForWebSelection()
-                        app.startActivity(Intent(Intent.ACTION_VIEW, target)
-                            .addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
-                } catch (error: IllegalArgumentException) {
-                    android.util.Log.w("ReaderWebTransfer", error.message ?: "invalid transfer payload")
-                } catch (_: Exception) {
-                    android.util.Log.w("ReaderWebTransfer", "failed to open web app")
-                } finally { busy.set(false) }
+                val issue = try {
+                    manualSendIssue(app, snapshot.getOrNull())
+                } finally {
+                    busy.set(false)
+                }
+                report(issue)
             }
         }
+    }
+
+    private fun manualSendIssue(app: Context, text: String?): String? {
+        if (text == null) return "読み取り済みの個体を取得できませんでした。"
+        if (text.isBlank()) return "送れる個体がありません。読み取り履歴を確認してください。"
+        if (text.toByteArray(Charsets.UTF_8).size > MAX_BYTES) {
+            return "件数が多いため直接送れません。コピーして厳選画面に貼り付けてください。"
+        }
+        try {
+            val target = uri(text)
+            app.startActivity(Intent(Intent.ACTION_VIEW, target)
+                .addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            android.util.Log.w("ReaderWebTransfer", "manual Web transfer failed")
+            return "厳選画面を開けませんでした。ブラウザを確認してください。"
+        }
+        runCatching { ReaderOverlayVisibility.hideForWebSelection() }.onFailure {
+            android.util.Log.w("ReaderWebTransfer", "manual Web overlay hide failed")
+        }
+        return null
     }
 }
