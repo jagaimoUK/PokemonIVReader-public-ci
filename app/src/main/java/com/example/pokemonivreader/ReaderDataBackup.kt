@@ -17,7 +17,7 @@ import java.util.zip.ZipOutputStream
 
 /**
  * Portable Android-only data backup. Never captures cookies, API credentials or
- * an open SQLite/WAL file. Restore is add-only and refuses a populated queue.
+ * an open SQLite/WAL file. Restore is add-only and refuses a populated queue unless it exactly matches.
  * Chromium/WebView data is explicitly outside this archive.
  */
 internal object ReaderDataBackup {
