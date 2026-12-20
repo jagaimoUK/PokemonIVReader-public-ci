@@ -1,5 +1,7 @@
 package com.example.pokemonivreader
 
+import android.text.SpannableStringBuilder
+
 /** Display-only classification based on existing offline PvPoke overall 70+ logic. */
 internal object OverlayEligibilityBadge {
     enum class Verdict { ELIGIBLE, EXCLUDED, CP_EXCLUDED, EVOLUTION_ONLY, REVIEW, ALL_SPECIES }
@@ -23,19 +25,25 @@ internal object OverlayEligibilityBadge {
         else -> Verdict.EXCLUDED
     }
 
-    /** Compact suffix: do not add new lines or modify the stored IV value. */
-    fun decorate(displayIv: String, verdict: Verdict, hasIv: Boolean): String {
-        if (!hasIv) return displayIv
-        val base = listOf(" 進化先も対象外（CP超過）", " 進化先も対象外", " 進化先は対象", " 対象外", " 確認中", " 全種")
-            .firstOrNull(displayIv::endsWith)?.let { displayIv.removeSuffix(it) } ?: displayIv
+    data class Status(val label: String, val description: String, val color: Int? = null)
+
+    /** Update the last line without dropping the eligibility label's style. */
+    fun withReviewCount(label: CharSequence, count: Int): CharSequence {
+        val end = label.indexOf("\n要確認発生").takeIf { it >= 0 } ?: label.length
+        return SpannableStringBuilder(label.subSequence(0, end)).apply {
+            if (count > 0) append("\n要確認発生 ${count}件")
+        }
+    }
+
+    fun status(verdict: Verdict?, saved: Boolean): Status? {
+        if (!saved) return null
         return when (verdict) {
-            Verdict.ELIGIBLE -> base
-            Verdict.EXCLUDED -> "$base 進化先も対象外"
-            Verdict.CP_EXCLUDED -> "$base 進化先も対象外（CP超過）"
-            Verdict.EVOLUTION_ONLY -> "$base 進化先は対象"
-            Verdict.REVIEW -> "$base 確認中"
-            Verdict.ALL_SPECIES -> "$base 全種"
+            Verdict.EXCLUDED -> Status("進化先も対象外", "現在の姿も進化先も厳選基準の対象外", 0xFFFFBBB5.toInt())
+            Verdict.CP_EXCLUDED -> Status("CPで対象外", "現在の姿も進化先もCP上限により対象外", 0xFFFFB969.toInt())
+            Verdict.EVOLUTION_ONLY -> Status("進化先は対象", "現在の姿は対象外、進化先は厳選対象")
+            Verdict.REVIEW -> Status("対象を確認中", "厳選対象かどうかは未確定")
+            Verdict.ALL_SPECIES -> Status("全種モード", "全種モードで保存済み")
+            else -> null
         }
     }
 }
-

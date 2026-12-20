@@ -28,6 +28,9 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.WindowManager
 import android.view.Gravity
 import android.view.MotionEvent
@@ -990,7 +993,7 @@ class ScreenCaptureService : Service() {
         }
         pipeline.reject()
         if(!autoReading && overlayOverlapsCrop()) {
-            showScanResult("ボタンを読取範囲の外へ",false); rejected("読取範囲の重なり"); return
+            showScanResult("IVボタンをドラッグして範囲外へ",false); rejected("読取範囲の重なり"); return
         }
         val now=SystemClock.elapsedRealtime()
         val expected = if (automatic?.frame != null) {
@@ -2222,9 +2225,14 @@ class ScreenCaptureService : Service() {
                 OverlayIvProcessor.Phase.REVIEW -> "要確認・再読取"
                 OverlayIvProcessor.Phase.FAILED -> outcome.text.take(22)
             }
-            button.text="CP ${outcome.displayCp ?: "—"}\nIV ${outcome.displayIv ?: "—"}\n$status"
+            val badge = OverlayEligibilityBadge.status(outcome.eligibilityVerdict, outcome.phase == OverlayIvProcessor.Phase.SAVED)
+            val label = SpannableStringBuilder("CP ${outcome.displayCp ?: "—"}\nIV ${outcome.displayIv ?: "—"}\n")
+            val start = label.length
+            label.append(badge?.label ?: status)
+            badge?.color?.let { label.setSpan(ForegroundColorSpan(it), start, label.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+            button.text = label
             button.textSize=11f
-            button.contentDescription=button.text.toString()+"。"+outcome.text
+            button.contentDescription=button.text.toString()+"。"+(badge?.description?.plus("。") ?: "")+outcome.text
         }
         refreshReviewBadge()
         if(outcome.phase!=OverlayIvProcessor.Phase.SNAPSHOT && outcome.phase!=OverlayIvProcessor.Phase.CP_READY)
@@ -2290,8 +2298,7 @@ class ScreenCaptureService : Service() {
 
     private fun refreshReviewBadge() {
         overlay?.let { button ->
-            val base=button.text.toString().substringBefore("\n要確認発生")
-            button.text=base+if(reviewCount>0) "\n要確認発生 ${reviewCount}件" else ""
+            button.text = OverlayEligibilityBadge.withReviewCount(button.text, reviewCount)
         }
     }
 

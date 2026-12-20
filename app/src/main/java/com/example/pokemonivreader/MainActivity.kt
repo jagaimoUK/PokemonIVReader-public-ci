@@ -476,7 +476,11 @@ internal fun IvReaderScreen(ivRevision: Int, refreshOnOpen: Boolean = true) {
                 if (loadingCalibration) CircularProgressIndicator()
                 imageError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 calibrationBitmap?.let { bitmap ->
-                    Text(if (cropCorners.size < 2) "個体値パネルの左上と右下をタップ" else "範囲を保存しました")
+                    Text(when (cropCorners.size) {
+                        0 -> "1/2：個体値パネルの左上をタップ"
+                        1 -> "2/2：個体値パネルの右下をタップ"
+                        else -> "範囲を保存しました"
+                    })
                     ImageWithCropCorners(bitmap, cropCorners, height = 300.dp) { point ->
                         if (cropCorners.size < 2) {
                             cropCorners.add(point)

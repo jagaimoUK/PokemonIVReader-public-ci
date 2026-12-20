@@ -5,6 +5,9 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Looper
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.widget.Switch
 import android.widget.TextView
 import org.json.JSONObject
@@ -512,6 +515,41 @@ class ReaderOverlayUsabilityTest {
         } finally {
             popup.dismiss()
         }
+    }
+
+    @Test fun reviewCountReplacementRetainsEligibilityColorAndDoesNotChangeIv() {
+        val base = "CP 1499\nIV 0/14/15\nCPで対象外"
+        val start = base.lastIndexOf('\n') + 1
+        val color = OverlayEligibilityBadge.status(OverlayEligibilityBadge.Verdict.CP_EXCLUDED, true)!!.color!!
+        var label: CharSequence = SpannableStringBuilder(base).apply {
+            setSpan(ForegroundColorSpan(color), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        for (count in listOf(2, 5, 0)) {
+            label = OverlayEligibilityBadge.withReviewCount(label, count)
+            assertEquals(base + if (count > 0) "\n要確認発生 ${count}件" else "", label.toString())
+            val formatted = label as Spanned
+            val span = formatted.getSpans(0, formatted.length, ForegroundColorSpan::class.java).single()
+            assertEquals(start, formatted.getSpanStart(span))
+            assertEquals(base.length, formatted.getSpanEnd(span))
+            assertEquals(color, span.foregroundColor)
+        }
+    }
+
+    @Test fun overlayEligibilityColorsOnlyConfirmedExclusions() {
+        val cp = OverlayEligibilityBadge.Verdict.CP_EXCLUDED
+        val other = OverlayEligibilityBadge.Verdict.EXCLUDED
+        val pending = OverlayEligibilityBadge.Verdict.REVIEW
+        val evolution = OverlayEligibilityBadge.Verdict.EVOLUTION_ONLY
+        assertNull(OverlayEligibilityBadge.status(cp, false))
+        assertNull(OverlayEligibilityBadge.status(other, false))
+        assertNull(OverlayEligibilityBadge.status(null, true))
+        assertNull(OverlayEligibilityBadge.status(pending, true)?.color)
+        assertNull(OverlayEligibilityBadge.status(evolution, true)?.color)
+        assertEquals("CPで対象外", OverlayEligibilityBadge.status(cp, true)?.label)
+        assertEquals("進化先も対象外", OverlayEligibilityBadge.status(other, true)?.label)
+        assertNotNull(OverlayEligibilityBadge.status(cp, true)?.color)
+        assertNotNull(OverlayEligibilityBadge.status(other, true)?.color)
+        assertNotEquals(OverlayEligibilityBadge.status(cp, true)?.color, OverlayEligibilityBadge.status(other, true)?.color)
     }
 }
 
