@@ -28,7 +28,8 @@ internal object OverlayIvProcessor {
                        val shadowMethod: String? = null,
                        val shadowState: ShadowRecognizer.State? = null,
                        val purificationPreview: BoxPurificationPreview.Note? = null,
-                       val purificationPreviewSourceSpeciesId: String? = null)
+                       val purificationPreviewSourceSpeciesId: String? = null,
+                       val eligibilityVerdict: OverlayEligibilityBadge.Verdict? = null)
     internal var worker: java.util.concurrent.Executor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r,"IvReaderStorage").apply { isDaemon=true }
     }
@@ -352,28 +353,26 @@ internal object OverlayIvProcessor {
                     } else ""
                     val sexNote = if (evaluation.genderPending.isNotEmpty()) " / 性別条件の未確認あり" else ""
                     val shadowLabel = if (shadow == ShadowRecognizer.State.UNKNOWN && !boxStatusUnresolved) "再読取が必要" else shadow.label
+                    val eligibilityVerdict = OverlayEligibilityBadge.classify(
+                        ranked70Mode = RankingEligibility.get(context).mode == RankingEligibility.Mode.RANKED_70,
+                        rankingReady = catalog.rankingProblem.isBlank(),
+                        shadowKnown = shadow != ShadowRecognizer.State.UNKNOWN,
+                        eligibleCount = evaluation.eligible.size,
+                        borderlineCount = evaluation.borderline.size,
+                        genderPendingCount = evaluation.genderPending.size,
+                        currentEligible = ShadowRecognizer.targetName(species.displayName, shadow) in evaluation.eligible,
+                        cpExcludedCount = evaluation.cpExcluded.size
+                    )
                     finish(Outcome("$ivText | ${species.displayName} CP${effectiveCp} [$shadowLabel]$tallestLabel → $eligible$uncertain$sexNote", true,
-                            OverlayEligibilityBadge.decorate(
-                                displayIvText,
-                                OverlayEligibilityBadge.classify(
-                                    ranked70Mode = RankingEligibility.get(context).mode == RankingEligibility.Mode.RANKED_70,
-                                    rankingReady = catalog.rankingProblem.isBlank(),
-                                    shadowKnown = shadow != ShadowRecognizer.State.UNKNOWN,
-                                    eligibleCount = evaluation.eligible.size,
-                                    borderlineCount = evaluation.borderline.size,
-                                    genderPendingCount = evaluation.genderPending.size,
-                                    currentEligible = ShadowRecognizer.targetName(species.displayName, shadow) in evaluation.eligible,
-                                    cpExcludedCount = evaluation.cpExcluded.size
-                                ),
-                                true
-                            ), effectiveCp,
+                        displayIvText, effectiveCp,
                         if(shadow==ShadowRecognizer.State.UNKNOWN || evaluation.genderPending.isNotEmpty() || !result.reliable) Phase.REVIEW else Phase.SAVED,
                         speciesName = resolvedSpeciesName,
                         pendingTagVisible = ocr.pendingTagVisible,
                         boxStatusReviewOnly = boxStatusUnresolved && evaluation.genderPending.isEmpty() && result.reliable,
                         shadowMethod = decision.method, shadowState = shadow,
                         purificationPreview = purificationPreview,
-                        purificationPreviewSourceSpeciesId = species.id.takeIf { purificationPreview != null }))
+                        purificationPreviewSourceSpeciesId = species.id.takeIf { purificationPreview != null },
+                        eligibilityVerdict = eligibilityVerdict))
                 } catch (e: Exception) {
                     record.put("status", "pending")
                     record.put("targets", JSONArray())
