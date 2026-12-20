@@ -63,7 +63,7 @@ class ReaderBackupActivity : ComponentActivity() {
                     .setTitle("復元する内容を確認")
                     .setMessage(summary.describe() +
                         "\n\n現在ある履歴や設定は上書き・削除しません。" +
-                        "検索キューに既存の履歴がある場合は、安全のため復元を停止します。" +
+                        "ZIPと異なる検索キュー履歴がある場合は復元を停止します。同じ履歴は重複登録しません。" +
                         "\n\n実行前に読み取りフロートを終了してください。")
                     .setNegativeButton("キャンセル") { _, _ -> pending = null }
                     .setPositiveButton("既存を守って復元") { _, _ -> doRestore() }

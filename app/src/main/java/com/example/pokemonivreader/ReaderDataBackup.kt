@@ -17,7 +17,7 @@ import java.util.zip.ZipOutputStream
 
 /**
  * Portable Android-only data backup. Never captures cookies, API credentials or
- * an open SQLite/WAL file. Restore is add-only and refuses a populated queue.
+ * an open SQLite/WAL file. Restore is add-only and refuses a populated queue unless it exactly matches.
  * Chromium/WebView data is explicitly outside this archive.
  */
 internal object ReaderDataBackup {
@@ -49,7 +49,8 @@ internal object ReaderDataBackup {
     }
     data class Restored(
         val summary: Summary, val skippedSettings: Int, val importedFiles: Int,
-        val importedHistoryRecords: Int, val skippedHistoryRecords: Int
+        val importedHistoryRecords: Int, val skippedHistoryRecords: Int,
+        val visual: VisualMemoryStore.RestoreReport
     ) {
         fun describe(): String = buildString {
             append("復元処理が完了しました。\n")
@@ -61,6 +62,13 @@ internal object ReaderDataBackup {
             append("\nZIPに含まれていた内容：\n").append(summary.describe())
             append("\n既存の設定を優先した項目: ").append(skippedSettings).append("件")
             append("\n追加した画像: ").append(importedFiles).append("枚")
+            append("\n追加した認識見本: ").append(visual.added).append("件")
+            if (visual.duplicate > 0) {
+                append("\n同じ認識見本があるため追加しなかった件数: ").append(visual.duplicate).append("件")
+            }
+            if (visual.skippedCapacity > 0) {
+                append("\n上限に達したため追加しなかった認識見本: ").append(visual.skippedCapacity).append("件")
+            }
             append("\n画面を開き直して内容を確認してください。")
         }
     }
@@ -329,21 +337,52 @@ internal object ReaderDataBackup {
         }
     }
 
+    private val queueTextFields = setOf("search_text", "nickname", "ivs", "target_name")
+
+    private fun matchesQueueTable(db: android.database.sqlite.SQLiteDatabase, name: String,
+                                  incoming: JSONArray, fields: List<String>): Boolean {
+        val sorted = (0 until incoming.length()).map { incoming.getJSONObject(it) }
+            .sortedBy { it.getLong("_id") }
+        db.query(name, fields.toTypedArray(), null, null, null, null, "_id ASC").use { cursor ->
+            for (row in sorted) {
+                if (!cursor.moveToNext()) return false
+                for ((index, field) in fields.withIndex()) {
+                    val expected = if (row.isNull(field)) JSONObject.NULL
+                    else if (field in queueTextFields) row.getString(field)
+                    else row.getLong(field)
+                    if (jsonValue(cursor, index) != expected) return false
+                }
+            }
+            return !cursor.moveToNext()
+        }
+    }
+
     private fun insertRow(db: android.database.sqlite.SQLiteDatabase, table: String,
                           row: JSONObject, fields: List<String>) {
         val values = ContentValues()
         for (field in fields) {
             if (row.isNull(field)) values.putNull(field)
-            else when (field) {
-                "search_text", "nickname", "ivs", "target_name" -> values.put(field, row.getString(field))
-                else -> values.put(field, row.getLong(field))
-            }
+            else if (field in queueTextFields) values.put(field, row.getString(field))
+            else values.put(field, row.getLong(field))
         }
         db.insertOrThrow(table, null, values)
     }
 
+    private fun requireIdenticalExistingCapture(target: File, incoming: ByteArray) {
+        check(target.isFile && digest(target.readBytes()) == digest(incoming)) {
+            "同名の保存画像が存在します。既存画像は変更していません"
+        }
+    }
+
     fun restore(context: Context, bytes: ByteArray): Restored {
         val parsed = parse(bytes, context.packageName)
+        val captures = File(context.filesDir, ScreenCaptureService.CAPTURE_DIR)
+        // Check deterministic conflicts before committing preferences or the queue.
+        for ((name, data) in parsed.entries) {
+            if (!name.startsWith("captures/")) continue
+            val target = File(captures, name.removePrefix("captures/"))
+            if (target.exists()) requireIdenticalExistingCapture(target, data)
+        }
         val pref = parsed.data.getJSONObject("preferences")
         val incoming = parsed.data.getJSONObject("queue")
         val store = OverlayQueueStore(context)
@@ -358,15 +397,23 @@ internal object ReaderDataBackup {
                     db, "SELECT COUNT(*) FROM sessions", null)
                 val existingItems = android.database.DatabaseUtils.longForQuery(
                     db, "SELECT COUNT(*) FROM items", null)
-                if (incoming.getJSONArray("sessions").length() > 0 &&
-                    (existingSessions != 0L || existingItems != 0L))
-                    error("端末に検索キュー履歴が残っています。上書きせず停止しました")
                 val sessions = incoming.getJSONArray("sessions")
                 val items = incoming.getJSONArray("items")
-                for (i in 0 until sessions.length()) insertRow(db, "sessions",
-                    sessions.getJSONObject(i), sessionFields)
-                for (i in 0 until items.length()) insertRow(db, "items",
-                    items.getJSONObject(i), itemFields)
+                if (sessions.length() > 0 && (existingSessions != 0L || existingItems != 0L)) {
+                    // Previous restore may have committed the same queue before an image write failed.
+                    // Exact equality is a no-op; any differences (including progress) reject the restore.
+                    check(existingSessions == sessions.length().toLong() &&
+                        existingItems == items.length().toLong() &&
+                        matchesQueueTable(db, "sessions", sessions, sessionFields) &&
+                        matchesQueueTable(db, "items", items, itemFields)) {
+                        "端末に検索キュー履歴が残っています。上書きせず停止しました"
+                    }
+                } else {
+                    for (i in 0 until sessions.length()) insertRow(db, "sessions",
+                        sessions.getJSONObject(i), sessionFields)
+                    for (i in 0 until items.length()) insertRow(db, "items",
+                        items.getJSONObject(i), itemFields)
+                }
                 // Existing settings win. Never clear or overwrite keys, including OCR records.
                 for (name in preferences) {
                     val values = pref.getJSONObject(name)
@@ -390,15 +437,13 @@ internal object ReaderDataBackup {
         } finally { store.close() }
         // Images are add-only: never replace a newer screenshot with an older one.
         var addedFiles = 0
-        val captures = File(context.filesDir, ScreenCaptureService.CAPTURE_DIR)
         for ((name, data) in parsed.entries) {
             if (!name.startsWith("captures/")) continue
             captures.mkdirs()
             val target = File(captures, name.removePrefix("captures/"))
             if (target.exists()) {
-                check(target.isFile && digest(target.readBytes()) == digest(data)) {
-                    "同名の保存画像が存在します。既存画像は変更していません"
-                }
+                // Recheck at write time; a new conflict can still cause partial restore.
+                requireIdenticalExistingCapture(target, data)
                 continue
             }
             check(target.createNewFile()) { "保存画像を作成できませんでした" }
@@ -410,7 +455,8 @@ internal object ReaderDataBackup {
                 throw e
             }
         }
-        VisualFormMemory.store(context).restoreBackup(parsed.entries.getValue("visual-memory.zip"))
-        return Restored(parsed.summary, skipped, addedFiles, importedHistory, skippedHistory)
+        val visual = VisualFormMemory.store(context)
+            .restoreBackupReport(parsed.entries.getValue("visual-memory.zip"))
+        return Restored(parsed.summary, skipped, addedFiles, importedHistory, skippedHistory, visual)
     }
 }

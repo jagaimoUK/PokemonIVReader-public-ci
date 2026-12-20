@@ -124,14 +124,22 @@ class ReaderDataBackupTest {
 
     @Test fun populatedQueueRefusesOverwriteWithoutChangingHistory() {
         val bytes = seed()
+        OverlayQueueStore(context).use { store ->
+            store.writableDatabase.execSQL("UPDATE items SET search_copy_count = 3 WHERE _id = 91")
+        }
         try {
             ReaderDataBackup.restore(context, bytes)
-            fail("Must refuse a populated queue")
+            fail("Must refuse a queue whose saved progress differs")
         } catch (e: IllegalStateException) {
             assertTrue(e.message!!.contains("上書きせず"))
         }
         OverlayQueueStore(context).use { store ->
             assertEquals(1, store.sessions().size)
+            store.readableDatabase.rawQuery("SELECT search_copy_count FROM items WHERE _id = 91", null).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(3, cursor.getInt(0))
+                assertFalse(cursor.moveToNext())
+            }
         }
     }
 
