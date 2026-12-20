@@ -52,4 +52,35 @@ class BattleBoundaryCandidatesTest {
         assertTrue(infer(positive().filterNot { it.timeMs in 20_000L..22_000L }).isEmpty())
         org.junit.Assert.assertThrows(IllegalArgumentException::class.java) { infer(positive().reversed()) }
     }
+
+    @Test fun streamArmsAfterCountdownAndCanFinishTwoConsecutiveMatches() {
+        val stream = BattleBoundaryCandidates.Stream()
+        val finished = mutableListOf<BattleBoundaryCandidates.Candidate>()
+        for (offset in listOf(0L, 42_000L)) {
+            var armed = false
+            for (frame in positive()) {
+                val outcome = stream.append(frame.copy(timeMs = frame.timeMs + offset))
+                if (frame.timeMs == 11_000L) {
+                    assertEquals(5_000L + offset, stream.activeStartMs)
+                    armed = true
+                }
+                if (outcome != null) {
+                    assertTrue(armed)
+                    assertEquals(null, stream.activeStartMs)
+                    finished += outcome
+                }
+            }
+        }
+        assertEquals(listOf(BattleBoundaryCandidates.Candidate(5_000L, 36_500L),
+            BattleBoundaryCandidates.Candidate(47_000L, 78_500L)), finished)
+    }
+
+    @Test fun streamingGapClearsProvisionalRetention() {
+        val stream = BattleBoundaryCandidates.Stream()
+        for (frame in positive().filter { it.timeMs <= 11_000L }) stream.append(frame)
+        assertEquals(5_000L, stream.activeStartMs)
+        assertEquals(null, stream.append(Observation(13_000L, bothBattleHud = true)))
+        assertEquals(null, stream.activeStartMs)
+        assertTrue(positive().filter { it.timeMs > 13_000L }.mapNotNull(stream::append).isEmpty())
+    }
 }
