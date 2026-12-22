@@ -1,0 +1,32 @@
+name: Android release guard (synthetic tests)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/android-signed-release.yml'
+      - '.github/workflows/android-release-guard-tests.yml'
+      - 'tools/verify_public_release_floor.py'
+      - 'tools/release_queue_guard.py'
+      - 'tools/release_handoff.py'
+      - 'tools/release_inventory.py'
+      - 'tests/test_version_preparation.py'
+      - 'tests/test_release_queue_guard.py'
+      - 'tests/test_release_handoff.py'
+      - 'tests/test_release_inventory.py'
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check PyYAML==6.0.2
+      - run: python tests/test_version_preparation.py
+      - run: PYTHONPATH=tools python -m unittest discover -s tests -p 'test_release_queue_guard.py' -v
+      - run: PYTHONPATH=tools python -m unittest discover -s tests -p 'test_release_handoff.py' -v
+      - run: PYTHONPATH=tools python -m unittest discover -s tests -p 'test_release_inventory.py' -v
