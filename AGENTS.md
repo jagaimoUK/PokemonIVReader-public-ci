@@ -10,6 +10,14 @@ This file applies to all AI coding assistants and automation operating in this r
 - `jagaimoUK/pokemoniv` is a different Web application repository. Only work on it for explicitly requested Web work.
 - Never bulk-merge or cherry-pick old PRs/branches: the Public initial commit already includes most current code, and unrelated old commits can reintroduce excluded assets or obsolete functionality. Compare actual features and port only demonstrated gaps to this repository. Track decisions in `MIGRATION_STATUS.md`.
 
+- 作業開始時は対象SHAと最新版のルールを区別し、リモート `main:AGENTS.md` と対象ブランチの追加制約を確認する。
+
+## 最新情報・成果物・承認の確認（両アプリ共通）
+
+- **変わり得る情報は回答時に正本を再取得**：進捗・稼働版・担当・共有状況・成果物・承認状況など、他のAIや本人が更新できる情報については、その回答に必要な範囲を最新の正本から取得する。作業場所・担当・再開地点はNotionの既存タスクDB、技術進捗・コード・CIはGitHubや対象実行環境、成果物・共有状況は実際の保存先と共有先、承認は本人の最新の明示指示・確認可能な承認記録と現行規則を根拠とする。過去の取得結果やチャットの記憶を現在値とみなさず、再確認を求められたら必ず再取得する。
+- **確認した段階だけを報告**：成果物の作成、作成報告、共有手続き、共有先に成果物本体が存在すること、対象者が閲覧できること、実表示・動作確認は別の状態。報告やリンクだけで本体の存在・閲覧・動作を証明したとみなさない。必要に応じて対象版・確認時刻・確認先・未確認範囲を示し、取得できない場合は「未確認」と記載する。取得失敗・権限不足・検索で見つからないことを、存在しない証拠と混同しない。
+- 確認は回答・作業判断に必要な対象と時点に限る。同じ時点・範囲の有効な取得結果は再利用し、変更のない固定資料や無関係な機能の再確認、短間隔ポーリング、承認の取り直しを増やさない。再確認の明示依頼や新しい更新情報があれば該当正本を取り直す。確認不能でも安全な独立作業は続け、未確認事項を根拠に危険な操作をしない。既存の禁止・個別の承認条件・旧Railwayの定例確認省略は維持する。
+
 ## Release and security gates
 - Use Public GitHub Actions for debug build/unit/regression tests; do not assert a test succeeded unless its exact run passed. Avoid duplicate CI runs.
 - Normal Public CI does NOT publish installable APKs. A separate manual owner-only signed APK workflow is available, but it needs explicitly configured Environment secrets, version checks and a reviewed `main` branch; never run it on PRs or feature branches. Never claim a release-signed installed app was updated without a successful signed build and device installation.
@@ -61,7 +69,7 @@ This file applies to all AI coding assistants and automation operating in this r
 読み取りアプリと厳選アプリに共通して適用する。
 
 - 操作を停止・遅延させるチェックを独自に追加・厳格化しない。追加撮影、再認識、再試行、待機、確認ダイアログ、追加のユーザー操作を伴うチェックは、実装前に対話で相談し、承認を得る。
-- 有効な取得済み情報は再利用する。二次的情報の欠落だけで正常な処理を停止させない。
+- 操作時の有効な取得済み情報は再利用する。二次的情報の欠落だけで正常な処理を停止させない。AIの回答に必要な現在値の再取得は「最新情報・成果物・承認の確認」に従う。
 - 相談時は、①確認内容、②防ぐ問題、③実際に発生した問題か理論上のリスクか、④速度・操作性への影響、⑤省略の具体的リスク、⑥廃止・簡略化・既存情報の再利用などの代替案、⑦推奨案と根拠を説明する。未測定の時間・頻度は断定しない。
 - 重要な判断は一問ずつ、関連する軽微な判断はまとめてよい。前提が変わらない限り承認済み仕様の再承認を求めず、廃止済みのチェックを別名・別処理で復活させない。選択肢ごとに精度・速度・使用量節約の3軸で推奨モデル、思考量、実行環境を明記する。
 - 作業対象の未承認チェックは必要性と影響範囲を調査し、維持・簡略化・廃止を相談して決める。理由を確認せず削除せず、無関係な機能を毎回網羅調査しない。
@@ -72,7 +80,9 @@ This file applies to all AI coding assistants and automation operating in this r
 
 - 「次にCodexへ送る指示」や他の開発AIへの指示は、原則として一つの文章をコピーするだけで開始できる形式とし、コピーする範囲を明示する。
 - AGENTS.mdへの追加、仕様書の作成、確定仕様、実装条件、検証条件はその文章に含めるか、取得可能な正本URLとGit参照を明記する。追加でコピーが必要なら、その旨と対象を明示する。
-- モックアップを用いたUI開発の指示には、開発AIが閲覧可能なモックアップの共有リンク、またはNotionに添付した画像への参照を含める。閲覧可否を確認し、実装後は完成画面と照合する。非公開情報を無断で共有しない。
+- **UI変更前に設計・文言の正本を実際に読む**：対象リポジトリの最新 `DESIGN.md`・`UX-WRITING.md`（配置先が異なる場合は確認済みの正本）と、Notion「UI・UX設計｜DESIGN.md・画面レビューの共通基準」および対象画面の採用済み設計を取得し、画面の意図・設計・文言・操作結果・変更しない範囲を照合する。ファイルが未整備、アクセス不可、仕様が競合する場合はその旨と未確認の範囲を示し、採用済みNotion基準等の確認できる正本を使う。未承認案を確定仕様扱いせず、重大な判断が残る場合だけ確認する。非公開の参照・画像は公開リポジトリ・PR・ログに載せない。
+- **モックアップの品質改善は意図の具体化と反復を優先**：目的・利用者・操作順・期待結果・変更対象と保持範囲を明確にし、現行案と採用済み案を比較する。具体的な指摘 → 限定修正（採用済みの良い点を保持） → 実際の表示・必要な操作の再確認を繰り返す。重要な参考事例は本人の意図と照合し、既存モックや受入条件を活用する。モデル変更だけに頼らず、設計に共通化できる指摘を既存の共通設計基準・UXライティング・受入条件へ反映し、適切なモデル選定は維持する。
+- UI開発の指示には採用モック本体への閲覧可能な参照を含め、担当AIの閲覧可否を確認する。実装後は採用モックと実装画面を照合し、受入条件の結果を記録する。
 - **モックアップ共有を毎回実施**：新規提示・改訂ごとに、本人の追加指示を待たず該当する既存Notion設計・引継ぎページへ同じ版のモック本体を共有する。画面ID・版・採否・変更点を記録し旧版を保持する。操作可能なモックは自己完結HTML等の原本を添付し、静止画モックは画像を添付する。直接添付できない場合は既に承認された非公開共有先に原本を保存し、Notionに閲覧可能なリンクを記載する。文章や静止画だけで操作可能な原本の共有を済ませない。
 - **共有確認と終了報告**：保存後にNotionを再取得して版と添付・リンクの存在を確認し、原本を再取得できる場合は内容を照合する。担当AIの閲覧可否、実表示・実操作の確認範囲を区別する。毎回の提示時にNotionの共有先リンクと共有結果（添付済み／代替共有済み／未共有、再取得確認済み／未確認）を報告する。接続・権限・容量等で共有できない場合は原本を保全し、原因と再開手順を記録する。共有失敗で安全なレビューを止めず、成功扱いもしない。非公開情報の公開や共有権限の無断変更は禁止。
 - ユーザーの操作と開発AIの担当作業を区別する。別のAIや新規チャットに過去の会話が自動で渡ると仮定しない。
