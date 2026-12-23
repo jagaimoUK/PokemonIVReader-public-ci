@@ -137,7 +137,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
     private var individualChecks = GoIndividualChecks.fromPreference(placement.getString("individual_checks_v1", null))
     private var windowPilot = placement.getBoolean("individual_window_pilot_v1", false)
     private var manualHandoffs = placement.getBoolean("manual_handoffs_v1", false)
-    private var showNavigation = true
+    private var showNavigation = placement.getBoolean("show_navigation_v1", true)
     private var continuous = placement.getBoolean("continuous_enabled_v1", true)
     private var sequenceRunning = false
     private var prevSequenceAuthorized = false // Only an explicit prev button may authorize reset continuation.
@@ -1509,6 +1509,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             action(if (showNavigation) "戻る・次へを隠す" else "戻る・次へを表示", !controlsLocked) {
                 if (!controlsLocked) {
                     showNavigation = !showNavigation
+                    placement.edit().putBoolean("show_navigation_v1", showNavigation).apply()
                     refreshInputControls(notify = false)
                 }
             }
@@ -1685,7 +1686,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
         confirmAction = null; confirmButton = null; stopButton = null; handoffModeButton = null
         prevPreparationButton = null
         retryAction = null
-        previousButton = null; nextButton = null; showNavigation = true; steps = emptyList(); visibleSteps = emptyList(); itemsById.clear(); itemPositions.clear()
+        previousButton = null; nextButton = null; steps = emptyList(); visibleSteps = emptyList(); itemsById.clear(); itemPositions.clear()
         bubble?.visibility = View.VISIBLE
         SearchOverlayVisibility.setActive(false)
     }
