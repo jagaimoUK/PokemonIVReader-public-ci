@@ -79,6 +79,21 @@ class DiagnosticUploadTest {
         assertEquals(fresh,retained.last())
     }
 
+    @Test fun maintenancePrunesExpiredAndOtherEpochWithoutReorderingCurrentRows() {
+        val file=AtomicFile(File(temp.root,"maintenance-queue"))
+        val old=row(whenMs=now-DiagnosticUpload.MAX_RESIDENCE_MS-1)
+        val boundary=row(id=UUID.randomUUID().toString(),whenMs=now-DiagnosticUpload.MAX_RESIDENCE_MS)
+        val wrong=row(generation="retired")
+        val fresh=row(id=UUID.randomUUID().toString())
+        DiagnosticUpload.storeRows(file,listOf(old,boundary,wrong,fresh))
+        val expected=listOf(boundary,fresh).map { it.toString() }
+        assertEquals(expected,DiagnosticUpload.pruneCurrentRows(file,epoch,now).map { it.toString() })
+        assertEquals(expected,DiagnosticUpload.readRows(file).map { it.toString() })
+        val bytes=file.readFully()
+        assertEquals(expected,DiagnosticUpload.pruneCurrentRows(file,epoch,now).map { it.toString() })
+        assertTrue(bytes.contentEquals(file.readFully()))
+    }
+
     @Test fun onlyExplicitCloudRunOriginAndNoRedirectOrCredentialPropagation() {
         assertFalse(DiagnosticUpload.enabled)
         assertEquals("https://my-service.run.app",DiagnosticUpload.validOrigin("https://my-service.run.app:443/"))

@@ -71,7 +71,9 @@ internal object DiagnosticUpload {
                     active = config != null
                     loaded = true
                 }
-                if (active && !authPaused && queue(app).isNotEmpty()) schedule(app, false)
+                val current = config?.epoch ?: return@synchronized
+                val keep = pruneCurrentRows(queueFile(app), current, System.currentTimeMillis())
+                if (!authPaused && keep.isNotEmpty()) schedule(app, false)
             }
         }
     }
@@ -222,6 +224,13 @@ internal object DiagnosticUpload {
         write(file,arr.toString().toByteArray(Charsets.UTF_8))
     }
 
+    internal fun pruneCurrentRows(file: AtomicFile, current: String, now: Long): List<JSONObject> {
+        val rows = readRows(file)
+        val keep = rows.filter { isCurrent(it,current,now) }
+        if (rows.size != keep.size) storeRows(file,keep)
+        return keep
+    }
+
     private fun queue(app: Context) = readRows(queueFile(app))
     private fun saveQueue(app: Context, rows: List<JSONObject>) = storeRows(queueFile(app),rows)
 
@@ -305,16 +314,19 @@ internal object DiagnosticUpload {
 
     fun drain(app: Context, stopped: () -> Boolean): Boolean {
         val value=synchronized(lock) {
-            if (authFile(app).baseFile.isFile) return true
-            readConfig(app) ?: return true
+            val current = readConfig(app) ?: return true
+            if (authFile(app).baseFile.isFile) {
+                // Even when paused, expire diagnostic rows without retrying authentication.
+                runCatching { pruneCurrentRows(queueFile(app), current.epoch, System.currentTimeMillis()) }
+                return true
+            }
+            current
         }
         repeat(MAX_ITEMS) {
             if (stopped()) return false
             val row=synchronized(lock) {
                 if (readConfig(app)!=value) return true
-                val all=queue(app)
-                val keep=all.filter { isCurrent(it,value.epoch,System.currentTimeMillis()) }
-                if (all.size!=keep.size) saveQueue(app,keep)
+                val keep=pruneCurrentRows(queueFile(app), value.epoch, System.currentTimeMillis())
                 keep.firstOrNull()?.getJSONObject("row") ?: return true
             }
             val id=row.getString("logId")
