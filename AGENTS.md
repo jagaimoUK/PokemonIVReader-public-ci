@@ -108,3 +108,5 @@ This file applies to all AI coding assistants and automation operating in this r
 ## 旧Railway連携の再確認省略（2026-12-02）
 
 - ユーザーは旧RailwayのGitHub連携を解除済みと報告し、今後の再確認は不要と明示した。旧Railwayに関する定例確認・プラグイン接続要求・解除確認待ちを省略する（上記の旧Railway再確認に関するルールに優先）。ただし、新たな連携再開を示す具体的な情報が出た場合は報告する。本番デプロイの承認・現行環境の安全確認・データ保護は維持する。
+
+- **読み取り診断ログの自動蓄積（タスク188）**：[公開可能な実装契約と試験手順](tools/diagnostic_ingest/README.md)。設定は既定で無効。実データ、認証値、非公開台帳リンクを公開しない。

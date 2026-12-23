@@ -597,6 +597,7 @@ internal fun IvReaderScreen(ivRevision: Int, refreshOnOpen: Boolean = true) {
                 TextButton(onClick = { showReferences = true }) { Text("見本・バックアップ") }
             }
         }
+        item { TextButton(onClick = { context.startActivity(Intent(context, DiagnosticUploadSettingsActivity::class.java)) }) { Text("診断ログの自動送信") } }
         item { Text("見本・バックアップ：姿の見本と保存データを管理。評価パネルの範囲は読み取りオーバーレイの「ボタンを学習」から設定できます。", style = MaterialTheme.typography.bodySmall) }
         item {
             Button(onClick = {
