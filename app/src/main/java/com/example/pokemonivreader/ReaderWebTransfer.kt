@@ -51,9 +51,11 @@ internal object ReaderWebTransfer {
             Handler(Looper.getMainLooper()).post {
                 try {
                     val uri=attempt.getOrThrow()
-                    ReaderOverlayVisibility.hideForWebSelection()
                     app.startActivity(Intent(Intent.ACTION_VIEW,uri).addCategory(Intent.CATEGORY_BROWSABLE)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    runCatching { ReaderOverlayVisibility.hideForWebSelection() }.onFailure {
+                        android.util.Log.w("ReaderWebTransfer", "automation Web overlay hide failed")
+                    }
                 } catch (_:Exception) {
                     android.util.Log.w("ReaderWebTransfer", "automation transfer failed")
                 } finally {busy.set(false)}

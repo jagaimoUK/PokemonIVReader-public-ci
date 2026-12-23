@@ -45,6 +45,48 @@ class ReaderWebTransferTest {
         } catch (_: IllegalArgumentException) { }
     }
 
+    @Test
+    @org.robolectric.annotation.LooperMode(org.robolectric.annotation.LooperMode.Mode.PAUSED)
+    fun failedAutomaticLaunchKeepsOverlayAndPendingForExplicitResume() {
+        val base=org.robolectric.RuntimeEnvironment.getApplication()
+        val events=mutableListOf<String>()
+        var launchFails=true
+        val app=object : android.content.ContextWrapper(base) {
+            override fun getApplicationContext(): android.content.Context = this
+            override fun startActivity(intent: android.content.Intent) {
+                events += "launch"
+                if (launchFails) throw android.content.ActivityNotFoundException("synthetic")
+            }
+        }
+        val store=ReaderAutomationStore(app)
+        store.beginReading()
+        val text="# ヌオー\n0,11,12"
+        val pending=store.prepare(text)
+        val worker=ReaderWebTransfer::class.java.getDeclaredField("worker").apply { isAccessible=true }
+            .get(null) as java.util.concurrent.ExecutorService
+        com.example.pokemonivreader.overlayqueue.ReaderOverlayVisibility.registerWebHider { events += "hide" }
+        fun awaitTransfer() {
+            worker.submit {}.get(5,java.util.concurrent.TimeUnit.SECONDS)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+        try {
+            ReaderWebTransfer.automate(app,resume=true)
+            awaitTransfer()
+            assertEquals(listOf("launch"),events)
+            assertEquals(pending,store.pending())
+            assertEquals(text,store.snapshot())
+            assertEquals("calculating",store.state)
+            launchFails=false
+            ReaderWebTransfer.automate(app,resume=true)
+            awaitTransfer()
+            assertEquals(listOf("launch","launch","hide"),events)
+            assertEquals(pending,store.pending())
+            assertEquals(text,store.snapshot())
+        } finally {
+            com.example.pokemonivreader.overlayqueue.ReaderOverlayVisibility.registerWebHider(null)
+        }
+    }
+
     @Test fun invalidAndOversizedPayloadsAreRejectedWithoutTruncation() {
         for (text in listOf("", "個体値厳選\n0,0,0", "個体値厳選\n# ヌオー\n" + "あ".repeat(128001))) {
             try { ReaderWebTransfer.uri(text); fail("Must reject incomplete or oversized payload") }
