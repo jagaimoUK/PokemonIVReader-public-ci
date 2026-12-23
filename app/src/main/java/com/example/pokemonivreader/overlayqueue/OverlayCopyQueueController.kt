@@ -2066,6 +2066,7 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
             // a prev-reset command from the per-Pokémon search button.
             sequenceRunning = true
             cursor.moveTo(itemPositions.getValue(item.id), steps.size)
+            saveFlow() // Retain the selected resume point before dispatch can fail or be interrupted.
         }
         val target = GoTextInputAccessibilityService.Target.SEARCH
         val runGeneration = continuousGeneration

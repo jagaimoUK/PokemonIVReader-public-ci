@@ -439,6 +439,53 @@ class OverlayUsabilityTest {
         assertEquals(7, list.firstVisiblePosition)
     }
 
+    @Test fun rejectedLaterSearchRetainsSelectedCursorBeforeDispatch() = verifyLaterSearchDispatchCheckpoint(false)
+
+    @Test fun delayedLaterSearchRetainsSelectedCursorAndIgnoresStaleCallback() = verifyLaterSearchDispatchCheckpoint(true)
+
+    private fun verifyLaterSearchDispatchCheckpoint(accepted: Boolean) {
+        val prefs = context.getSharedPreferences("overlay_queue_placement", 0)
+        prefs.edit().putBoolean("continuous_enabled_v1", true).commit()
+        val session = store.importPairs(List(30) { pair(cp = 500 + it) })
+        val wanted = all()[10]
+        val prior = all().first()
+        store.setWorkflowVerified(prior.id, true, true)
+        val before = all()
+        open()
+        val c = controller!!
+        val positions = c.javaClass.getDeclaredField("itemPositions").apply { isAccessible = true }.get(c) as Map<*, *>
+        val wantedPosition = positions[wanted.id] as Int
+        val key = "flow_${session}_cursor_v7"
+        assertTrue(wantedPosition > 0)
+        var calls = 0
+        var delayed: ((Boolean, String) -> Unit)? = null
+        c.individualRequester = { item, _, callback ->
+            calls++
+            assertEquals(wanted.id, item.id)
+            assertEquals(wanted.search, item.search)
+            assertEquals(wantedPosition, prefs.getInt(key, 0))
+            delayed = callback
+            accepted
+        }
+        c.javaClass.getDeclaredMethod("requestGoInput", OverlayQueueStore.Item::class.java,
+            Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType).apply { isAccessible = true }
+            .invoke(c, wanted, true, true)
+        assertEquals(1, calls)
+        assertEquals(wantedPosition, prefs.getInt(key, 0))
+        c.destroy(); controller = null
+        // Callback for the closed generation must not mark the selected item as completed.
+        delayed?.invoke(true, "synthetic stale result")
+        open()
+        val restored = controller!!
+        val steps = restored.javaClass.getDeclaredField("visibleSteps").apply { isAccessible = true }.get(restored) as List<*>
+        assertEquals(wanted.id, (steps.firstOrNull() as? OverlayQueuePresentation.Step)?.item?.id)
+        assertEquals(wantedPosition, prefs.getInt(key, 0))
+        assertEquals(before, all())
+        assertTrue(store.workflowVerified(prior.id, true))
+        assertFalse(store.workflowVerified(wanted.id, true))
+        assertEquals(1, calls)
+    }
+
     @Test fun changedVisibleSuffixAfterLaterSearchPreservesSelectedIdentityOnFailureAndReopen() {
         val prefs=context.getSharedPreferences("overlay_queue_placement",0)
         prefs.edit().putBoolean("continuous_enabled_v1",true).commit()
