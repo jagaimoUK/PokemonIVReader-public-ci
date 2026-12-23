@@ -241,6 +241,8 @@ internal fun IvReaderScreen(ivRevision: Int, refreshOnOpen: Boolean = true) {
     var savedCropTemplate by remember(context) { mutableStateOf(loadCropTemplate(context)) }
     var cropMessage by remember { mutableStateOf<String?>(null) }
     var captureIssue by remember { mutableStateOf<String?>(null) }
+    var webTransferIssue by remember { mutableStateOf<String?>(null) }
+    var webTransferInFlight by remember { mutableStateOf(false) }
 
     fun replaceImages(uris: List<Uri>) {
         if (uris.isEmpty()) return
@@ -544,8 +546,20 @@ internal fun IvReaderScreen(ivRevision: Int, refreshOnOpen: Boolean = true) {
                 modifier = Modifier.fillMaxWidth(),
                 enabled = autoRecords.any(AutoIvRecords::canExport)
             ) { Text("自動登録データをコピー") }
-            Button(onClick = { ReaderWebTransfer.send(context) }, modifier = Modifier.fillMaxWidth(),
-                enabled = autoRecords.any(AutoIvRecords::canExport)) { Text("厳選アプリへ送る") }
+            Button(onClick = {
+                if (!webTransferInFlight) {
+                    webTransferInFlight = true
+                    webTransferIssue = null
+                    ReaderWebTransfer.send(context) {
+                        webTransferInFlight = false
+                        webTransferIssue = it
+                    }
+                }
+            }, modifier = Modifier.fillMaxWidth(),
+                enabled = !webTransferInFlight && autoRecords.any(AutoIvRecords::canExport)) {
+                Text("厳選アプリへ送る")
+            }
+            webTransferIssue?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     Text("厳選アプリで進化先を確認して計算します。コピーは手動貼り付け用です。",
                         style = MaterialTheme.typography.bodySmall)
                 }

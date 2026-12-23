@@ -87,6 +87,11 @@ internal object ReaderShadowControls {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == ShadowRecognizer.MODE_KEY) toggle.post { refresh() }
         }
+        val transferIssue = TextView(context).apply {
+            visibility = android.view.View.GONE
+            setTextColor(Color.WHITE)
+            accessibilityLiveRegion = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
         return LinearLayout(context).apply {
             rootView = this
             orientation = LinearLayout.VERTICAL
@@ -108,7 +113,16 @@ internal object ReaderShadowControls {
                     minHeight = (48 * density).toInt()
                     setTextColor(Color.rgb(232, 239, 232))
                     background = capsule(Color.rgb(81, 108, 93), density)
-                    setOnClickListener { ReaderWebTransfer.send(context) }
+                    setOnClickListener {
+                        if (!isEnabled) return@setOnClickListener
+                        isEnabled = false
+                        transferIssue.visibility = android.view.View.GONE
+                        ReaderWebTransfer.send(context) { issue ->
+                            isEnabled = true
+                            transferIssue.text = issue.orEmpty()
+                            transferIssue.visibility = if (issue == null) android.view.View.GONE else android.view.View.VISIBLE
+                        }
+                    }
                 }, LinearLayout.LayoutParams(0, -2, 1f))
                 addView(TextView(context).apply {
                     text = "⋯"
@@ -124,6 +138,7 @@ internal object ReaderShadowControls {
                     marginStart = (3 * density).toInt()
                 })
             }, LinearLayout.LayoutParams(-1, -2))
+            addView(transferIssue, LinearLayout.LayoutParams(-1, -2))
             addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(view: View) { prefs.registerOnSharedPreferenceChangeListener(listener); refresh() }
                 override fun onViewDetachedFromWindow(view: View) { prefs.unregisterOnSharedPreferenceChangeListener(listener) }

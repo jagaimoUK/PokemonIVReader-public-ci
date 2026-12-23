@@ -108,14 +108,20 @@ class ReaderCleanupStoreTest {
             RankingEligibility.Mode.fromStored(prefs.getString(RankingEligibility.MODE_KEY, null)))
     }
 
-    @Test fun existingReaderTransferAndShadowControlsArePreservedWithOnlyEllipsis() {
+    @Test fun readerControlsKeepEllipsisAndHideTransferFeedbackInitially() {
         val capture = TextView(activity)
         var clicks = 0
         val root = ReaderShadowControls.wrap(activity, capture) { clicks++ }
-        assertEquals(3, root.childCount)
+        assertEquals(4, root.childCount)
+        assertSame(capture, root.getChildAt(0))
         val row = root.getChildAt(2) as LinearLayout
+        assertEquals(2, row.childCount)
         val transfer = row.getChildAt(0) as TextView
         val more = row.getChildAt(1) as TextView
+        val transferFeedback = root.getChildAt(3) as TextView
+        assertEquals(View.GONE, transferFeedback.visibility)
+        assertTrue(transferFeedback.text.isEmpty())
+        assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, transferFeedback.accessibilityLiveRegion)
         assertEquals("厳選へ送る", transfer.text)
         assertEquals("⋯", more.text)
         assertFalse(more.text.toString().contains("その他"))
