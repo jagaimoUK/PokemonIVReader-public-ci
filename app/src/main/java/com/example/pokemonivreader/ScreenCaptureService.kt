@@ -1248,7 +1248,7 @@ class ScreenCaptureService : Service() {
         if (!checkpoint.archiveActiveAndClear()) {
             val message = "CP計画を履歴に退避・リセットできませんでした。新しい収集は開始しません。"
             updateNotification(message)
-            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
+            android.util.Log.w("ScreenCaptureService", message)
             return false
         }
         clearBoxReferenceCache()

@@ -1293,9 +1293,9 @@ class OverlayCopyQueueController private constructor(private val app: Context) {
                     .setMessage(full)
                     .setPositiveButton("閉じる", null)
                     .setNeutralButton("コピー") { _, _ ->
-                        (app.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager)
-                            ?.setPrimaryClip(android.content.ClipData.newPlainText("status", full))
-                        toast("メッセージをコピーしました")
+                        runCatching { com.example.pokemonivreader.ClipboardCopy.write(app, "status", full) }
+                            .onSuccess { toast("メッセージをコピーしました") }
+                            .onFailure { toast("メッセージをコピーできませんでした") }
                     }.create()
                 dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
                 dialog.show()
