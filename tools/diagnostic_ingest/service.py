@@ -309,9 +309,10 @@ def make_handler(ingest):
                 return self.send_payload(429,{"error":"rate_limited"},retry=60)
             length=self.headers.get_all("Content-Length",[])
             if (len(length)!=1 or not re.fullmatch(r"[0-9]{1,7}",length[0]) or
-                    self.headers.get("Transfer-Encoding") or self.headers.get("Content-Encoding")):
+                    self.headers.get_all("Transfer-Encoding") or self.headers.get_all("Content-Encoding")):
                 return self.send_payload(400,{"error":"invalid_body"})
-            if self.headers.get("Content-Type","").split(";")[0].strip().lower()!="application/json":
+            content_types=self.headers.get_all("Content-Type",[])
+            if len(content_types)!=1 or content_types[0].split(";")[0].strip().lower()!="application/json":
                 return self.send_payload(415,{"error":"content_type"})
             size=int(length[0])
             if size>MAX_REQUEST:

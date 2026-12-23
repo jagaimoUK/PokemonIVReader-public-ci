@@ -98,6 +98,52 @@ class HttpTests(unittest.TestCase):
         for bad in (b'{"a":1,"a":2}',b'\xff',raw[:-1],packed(payload(occurredAtMs=1))):
             self.assertEqual(self.post(bad)[0],400)
 
+    def raw_post(self, extra_headers):
+        # Construct raw framing to ensure the HTTP library does not canonicalize
+        # malformed or repeated fields before they reach the handler.
+        import socket
+        raw = packed(payload())
+        headers = [("Host", "localhost"), ("Authorization", "Bearer "+TOKEN),
+                   ("Content-Length", str(len(raw))), *extra_headers,
+                   ("Connection", "close")]
+        wire = b"POST /v1/diagnostics HTTP/1.1\r\n" + b"".join(
+            (name+": "+value+"\r\n").encode("ascii") for name,value in headers
+        ) + b"\r\n" + raw
+        with socket.create_connection(self.server.server_address, timeout=3) as sock:
+            sock.sendall(wire)
+            response = http.client.HTTPResponse(sock)
+            response.begin()
+            return response.status, json.loads(response.read())
+
+    def test_empty_content_encoding_rejected(self):
+        self.assertEqual(self.raw_post([("Content-Type","application/json"),
+                                       ("Content-Encoding","")]),
+                         (400,{"error":"invalid_body"}))
+        self.assertFalse(self.sink.rows)
+
+    def test_empty_transfer_encoding_rejected(self):
+        self.assertEqual(self.raw_post([("Content-Type","application/json"),
+                                       ("Transfer-Encoding","")]),
+                         (400,{"error":"invalid_body"}))
+        self.assertFalse(self.sink.rows)
+
+    def test_repeated_encoding_headers_rejected(self):
+        self.assertEqual(self.raw_post([("Content-Type","application/json"),
+                                       ("Content-Encoding",""),
+                                       ("Content-Encoding","gzip")]),
+                         (400,{"error":"invalid_body"}))
+        self.assertFalse(self.sink.rows)
+
+    def test_repeated_content_type_rejected(self):
+        self.assertEqual(self.raw_post([("Content-Type","application/json"),
+                                       ("Content-Type","text/plain")]),
+                         (415,{"error":"content_type"}))
+        self.assertFalse(self.sink.rows)
+
+    def test_standard_json_charset_works(self):
+        self.assertEqual(self.raw_post([("Content-Type","application/json; charset=utf-8")])[0],201)
+        self.assertTrue(self.sink.rows)
+
 class ReadTests(unittest.TestCase):
     def test_missing_conflicting_duplicate_and_corrupted_chunks(self):
         row=payload(512)
