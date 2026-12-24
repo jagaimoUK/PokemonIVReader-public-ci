@@ -250,6 +250,7 @@ const native=window.FlashcardAndroid;
 let refreshTimer;
 let db,catalog,decks=[],reviews={},session=null,undo=null,limit=10,revealed=false,busy=false,draft=null,editingSpecies=null,syncing=false,updated=0;
 let manualCatalogPending=false,manualCatalogRunning=false,privateConnecting=false;
+let catalogRecoverySource=null,recoveryAttempted=false;
 function message(value,error=false){delete $('status').dataset.grade;$('status').textContent=value;$('status').className=error?'error':'quiet';}
 function transaction(stores,fn){return new Promise((resolve,reject)=>{const tx=db.transaction(stores,'readwrite');tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||Error('保存できません'));fn(tx);});}
 function read(store,key){return new Promise((resolve,reject)=>{const req=db.transaction(store).objectStore(store).get(key);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});}
@@ -299,6 +300,8 @@ function deckInfo(){const d=currentDeck(),result=d?C.deckCards(d,catalog):{items
  $('homeWait').hidden=!!count||!wait;
  if(wait)$('homeWait').textContent=retryTimeText(wait);
  $('homeReplay').disabled=!result.items.length;
+ if(catalogRecoverySource&&!sessionCanRender(catalog,session)){$('start').disabled=true;$('homeReplay').disabled=true;$('resume').disabled=true;$('syncPanel').open=true;}
+ else $('resume').disabled=false;
  refreshAt(Math.min(...[wait,nextDue].filter(t=>t>now)),now,()=>{if(!$('home').hidden)deckInfo();});}
 function retryTimeText(wait){return '最後の1問は ' + new Date(wait).toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'}) + ' から誤答だけ復習できます。';}
 function notifyDate(){const info=C.dueInfo(decks,catalog,reviews);return info.next?new Date(info.next).toLocaleString('ja-JP'):'';}
@@ -335,7 +338,7 @@ function draw(){show('study');const c=session.cards[session.index];$('undo').dis
  $('card').setAttribute('aria-label',revealed?'左半分で見直し、右半分で正解':'技カウントカード');$('again').disabled=$('correct').disabled=!revealed||busy;
  $('sessionInfo').textContent='答えを表示したら、左半分をタップで見直し、右半分をタップで正解。';}
 async function start(mode='deck',cap=limit,fromFinished=false){
- if(busy)return;
+ if(busy||catalogRecoverySource&&!sessionCanRender(catalog,session))return;
  busy=true;
  let started=false;
  try{
@@ -423,11 +426,87 @@ function validateFetchedCatalog(data){
   [m.gain,m.cost,m.turns].every(v=>Number.isFinite(v)&&v>=0))&&Object.values(next.species).every(p=>
    isObject(p)&&typeof p.name==='string'&&moveList(p.fast)&&moveList(p.charged));
  if(!entriesValid||!next.decks.length||!next.decks.every(rows)||!next.leagues.every(rows)||
+    next.leagues.some(l=>new Set(l.rows.map(r=>r.species)).size!==l.rows.length)||
+    new Set(next.decks.map(d=>d.id)).size!==next.decks.length||
     !['rank:1500','rank:2500','rank:10000'].every(id=>next.leagues.filter(l=>l.id===id).length===1))
    throw Error('配信された技とランキングのデータが不完全です');
  return next;
 }
-function canApplyCatalog(){return !$('home').hidden&&!busy&&!(session?.index<session?.cards.length);}
+// A matching source hash must describe the matching bundled snapshot.  A new hash
+// is only a provenance hint, not proof that all upstream rows were generated.
+// Until the publisher supplies verifiable removal metadata, retain the usable
+// offline snapshot on unexpected loss.  Never delete user decks to reconcile it.
+function verifySnapshotContinuity(next,previous,bundled,saved,active){
+ const fields=['gamemaster.json','move_names.csv','rankings-1500.json','rankings-2500.json','rankings-10000.json'];
+ const manifest=d=>d?.sources?.sha256;
+ const valid=d=>fields.every(k=>typeof manifest(d)?.[k]==='string'&&/^[0-9a-f]{64}$/i.test(manifest(d)[k]));
+ const has=(o,k)=>Object.hasOwn(o,k);
+ const sorted=x=>[...x].sort();
+ const same=(a,b)=>a.length===b.length&&a.every((x,i)=>x===b[i]);
+ const contains=(a,b)=>Object.keys(a).every(k=>has(b,k));
+ const incomplete=()=>{const e=Error('配信された技データの収録範囲を確認できません。端末のデータを保持します。');e.name='CatalogContinuityError';throw e;};
+ function reconcile(){const e=Error('登録済みカードまたは技の収録範囲に変更があります。確認済みの端末データを保持します。');e.name='CatalogReconciliationRequired';throw e;}
+ if(!valid(next)||next.sources.pvpoke!==bundled.sources.pvpoke||next.sources.move_names!==bundled.sources.move_names)incomplete();
+ const current=manifest(next),known=manifest(bundled);
+ const sameGame=current['gamemaster.json']===known['gamemaster.json'];
+ const rankSig=l=>l.rows.map(r=>JSON.stringify([r.species,sorted(r.fast),sorted(r.charged),r.score??null])).sort();
+ if(!contains(bundled.species,next.species)||!contains(bundled.moves,next.moves))incomplete();
+ if(sameGame){
+  if(!same(sorted(Object.keys(bundled.species)),sorted(Object.keys(next.species)))||
+     !same(sorted(Object.keys(bundled.moves)),sorted(Object.keys(next.moves))))incomplete();
+  for(const [id,p] of Object.entries(bundled.species)){
+   const q=next.species[id];
+   if(!same(sorted(p.fast),sorted(q.fast))||!same(sorted(p.charged),sorted(q.charged)))incomplete();
+  }
+  for(const [id,m] of Object.entries(bundled.moves)){
+   const q=next.moves[id];if(m.gain!==q.gain||m.cost!==q.cost||m.turns!==q.turns)incomplete();
+  }
+ }
+ // Only use the previous snapshot as a coverage anchor if it includes the full
+ // bundled species/moves. This allows recovery from an already partial cache.
+ const refs=[bundled];
+ if(previous!==bundled&&valid(previous)&&contains(bundled.species,previous.species)&&contains(bundled.moves,previous.moves))refs.push(previous);
+ for(const source of refs){
+  if(!contains(source.species,next.species)||!contains(source.moves,next.moves))reconcile();
+  for(const [id,p] of Object.entries(source.species)){
+   const q=next.species[id];
+   if(p.fast.some(m=>!q.fast.includes(m))||p.charged.some(m=>!q.charged.includes(m)))reconcile();
+  }
+  for(const n of [1500,2500,10000]){
+   const old=source.leagues.find(l=>l.id==='rank:'+n),fresh=next.leagues.find(l=>l.id==='rank:'+n);
+   if(!old||!fresh)incomplete();
+   // An extreme shrink is suspicious even when the supplied source hash changed.
+   // This is a conservative guard, not proof of completeness.
+   if(fresh.rows.length<old.rows.length/2)incomplete();
+   if(source===bundled&&sameGame&&current['rankings-'+n+'.json']===known['rankings-'+n+'.json']&&!same(rankSig(old),rankSig(fresh)))incomplete();
+  }
+ }
+ function preserve(species,fast,charged){
+  const old=previous.species[species]||bundled.species[species],fresh=next.species[species];
+  if(old&&!fresh)reconcile();
+  for(const move of [...fast,...charged])if(move&&(has(previous.moves,move)||has(bundled.moves,move))&&!has(next.moves,move))reconcile();
+  if(old&&fresh&&(fast.some(id=>old.fast.includes(id)&&!fresh.fast.includes(id))||charged.some(id=>old.charged.includes(id)&&!fresh.charged.includes(id))))reconcile();
+ }
+ for(const d of saved){
+  for(const row of [...(d.extra||[]),...(!d.id.startsWith('meta:pvpoke:')?(d.rows||[]):[])])preserve(row.species,row.fast||[],[...(row.charged||[]),...(row.sequences||[]).flat()]);
+ }
+ for(const c of active?.cards||[])preserve(c.species,[c.fast],[c.charged,...(c.sequence||[])]);
+}
+function chooseStartupCatalog(cached,bundled,saved,active){
+ if(!cached||catalogStamp(cached)<catalogStamp(bundled))return {catalog:publicCatalog(bundled),recovery:null};
+ try{const fresh=validateFetchedCatalog(cached);verifySnapshotContinuity(fresh,bundled,bundled,saved,active);return {catalog:fresh,recovery:null};}
+ catch{return {catalog:publicCatalog(bundled),recovery:cached};}
+}
+function sessionCanRender(data,active){
+ if(!active||active.index>=active.cards.length)return true;
+ return active.cards.slice(active.index).every(c=>{
+  const p=data.species[c.species]||data.species[c.species?.replace(/_shadow$/,'')];
+  const charged=c.sequence||[c.charged];
+  return !!p&&!!data.moves[c.fast]&&p.fast.includes(c.fast)&&charged.every(m=>data.moves[m]&&p.charged.includes(m));
+ });
+}
+function recoveryNotice(){return '保存データの収録範囲を確認できないため、内蔵版（'+catalog.retrieved+'）を使用中です。記録は保持しています。同期で完全なデータを確認します。';}
+function canApplyCatalog(){return !$('home').hidden&&!busy&&(!(session?.index<session?.cards.length)||Boolean(catalogRecoverySource&&!sessionCanRender(catalog,session)));}
 async function sync(force=false){
  if(force&&!manualCatalogRunning)manualCatalogPending=true;
  if(syncing){if(force)setCatalogStatus('技データを更新中です。');return;}
@@ -440,29 +519,40 @@ async function sync(force=false){
  if(manual)setCatalogStatus('技データを確認中です…');
  try{
   const last=await read('kv','catalogChecked');
-  if(manual||!last||Date.now()-last>86400000){
-   const response=await fetch('/reader-api/v1/flashcards',{headers:{'If-None-Match':'"'+catalog.revision+'"'},credentials:'omit',cache:'no-cache',signal:AbortSignal.timeout(12000)});
+  if(manual||(catalogRecoverySource&&!recoveryAttempted)||(!catalogRecoverySource&&(!last||Date.now()-last>86400000))){
+   const recovered=Boolean(catalogRecoverySource);
+   if(recovered)recoveryAttempted=true;
+   const headers=recovered?{}:{'If-None-Match':'"'+catalog.revision+'"'};
+   const response=await fetch('/reader-api/v1/flashcards',{headers,credentials:'omit',cache:'no-cache',signal:AbortSignal.timeout(12000)});
    let next=null;
    if(response.status!==304&&response.status!==204){
     if(!response.ok)throw Error('カタログ取得に失敗しました');
     next=validateFetchedCatalog(await response.json());
    }
    if(!canApplyCatalog()){if(manual){manualCatalogPending=true;setCatalogStatus('学習終了後に技データを更新します。');}return;}
+   if(recovered&&!next){setCatalogStatus(recoveryNotice());return;}
    if(next&&catalogStamp(next)<catalogStamp(catalog)){
-    if(manual)setCatalogStatus('配信データが端末より古いため、端末の技データを使います。');
+    if(recovered)setCatalogStatus(recoveryNotice());
+    else if(manual)setCatalogStatus('配信データが端末より古いため、端末の技データを使います。');
    }else{
-    const changed=next&&next.revision!==catalog.revision;
+    const changed=next&&(recovered||next.revision!==catalog.revision);
+    if(changed)verifySnapshotContinuity(next,catalog,window.FLASHCARD_BOOTSTRAP,decks,session);
+    if(recovered&&!sessionCanRender(next,session)){setCatalogStatus(recoveryNotice()+' 途中の学習は再開できるデータが届くまで保持します。');return;}
     const merged=changed?C.mergeDecks(decks,next.decks):decks;
-    await transaction(['kv'],tx=>{if(changed){put(tx,'catalog',next);put(tx,'decks',merged);}put(tx,'catalogChecked',Date.now());});
-    if(changed){catalog=next;decks=merged;if(canApplyCatalog())home();}
-    if(manual)setCatalogStatus(changed?'技・ランキングを更新しました。':'技・ランキングは最新です。');
+    const oldEvidence=recovered?await read('kv','catalogRecoveryOriginal'):null;
+    if(!canApplyCatalog()){if(manual)manualCatalogPending=true;return;}
+    await transaction(['kv'],tx=>{if(changed){if(recovered&&!oldEvidence)put(tx,'catalogRecoveryOriginal',catalogRecoverySource);put(tx,'catalog',next);put(tx,'decks',merged);}put(tx,'catalogChecked',Date.now());});
+    if(changed){catalog=next;decks=merged;if(recovered){catalogRecoverySource=null;recoveryAttempted=false;}if(!$('home').hidden)home();}
+    if(recovered)setCatalogStatus('技データを復旧しました。学習記録は保持しています。');
+    else if(manual)setCatalogStatus(changed?'技・ランキングを更新しました。':'技・ランキングは最新です。');
    }
   }
-  if(!canApplyCatalog())return;
+  if(!canApplyCatalog()||catalogRecoverySource)return;
   if(!privateConnecting)await syncCustomMeta();
   updated=Date.now();await transaction(['kv'],tx=>put(tx,'updated',updated));if(canApplyCatalog())home();
  }catch(e){
-  if(manual)setCatalogStatus('技データを更新できませんでした。端末に保存済みのデータで学習できます。');
+  if(catalogRecoverySource)setCatalogStatus(recoveryNotice()+' 完全なデータの取得・照合に失敗しました。');
+  else if(manual)setCatalogStatus(['CatalogContinuityError','CatalogReconciliationRequired'].includes(e.name)?e.message:'技データを更新できませんでした。端末に保存済みのデータで学習できます。');
   else if(!manualCatalogPending)message('保存済みデッキで利用できます。'+e.message,true);
  }finally{
   syncing=false;manualCatalogRunning=false;
@@ -473,14 +563,15 @@ function validateCatalog(d){if(d?.version!==1||!d.species||!d.moves||!Array.isAr
 function validateBackup(data){if(data?.version!==1||!Array.isArray(data.decks)||!Array.isArray(data.reviews))throw Error('バックアップ形式が不正です');for(const d of data.decks){if(typeof d.id!=='string'||typeof d.name!=='string'||!Array.isArray(d.rows)||!Array.isArray(d.extra||[])||!Array.isArray(d.excluded||[]))throw Error('デッキ形式が不正です');for(const r of [...d.rows,...d.extra||[]])if(typeof r.species!=='string'||!Array.isArray(r.fast)||!Array.isArray(r.charged)||r.sequences!==undefined&&(!Array.isArray(r.sequences)||!r.sequences.length||r.sequences.some(ids=>!Array.isArray(ids)||ids.length!==4||ids.some(id=>typeof id!=='string'))))throw Error('技の指定が不正です');}
  for(const r of data.reviews)if(typeof r.id!=='string'||typeof r.signature!=='string'||!['due','seen','lapses','reps','interval','ease'].every(k=>Number.isFinite(r[k])&&r[k]>=0))throw Error('復習記録が不正です');}
 try{db=await new Promise((resolve,reject)=>{const req=indexedDB.open('pokemon-move-flashcards',1);req.onupgradeneeded=()=>{req.result.createObjectStore('kv');req.result.createObjectStore('reviews');};req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);req.onblocked=()=>reject(Error('別の画面を閉じてください'));});
- const cached=await read('kv','catalog'),bundled=window.FLASHCARD_BOOTSTRAP;
- catalog=cached&&catalogStamp(cached)>=catalogStamp(bundled)?cached:bundled;validateCatalog(catalog);catalog=publicCatalog(catalog);
+ const cached=await read('kv','catalog'),bundled=window.FLASHCARD_BOOTSTRAP,storedDecks=await read('kv','decks')||[];
+ session=await read('kv','session')||null;
+ const startup=chooseStartupCatalog(cached,bundled,storedDecks,session);catalog=startup.catalog;catalogRecoverySource=startup.recovery;validateCatalog(catalog);
  // Older saved catalogs lack move durations. Fill only metadata from bundled source;
  // preserve their energy values and the user's private decks and review records.
  for(const [id,move] of Object.entries(catalog.moves))if(!move.turns&&window.FLASHCARD_BOOTSTRAP.moves[id]?.turns)move.turns=window.FLASHCARD_BOOTSTRAP.moves[id].turns;
-decks=C.mergeDecks(await read('kv','decks')||[],catalog.decks);session=await read('kv','session')||null;if(session){const d=decks.find(d=>d.id===session.deck);if(d){const contexts=new Map(C.deckCards(d,catalog).items.map(c=>[C.key(c),c]));session.cards=session.cards.map(c=>contexts.get(C.key(c))||contexts.get(C.key({...c,species:c.species.replace(/_shadow$/,'')}))||c);}}undo=await read('kv','undo')||null;
- const all=await new Promise((resolve,reject)=>{const r=db.transaction('reviews').objectStore('reviews').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});reviews=Object.fromEntries(all.map(r=>[r.id,r]));await saveDecks(decks);
- $('deck').onchange=deckInfo;$('start').onclick=()=>start();$('replay').onclick=()=>start('all',session.cap||limit,true);$('homeReplay').onclick=()=>start('all');$('retryMissed').onclick=()=>start('missed',session.cap||30,true);for(const cap of [10,30])$('next'+cap).onclick=()=>start('deck',cap,true);$('finishHome').onclick=()=>{if(busy)return;home();sync();};$('resume').onclick=()=>{if(busy)return;revealed=false;draw();};$('homeBtn').onclick=()=>{if(busy)return;if(!$('editor').hidden){draft=null;home();return;}home();sync();};
+decks=catalogRecoverySource?[...storedDecks,...catalog.decks.filter(d=>!storedDecks.some(old=>old.id===d.id))]:C.mergeDecks(storedDecks,catalog.decks);if(session){const d=decks.find(d=>d.id===session.deck);if(d){const contexts=new Map(C.deckCards(d,catalog).items.map(c=>[C.key(c),c]));session.cards=session.cards.map(c=>contexts.get(C.key(c))||contexts.get(C.key({...c,species:c.species.replace(/_shadow$/,'')}))||c);}}undo=await read('kv','undo')||null;
+ const all=await new Promise((resolve,reject)=>{const r=db.transaction('reviews').objectStore('reviews').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});reviews=Object.fromEntries(all.map(r=>[r.id,r]));if(!catalogRecoverySource)await saveDecks(decks);
+ $('deck').onchange=deckInfo;$('start').onclick=()=>start();$('replay').onclick=()=>start('all',session.cap||limit,true);$('homeReplay').onclick=()=>start('all');$('retryMissed').onclick=()=>start('missed',session.cap||30,true);for(const cap of [10,30])$('next'+cap).onclick=()=>start('deck',cap,true);$('finishHome').onclick=()=>{if(busy)return;home();sync();};$('resume').onclick=()=>{if(busy||catalogRecoverySource&&!sessionCanRender(catalog,session))return;revealed=false;draw();};$('homeBtn').onclick=()=>{if(busy)return;if(!$('editor').hidden){draft=null;home();return;}home();sync();};
  for(const button of document.querySelectorAll('[data-size]'))button.onclick=()=>{limit=+button.dataset.size;for(const b of document.querySelectorAll('[data-size]'))b.setAttribute('aria-pressed',String(b===button));deckInfo();};
  let suppressTap=false,down=null;
  const ignored=e=>busy||(suppressTap&&e.detail!==0);
@@ -512,7 +603,7 @@ decks=C.mergeDecks(await read('kv','decks')||[],catalog.decks);session=await rea
  $('notify').onchange=updateNotify;$('hour').onchange=updateNotify;if(native){$('notify').checked=native.isEnabled();$('hour').value=String(native.notificationHour());}
  $('export').onclick=async()=>{const content=JSON.stringify({version:1,decks,reviews:Object.values(reviews)});if(native){native.exportBackup(content);return;}const url=URL.createObjectURL(new Blob([content],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='move-count-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);};
  $('restore').onchange=async()=>{try{const data=JSON.parse(await $('restore').files[0].text());validateBackup(data);if(!confirm('同じIDのデッキ・復習記録をバックアップの内容で置き換えますか？'))return;const replacements=new Map(decks.map(d=>[d.id,d]));for(const d of data.decks)replacements.set(d.id,d);const next=[...replacements.values()];await transaction(['kv','reviews'],tx=>{put(tx,'decks',next);put(tx,'session',null);put(tx,'undo',null);for(const r of data.reviews)tx.objectStore('reviews').put(r,r.id);});decks=next;for(const r of data.reviews)reviews[r.id]=r;session=null;undo=null;home();message('復元しました');}catch(e){message('復元できません。'+e.message,true);}finally{$('restore').value='';}};
- home();message('');sync();setInterval(()=>{if(!$('home').hidden)sync();},300000);
+ home();message('');if(catalogRecoverySource){setCatalogStatus(recoveryNotice());$('syncPanel').open=true;}sync();setInterval(()=>{if(!$('home').hidden)sync();},300000);
 }catch(e){message('学習データを開けません。保存データを消さずにアプリを開き直してください。'+e.message,true);}
 })();
 </script></body></html>

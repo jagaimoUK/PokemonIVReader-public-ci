@@ -1,0 +1,25 @@
+name: Task13 isolated flashcard catalog recovery QA
+on:
+  push:
+    branches: ['release/ce-task13-flashcards-recovery-1224']
+permissions:
+  contents: read
+jobs:
+  recovery-qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: {node-version: '22'}
+      - run: |
+          node tools/test_flashcards_study.cjs
+          node --test tools/test_flashcards_catalog_recovery.cjs
+      - run: |
+          npm install --no-save --no-package-lock --ignore-scripts playwright@1.57.0
+          npx --no-install playwright install --with-deps chromium
+      - run: node --test tools/flashcards_android_recovery_smoke.cjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: task13-synthetic-recovery-ui, path: qa-flashcards-recovery/*.png, if-no-files-found: warn, retention-days: 7}
