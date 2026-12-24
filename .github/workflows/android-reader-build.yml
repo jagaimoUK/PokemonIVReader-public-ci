@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - release/ce-task13-native-integration-1224
   pull_request:
   workflow_dispatch:
 
@@ -56,6 +57,7 @@ jobs:
         run: |
           chmod +x gradlew
           node tools/test_flashcards_study.cjs
+          node --test tools/test_flashcards_catalog_recovery.cjs
           ./gradlew :app:assembleRelease :app:testDebugUnitTest --no-daemon --stacktrace
       - name: Summarize tests and bounded performance checks
         run: |

@@ -51,8 +51,16 @@ class FlashcardActivity : Activity() {
                     return WebResourceResponse("text/html", "UTF-8", 200, "OK",
                         mapOf("Cache-Control" to "no-store"), assets.open("flashcards.html"))
                 }
-                if (!request.isForMainFrame && uri.scheme == "https" && uri.host == "pokemoniv-production.up.railway.app" && uri.port == -1 && uri.userInfo == null &&
-                    uri.path in setOf("/reader-api/v1/flashcards", "/app-api/flashcards", "/app-api/session")) return null
+                val localOrigin = uri.scheme == "https" && uri.host == STORAGE_HOST && uri.port == -1 && uri.userInfo == null
+                if (localOrigin && !request.isForMainFrame && uri.path == FlashcardCatalogSource.PATH &&
+                    uri.encodedPath == FlashcardCatalogSource.PATH && uri.encodedQuery == null && uri.fragment == null && request.method == "GET") {
+                    val etag = request.requestHeaders.entries.firstOrNull { it.key.equals("If-None-Match", ignoreCase = true) }?.value
+                    val result = FlashcardCatalogSource().fetch(etag)
+                    return WebResourceResponse("application/json", "UTF-8", result.status, result.reason,
+                        mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(result.bytes))
+                }
+                if (localOrigin && !request.isForMainFrame &&
+                    uri.path in setOf("/app-api/flashcards", "/app-api/session")) return null
                 return WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
             }
         }
@@ -136,8 +144,9 @@ class FlashcardActivity : Activity() {
     }
 
     companion object {
-        private const val ORIGIN = "https://pokemoniv-production.up.railway.app"
-        internal const val LOCAL_PAGE = ORIGIN + "/reader-flashcards-local"
+        // IndexedDB (including existing study history) must keep this storage origin.
+        private const val STORAGE_HOST = "pokemoniv-production.up.railway.app"
+        internal const val LOCAL_PAGE = "https://" + STORAGE_HOST + "/reader-flashcards-local"
         private const val NOTIFICATION_PERMISSION = 1601
         private const val PICK_BACKUP = 1602
         private const val SAVE_BACKUP = 1603

@@ -10,13 +10,31 @@ async function scenario(browser,width) {
   const homePath='/reader-flashcards-local';
   const context=await browser.newContext({viewport:{width,height:844},deviceScaleFactor:1,isMobile:true,hasTouch:true});
   const requests=[],errors=[];
+  const stale=structuredClone(catalog);stale.timestamp='2026-10-01 00:00:00';stale.retrieved='2026-10-01';stale.revision='a'.repeat(64);
+  stale.species.clefable.charged=stale.species.clefable.charged.filter(id=>id!=='MYSTICAL_FIRE');
+  const newer=structuredClone(catalog);newer.timestamp='2026-12-25 00:00:00';newer.retrieved='2026-12-25';newer.revision='b'.repeat(64);
+  let catalogResponse='same', privateResponse='unauthorized';
+  newer.decks.push({id:'meta:legacy',source:'meta',name:'Non-public test deck',rows:[]});
   await context.route('**/*',async r=>{
     const u=new URL(r.request().url());requests.push(u.origin+u.pathname);
     if(u.origin!==sameOrigin)return r.abort();
     if(u.pathname==='/__android_fixture__')return r.fulfill({contentType:'text/html',body:'<!doctype html><title>Synthetic fixture</title>'});
     if(u.pathname===homePath)return r.fulfill({contentType:'text/html; charset=utf-8',body:asset});
-    if(u.pathname==='/reader-api/v1/flashcards')return r.fulfill({status:304});
-    if(u.pathname==='/app-api/flashcards')return r.fulfill({status:401});
+    if(u.pathname==='/reader-api/v1/flashcards'){
+      if(catalogResponse==='empty')return r.fulfill({json:{...newer,revision:'c'.repeat(64),species:{},moves:{},decks:[],leagues:[]}});
+      if(catalogResponse==='bad-date')return r.fulfill({json:{...newer,revision:'d'.repeat(64),timestamp:'2026-02-30 00:00:00'}});
+      if(catalogResponse==='bad-pool')return r.fulfill({json:{...newer,revision:'e'.repeat(64),species:{...newer.species,clefable:{...newer.species.clefable,charged:['ABSENT_MOVE']}}}});
+      if(catalogResponse==='stale')return r.fulfill({json:stale});
+      if(catalogResponse==='newer')return r.fulfill({json:newer});
+      if(catalogResponse==='offline')return r.fulfill({status:503});
+      return r.fulfill({status:204});
+    }
+    if(u.pathname==='/app-api/session')return privateResponse==='unauthorized'?r.fulfill({status:401}):r.fulfill({json:{ok:true}});
+    if(u.pathname==='/app-api/flashcards'){
+      if(privateResponse==='unavailable')return r.fulfill({status:502});
+      if(privateResponse==='complete')return r.fulfill({json:{decks:catalog.decks}});
+      return r.fulfill({status:401});
+    }
     return r.abort();
   });
   await context.addInitScript(n=>{
@@ -63,10 +81,47 @@ async function scenario(browser,width) {
     const {deck,cards}=fixture(),future=cards.slice(30);
     const seed=Object.values(stored(future,true,now-C.DAY+31000));
     await page.goto(sameOrigin+'/__android_fixture__');
-    await page.evaluate(([d,s])=>window.testWrite({decks:[d],catalogChecked:Date.now()},s),[deck,seed]);
+    await page.evaluate(([d,s,c])=>window.testWrite({decks:[d],catalog:c,catalogChecked:Date.now()},s),[deck,seed,stale]);
     await page.goto(sameOrigin+homePath);
     await page.locator('#deck option[value="custom:android-test"]').waitFor({state:'attached'});
     await page.locator('#deck').selectOption(deck.id);
+    await click('#edit');
+    await page.locator('#search').fill('clefable');
+    await page.locator('#results button').first().tap();
+    assert.match(await page.locator('#chargedOptions').textContent(),/マジカルフレイム/);
+    await click('#cancelEdit');
+    await page.locator('#deck').selectOption(deck.id);
+    if(await page.locator('#syncPanel').count())await click('#syncPanel summary');
+    await click('#sync');await text('#catalogSyncStatus','最新です');
+    catalogResponse='stale';
+    await click('#sync');await text('#catalogSyncStatus','配信データが端末より古い');
+    catalogResponse='offline';
+    await click('#sync');await text('#catalogSyncStatus','更新できませんでした');
+    catalogResponse='newer';
+    await click('#sync');await text('#catalogSyncStatus','更新しました');
+    assert.equal(await page.evaluate(async()=> (await window.testRead('kv','catalog')).revision),newer.revision);
+    assert.equal(await page.evaluate(async()=> (await window.testRead('kv','decks')).some(d=>d.id==='meta:legacy')),false);
+    assert.equal(await page.evaluate(async()=> (await window.testRead('kv','catalog')).decks.some(d=>d.id==='meta:legacy')),false);
+    await click('#connect');await text('#privateSyncStatus','接続キーを確認');
+    privateResponse='unavailable';await click('#connect');await text('#privateSyncStatus','カスタムメタを同期できません');
+    privateResponse='complete';await click('#connect');await text('#privateSyncStatus','カスタムメタを同期しました');
+    privateResponse='unauthorized';
+    const saved=()=>page.evaluate(async()=>Promise.all([
+      window.testRead('kv','catalog'),window.testRead('kv','decks'),window.testRead('reviews',null),
+      window.testRead('kv','catalogChecked'),window.testRead('kv','session')
+    ]));
+    const good=await saved();
+    for(const invalid of ['empty','bad-date','bad-pool']){
+      catalogResponse=invalid;
+      await click('#sync');await text('#catalogSyncStatus','更新できませんでした');
+      assert.deepEqual(await saved(),good);
+    }
+    await page.reload();await page.locator('#deck option[value="custom:android-test"]').waitFor({state:'attached'});
+    assert.deepEqual(await saved(),good);
+    await page.locator('#deck').selectOption(deck.id);
+
+    assert.deepEqual(await page.evaluate(()=>window.testRead('reviews',null)),JSON.parse(JSON.stringify(seed)).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0));
+    catalogResponse='same';
     await click('[data-size="30"]');await text('#start','30問');
     await click('#start');await text('#progress','1 / 30');
     const initial=await read();
@@ -78,10 +133,20 @@ async function scenario(browser,width) {
     assert.equal(C.key((await read()).cards[0]),C.key(original));
     await click('#again');await page.waitForFunction(async()=> (await window.testRead('kv','session')).index===1);
     // Mid-session process recreation retains the existing DB and the recorded miss.
-    await reload();await click('#resume');await text('#progress','2 / 30');
+    await reload();
+    const readBeforeQueued=await read();
+    if(!await page.locator('#sync').isVisible())await click('#syncPanel summary');
+    const catalogGets=requests.filter(s=>s.endsWith('/reader-api/v1/flashcards')).length;
+    await click('#sync');await text('#catalogSyncStatus','学習の途中です');
+    assert.equal(requests.filter(s=>s.endsWith('/reader-api/v1/flashcards')).length,catalogGets);
+    assert.deepEqual(await read(),readBeforeQueued);
+    await click('#resume');await text('#progress','2 / 30');
     assert.equal((await read()).grades[0],false);
     for(let i=1;i<30;i++){if(i===29)await setNow(now+31000);await grade(i>=6);}
     await report(80);
+    await click('#finishHome');await text('#catalogSyncStatus','最新です');
+    assert.equal(requests.filter(s=>s.endsWith('/reader-api/v1/flashcards')).length,catalogGets+1);
+    await click('#resume');await report(80);
     const first=await read(),miss=new Set(first.cards.slice(0,6).map(C.key));
     await text('#retryMissed','6問');await text('#next10','8問出題');await text('#next30','8問出題');
     await layout();
