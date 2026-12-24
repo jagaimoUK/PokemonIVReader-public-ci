@@ -42,7 +42,15 @@ for(const width of [320,390])test('recovery flow '+width+'px',{timeout:90000},as
     const before=await db();A.deepEqual(before[0],corrupt);A.equal(before[3],12345);A.deepEqual(before[4],active);A.deepEqual(before[2],review);
     await page.locator('#deck').selectOption(deck.id);await text('#deckInfo','1枚');
     if(activeCase){A.equal(await page.locator('#resume').isDisabled(),true);A.equal(await page.locator('#start').isDisabled(),true);}
-    A.deepEqual(await page.evaluate(()=>[innerWidth,document.documentElement.scrollWidth]),[width,width]);
+    const checkWidth=async stage=>{
+     const measured=await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth,overflow:[...document.querySelectorAll('main *')].filter(e=>e.getClientRects().length&&e.getBoundingClientRect().right>document.documentElement.clientWidth+.5).map(e=>({id:e.id,tag:e.tagName,right:e.getBoundingClientRect().right})).slice(0,12)}));
+     A.deepEqual([measured.width,measured.scroll],[width,width],stage+': '+JSON.stringify(measured));
+    };
+    await checkWidth('home');
+    const panel=page.locator('#syncPanel');
+    if(!(await panel.evaluate(e=>e.open)))await panel.locator('summary').tap();
+    await checkWidth('sync panel');
+    await page.locator('#sync').waitFor({state:'visible'});
     fs.mkdirSync('qa-flashcards-recovery',{recursive:true});await page.locator('#catalogSyncStatus').scrollIntoViewIfNeeded();
     await page.screenshot({path:'qa-flashcards-recovery/'+width+'-'+(activeCase?'active':'cache')+'-held.png'});
     response=activeCase?added:full;await page.locator('#sync').tap();await text('#catalogSyncStatus','復旧しました');
