@@ -5,7 +5,8 @@ const {asset,C,catalog,stored,now}=require('./test_flashcards_study.cjs');
 const origin='https://flashcards-recovery.invalid', path='/reader-flashcards-local';
 const clone=x=>structuredClone(x);
 const deck={id:'custom:recovery',name:'合成復旧',source:'custom',rows:[{species:'clefable',fast:['FAIRY_WIND'],charged:['MYSTICAL_FIRE']}],extra:[],excluded:[]};
-const card=C.deckCards(deck,catalog).items[0], review=Object.values(stored([card],false,now));
+// The study helpers execute in a Node VM. Clone to host-realm plain data before exact IndexedDB comparisons.
+const card=clone(C.deckCards(deck,catalog).items[0]), review=clone(Object.values(stored([card],false,now)));
 function futureCorrupt(){const p=clone(catalog);p.timestamp='2026-12-31 12:00:00';p.retrieved='2026-12-31';p.species={quagsire:p.species.quagsire};p.revision='b'.repeat(64);return p;}
 const full=clone(catalog);full.revision='b'.repeat(64); // deliberately same revision as corrupt cache
 const added=clone(full);added.timestamp='2026-12-24 12:00:00';added.retrieved='2026-12-24';added.revision='c'.repeat(64);added.sources.sha256['gamemaster.json']='f'.repeat(64);added.species.synthetic_new=clone(added.species.clefable);
