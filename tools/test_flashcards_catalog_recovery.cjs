@@ -18,7 +18,7 @@ async function run(payload,httpStatus=200,previous=bundle,active=null,init=false
  
  ${impl}
  if(init){const chosen=chooseStartupCatalog(previous,window.FLASHCARD_BOOTSTRAP,decks,session);catalog=chosen.catalog;catalogRecoverySource=chosen.recovery;}const before=C.deckCards(saved,catalog).items.length;
- await sync(true);return {status:cell.textContent,writes,requests,before,after:C.deckCards(saved,catalog).items.length,revision:catalog.revision,count:Object.keys(catalog.species).length,held:!!catalogRecoverySource};})();`);
+ await sync(true);return {status:cell.textContent,writes,requests,before,after:C.deckCards(saved,catalog).items.length,revision:catalog.revision,count:Object.keys(catalog.species).length,unavailable:catalog.leagues[0].unavailable,held:!!catalogRecoverySource};})();`);
  return runner(C,{FLASHCARD_BOOTSTRAP:bundle},clone(previous),clone(saved),payload,httpStatus,active,init);
 }
 function fresh(){const x=clone(web);x.timestamp='2026-12-24 05:00:00';x.retrieved='2026-12-24';x.revision='a'.repeat(64);return x;}
@@ -42,3 +42,35 @@ test('502 after known-corrupt startup keeps evidence and bundled playable',async
 test('unknown card in interrupted session permits recovery only with fully renderable new snapshot',async()=>{const active={index:0,cards:[{species:'synthetic_new',fast:'FAIRY_WIND',charged:'MYSTICAL_FIRE'}]};const refused=await run(web,200,corruptFuture(),active,true);assert.equal(refused.held,true);assert.deepEqual(refused.writes,[]);assert.match(refused.status,/途中の学習/);const p=fresh();p.sources.sha256['gamemaster.json']='d'.repeat(64);p.species.synthetic_new=clone(p.species.clefable);const restored=await run(p,200,corruptFuture(),active,true);assert.equal(restored.held,false);assert.ok(restored.writes.includes('catalog'));assert.ok(!restored.writes.includes('session'));});
 test('new rank hash cannot pad a partial list with duplicate species',async()=>{const p=fresh();p.sources.sha256['rankings-1500.json']='f'.repeat(64);p.leagues[0].rows[10]=clone(p.leagues[0].rows[0]);unchanged(await run(p),/更新できませんでした/);});
 test('valid cached current snapshot is not treated as corrupt',async()=>{const r=await run(null,304,web,null,true);assert.equal(r.held,false);assert.deepEqual(r.requests,[{'If-None-Match':'"'+web.revision+'"'}]);assert.deepEqual(r.writes,['catalogChecked','updated']);});
+
+
+for(const section of ['ranking','preset']) test('reject '+section+' globally known but species-illegal move before any write',async()=>{
+ const p=fresh();
+ const row=section==='ranking'?p.leagues[0].rows[0]:p.decks.find(d=>d.id.startsWith('meta:pvpoke:')).rows[0];
+ const illegal=Object.keys(p.moves).find(id=>p.moves[id].cost>0&&!p.species[row.species].charged.includes(id));
+ assert.ok(illegal);row.charged=[illegal];assert.equal(C.cards([row],p).invalid,1);
+ p.sources.sha256['rankings-1500.json']='f'.repeat(64);
+ unchanged(await run(p),/更新できませんでした/);
+});
+
+test('equal claimed revision but illegal row must not mark catalog as checked',async()=>{
+ const p=fresh();p.revision=bundle.revision;p.sources.sha256['rankings-1500.json']='f'.repeat(64);
+ const row=p.leagues[0].rows[0];
+ row.charged=[Object.keys(p.moves).find(id=>p.moves[id].cost>0&&!p.species[row.species].charged.includes(id))];
+ assert.equal(C.cards([row],p).invalid,1);unchanged(await run(p),/更新できませんでした/);
+});
+test('legal single charged row under new source and explicit unavailable unchanged still accepted',async()=>{
+ const p=fresh(),l=p.leagues[0],row=l.rows[0];
+ l.rows[0]={...row,charged:row.charged.slice(0,1)};p.sources.sha256['rankings-1500.json']='f'.repeat(64);
+ assert.equal(C.cards([l.rows[0]],p).invalid,0);
+ const r=await run(p);assert.ok(r.writes.includes('catalog'));assert.equal(r.after,1);
+ assert.ok(Array.isArray(web.leagues[0].unavailable)&&web.leagues[0].unavailable.length>0);assert.deepEqual(r.unavailable,web.leagues[0].unavailable);
+});
+test('startup cache with globally known species-illegal preset row recovers from full current catalog',async()=>{
+ const p=fresh(),row=p.decks.find(d=>d.id.startsWith('meta:pvpoke:')).rows[0];
+ row.charged=[Object.keys(p.moves).find(id=>p.moves[id].cost>0&&!p.species[row.species].charged.includes(id))];
+ assert.equal(C.cards([row],p).invalid,1);p.revision=web.revision;
+ const r=await run(web,200,p,null,true);
+ assert.equal(r.held,false);assert.deepEqual(r.requests,[{}]);
+ assert.ok(r.writes.includes('catalogRecoveryOriginal'));assert.ok(r.writes.includes('catalog'));assert.match(r.status,/復旧しました/);
+});

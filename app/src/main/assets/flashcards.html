@@ -491,6 +491,13 @@ function verifySnapshotContinuity(next,previous,bundled,saved,active){
   for(const row of [...(d.extra||[]),...(!d.id.startsWith('meta:pvpoke:')?(d.rows||[]):[])])preserve(row.species,row.fast||[],[...(row.charged||[]),...(row.sequences||[]).flat()]);
  }
  for(const c of active?.cards||[])preserve(c.species,[c.fast],[c.charged,...(c.sequence||[])]);
+ // A globally known move can still be illegal for the row's species.
+ // Validate through the existing study compiler (not a stricter moveset count)
+ // only after continuity checks, so a known removed move can report reconciliation.
+ for(const section of [...next.leagues,...next.decks]){
+   const compiled=C.cards(section.rows,next);
+   if(compiled.invalid>0||compiled.items.length===0)throw Error('配信された技とランキングのデータが不完全です');
+ }
 }
 function chooseStartupCatalog(cached,bundled,saved,active){
  if(!cached||catalogStamp(cached)<catalogStamp(bundled))return {catalog:publicCatalog(bundled),recovery:null};
@@ -536,7 +543,7 @@ async function sync(force=false){
     else if(manual)setCatalogStatus('配信データが端末より古いため、端末の技データを使います。');
    }else{
     const changed=next&&(recovered||next.revision!==catalog.revision);
-    if(changed)verifySnapshotContinuity(next,catalog,window.FLASHCARD_BOOTSTRAP,decks,session);
+    if(next)verifySnapshotContinuity(next,catalog,window.FLASHCARD_BOOTSTRAP,decks,session);
     if(recovered&&!sessionCanRender(next,session)){setCatalogStatus(recoveryNotice()+' 途中の学習は再開できるデータが届くまで保持します。');return;}
     const merged=changed?C.mergeDecks(decks,next.decks):decks;
     const oldEvidence=recovered?await read('kv','catalogRecoveryOriginal'):null;
