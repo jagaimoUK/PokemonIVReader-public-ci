@@ -26,6 +26,11 @@ The old private signed APK workflow is retained for now. Public's normal CI only
 **Rule for future work:** inspect the Public repository first; open an old PR only if needed to recover a specific missing behavior. Commit fixes to Public `main` through a PR when appropriate.
 
 
+## Saved battle recording analysis
+
+- Uses the current saved-video picker and `BattleClipActivity`. Draft #149 at `9003bab` is a separate live recording path. Its recorder, audio, queue and projection changes are outside the saved-recording implementation.
+- The existing scanner proposes intervals and the exporter saves separate clips. The analysis path records decoded frame presentation times and writes selected-interval observations to the Web-compatible `battle_video_review_v2` JSON on request.
+
 ## BOX CP partial recovery
 
 - Public Draft PR #47 was based on an earlier main. Ported its partial BOX collection and IV-to-BOX return flow onto main after #64, with the approved bounded CP recognition and additive checkpoint fields.
