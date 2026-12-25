@@ -21,10 +21,17 @@ internal object BattleRecordingHud {
         cos(radians) to sin(radians)
     }
 
+    // Button diameters and distance from the bottom use the same scale as x.
+    // Scaling y by the entire height would turn circular rims into ellipses.
+    fun sourceRow(row: Int, width: Int, height: Int): Int =
+        if (row >= 672) height - (HEIGHT - row) * width / WIDTH else row * height / HEIGHT
+
     fun measure(image: IntArray): BattleHudReading {
         require(image.size == WIDTH * HEIGHT)
         val own = hp(image, 310 until 542, 14..149)
         val foe = hp(image, 175 until 398, 160..250)
+        // Results and other screens may also contain split circles.
+        if (own == null && foe == null) return BattleHudReading(null, null, null, null)
         val left = gauge(image, 111)
         val right = gauge(image, 248)
         // A single centred button occupies the first slot. Never duplicate it.
@@ -107,6 +114,7 @@ internal object BattleRecordingHud {
     private fun readBar(image: IntArray, x: Int, end: Int, middle: Int, translucent: Boolean): Int? {
         var fill: Ink? = null
         var width = 0
+        var firstRed = 0
         var trail = false
         var empty = false
         var uncertain = 0
@@ -127,6 +135,14 @@ internal object BattleRecordingHud {
                 color == Ink.TRACK -> empty = true
                 empty -> return null
                 fill == null || (color == fill && !trail) -> {
+                    if (color == Ink.RED) {
+                        // Two distinct reds can both pass the low HP classifier.
+                        // Without a reliable boundary do not count the entire flash.
+                        val rgb = image[middle * WIDTH + col]
+                        if (width == 0) firstRed = rgb
+                        if (maxOf(abs(red(rgb) - red(firstRed)), abs(green(rgb) - green(firstRed)),
+                                abs(blue(rgb) - blue(firstRed))) > 32) return null
+                    }
                     fill = color
                     width++
                 }
@@ -175,14 +191,8 @@ internal object BattleRecordingHud {
                 }) contour++
         }
         if (bright > 96 * .45 || contour < 96 * .51) return null
-        // Endpoints have no internal edge. Only accept a consistent calibrated tone
-        // around the inside, including the top and bottom. Ignore the centre icon.
-        fun endpoint(tone: Int): Boolean = ring.all { (dx, dy) ->
-            val rgb = pixel((cx + 24 * dx).roundToInt(), (cy + 24 * dy).roundToInt())
-            maxOf(abs(red(rgb) - tone), abs(green(rgb) - tone), abs(blue(rgb) - tone)) <= 10
-        }
-        if (endpoint(102)) return 0
-        if (endpoint(177)) return 1000
+        // Without an internal edge the fill endpoint is unknown. Flat colours
+        // alone cannot distinguish an empty button from a full one.
         val candidates = mutableListOf<Gauge>()
         for (depth in -25..25) {
             val half = sqrt((27 * 27 - (abs(depth) + 1) * (abs(depth) + 1)).toDouble()).toInt() - 2

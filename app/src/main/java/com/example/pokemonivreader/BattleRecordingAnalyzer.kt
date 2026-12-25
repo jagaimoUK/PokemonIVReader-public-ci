@@ -299,7 +299,7 @@ internal object BattleRecordingAnalyzer {
         }
         for (row in 168 until 762) {
             if (row in 554..671) continue
-            val dy = row * displayHeight / BattleRecordingHud.HEIGHT
+            val dy = BattleRecordingHud.sourceRow(row, displayWidth, displayHeight)
             for (col in 0 until BattleRecordingHud.WIDTH) {
                 val dx = col * displayWidth / BattleRecordingHud.WIDTH
                 val x = crop.left + when (rotation) { 90 -> dy; 180 -> width - dx - 1; 270 -> width - dy - 1; else -> dx }

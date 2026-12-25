@@ -16,9 +16,9 @@ class BattleHudBoundaryTest {
             }
         }
     }
-    private fun button(cx: Int, cy: Int, tone: Int) {
+    private fun button(cx: Int, cy: Int, tone: Int, lower: Int = tone) {
         for (y in -28..28) for (x in -28..28) if (x*x + y*y <= 784) {
-            pixels[(cy + y) * 360 + cx + x] = tone
+            pixels[(cy + y) * 360 + cx + x] = if (y >= 6) lower else tone
         }
     }
     private fun read() = BattleRecordingHud.measure(pixels)
@@ -62,16 +62,42 @@ class BattleHudBoundaryTest {
         assertNull(read().ownHp)
     }
 
-    @Test fun independentGaugeEndpointsAndSingleButton() {
+    @Test fun uniformGaugeEndpointsRemainUnknownEvenWithHpEvidence() {
         bar(2)
         button(111, 716, 0x666666)
         button(248, 716, 0xb1b1b1)
-        assertEquals(BattleHudReading(20, null, 0, 1000), read())
+        assertEquals(BattleHudReading(20, null, null, null), read())
+        button(111, 716, 0x2286ac)
+        button(248, 716, 0xe7be33)
+        assertEquals(BattleHudReading(20, null, null, null), read())
+    }
+
+    @Test fun circlesAloneCannotEstablishBattleHud() {
+        button(111, 716, 0x666666, 0xb1b1b1)
+        button(248, 716, 0x666666, 0xb1b1b1)
+        assertEquals(BattleHudReading(null, null, null, null), read())
         pixels.fill(0x262626)
-        button(182, 712, 0xb1b1b1)
-        assertEquals(BattleHudReading(null, null, 1000, null), read())
-        pixels.fill(0x262626)
-        button(180, 716, 0x878787)
+        button(182, 712, 0x666666, 0xb1b1b1)
         assertNull(read().leftGauge)
+        bar(2)
+        val single = read()
+        assertEquals(20, single.ownHp)
+        assertNull(single.opponentHp)
+        assertEquals(393, single.leftGauge)
+        assertNull(single.rightGauge)
+    }
+
+    @Test fun buttonRadiusAndBottomInsetFollowWidthAcrossLayouts() {
+        for (height in listOf(2250, 2400, 2580)) {
+            fun row(y: Int) = BattleRecordingHud.sourceRow(y, 1080, height)
+            assertEquals(height - 252, row(716))
+            assertEquals(168, row(744) - row(688))
+            assertEquals(height / 2, row(400))
+        }
+    }
+
+    @Test fun inconsistentRedRunIsNotAllRemainingHp() {
+        bar(4, 0xb80810, 9)
+        assertNull(read().ownHp)
     }
 }
