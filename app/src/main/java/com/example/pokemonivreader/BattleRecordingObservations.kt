@@ -187,10 +187,16 @@ internal data class BattleRecordingReview(
     val endUs: Long,
     val detected: Boolean,
     val points: List<BattleRecordingPoint>,
+    val originUs: Long = 0,
 ) {
     init {
         require(asset.matches(Regex("[a-f0-9]{64}")))
         require(startUs in 0 until endUs && endUs <= 86_400_000_000L)
+        require(originUs in 0..86_400_000_000L)
+        require(points.all { point ->
+            val r = point.reading
+            listOf(r?.ownHp, r?.opponentHp, r?.leftGauge, r?.rightGauge).all { it == null || it in 0..1000 }
+        })
         require(points.size in 1..4096 && points.all { it.frame >= 0 && it.ptsUs in startUs until endUs })
         require(points.zipWithNext().all { (a,b) -> a.frame < b.frame && a.ptsUs < b.ptsUs })
     }
@@ -207,7 +213,7 @@ internal data class BattleRecordingReview(
     fun toJson(): String = JSONObject().apply {
         put("schema", "battle_video_review_v2")
         put("asset", asset)
-        put("clock", JSONArray(listOf(1, 1_000_000, 0, startUs)))
+        put("clock", JSONArray(listOf(1, 1_000_000, originUs, startUs)))
         put("method", "portrait")
         put("sampled", true)
         put("points", JSONArray(points.map { row ->
@@ -218,7 +224,7 @@ internal data class BattleRecordingReview(
                 metrics.any { it == null } -> "partial"
                 else -> "ok"
             }
-            JSONArray(listOf(row.frame, row.ptsUs, row.ptsUs - startUs) + metrics.map { it ?: JSONObject.NULL } + quality)
+            JSONArray(listOf(row.frame, originUs + row.ptsUs, row.ptsUs - startUs) + metrics.map { it ?: JSONObject.NULL } + quality)
         }))
         put("events", JSONArray())
         put("windows", JSONArray())

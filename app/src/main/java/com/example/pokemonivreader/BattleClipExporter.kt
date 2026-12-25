@@ -17,7 +17,14 @@ import java.nio.ByteBuffer
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-internal data class BattleClipSource(val durationUs: Long, val hasAudio: Boolean, val rotation: Int, val previewRatio: Float)
+internal data class BattleClipSource(val durationUs: Long, val hasAudio: Boolean, val rotation: Int, val displayRatio: Float) {
+    val previewRatio get() = displayRatio.coerceIn(0.48f, 2f)
+    fun checkAnalysisLayout() = requireRecording(displayRatio in 0.418f..0.482f, LAYOUT_ERROR)
+
+    companion object {
+        const val LAYOUT_ERROR = "分析は9:20に近い縦長の録画に対応しています。再生・切り出しは引き続き利用できます。"
+    }
+}
 internal data class SavedBattleClip(val uri: Uri, val createdMs: Long, val durationMs: Long)
 
 internal object BattleClipExporter {
@@ -80,7 +87,7 @@ internal object BattleClipExporter {
             val width = fmt.getInteger(MediaFormat.KEY_WIDTH).coerceAtLeast(1)
             val height = fmt.getInteger(MediaFormat.KEY_HEIGHT).coerceAtLeast(1)
             val ratio = if (rotation == 90 || rotation == 270) height.toFloat() / width else width.toFloat() / height
-            BattleClipSource(videoUs, track(input, "audio/") != null, rotation, ratio.coerceIn(0.48f, 2f))
+            BattleClipSource(videoUs, track(input, "audio/") != null, rotation, ratio)
         }
     }
 

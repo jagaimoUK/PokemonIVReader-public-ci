@@ -14,14 +14,15 @@ import android.system.Os
 import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
-import kotlin.math.abs
+import android.system.OsConstants
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 /** Decode selected local video into observations. Carry the decoder's frame clock through export. */
 internal object BattleRecordingAnalyzer {
     private const val MAX_DURATION_US = 20L * 60 * 1_000_000
-    private const val STEP_US = 500_000L
+    private const val MAX_BYTES = 4L * 1024 * 1024 * 1024
+    private const val LOCAL_ONLY = "長さを確認できる端末内の録画を選んでください。クラウドの録画は端末に保存してから開いてください。"
     private const val MAX_FRAME_COUNT = 180_000
     private const val WAIT_US = 5_000L
     private data class DecodePass(val points: List<BattleRecordingPoint>, val paused: Boolean)
@@ -37,13 +38,21 @@ internal object BattleRecordingAnalyzer {
         onProgress: suspend (Int) -> Unit,
     ): BattleRecordingReview {
         require(uri.scheme == "content" && startUs >= 0 && startUs < endUs && endUs <= info.durationUs)
-        require(info.durationUs <= MAX_DURATION_US && info.rotation in listOf(0, 90, 180, 270))
-        require(abs(info.previewRatio - .45f) <= .032f)
+        requireRecording(info.durationUs <= MAX_DURATION_US, "20分以内の録画を選んでください。")
+        requireRecording(info.rotation in listOf(0, 90, 180, 270), BattleClipSource.LAYOUT_ERROR)
+        info.checkAnalysisLayout()
         pause?.awaitRunning()
         val digest = MessageDigest.getInstance("SHA-256")
         // Keep a single read-only descriptor through decoding, pause and asset binding.
         // Reopening the URI for only one phase could bind points to a replaced file.
-        val points = requireNotNull(context.contentResolver.openAssetFileDescriptor(uri, "r")).use { asset ->
+        val (points, originUs) = (context.contentResolver.openAssetFileDescriptor(uri, "r")
+            ?: throw java.io.FileNotFoundException()).use { asset ->
+            val stat = Os.fstat(asset.fileDescriptor)
+            val length = asset.length
+            requireRecording(OsConstants.S_ISREG(stat.st_mode) && length > 0 &&
+                asset.startOffset in 0..(stat.st_size - length), LOCAL_ONLY)
+            requireRecording(length <= MAX_BYTES, "分析は4 GiB以下の録画に対応しています。")
+            val clock: BattleRecordingClock
             val extractor = MediaExtractor()
             val decoded = try {
                 if (asset.declaredLength >= 0) {
@@ -54,14 +63,19 @@ internal object BattleRecordingAnalyzer {
                 val videos = (0 until extractor.trackCount).filter { index ->
                     extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
                 }
-                val video = videos.single()
+                val video = videos.singleOrNull() ?: throw RecordingInputError("映像トラックが1本の録画を選んでください。")
                 val format = extractor.getTrackFormat(video)
                 extractor.selectTrack(video)
-                val timestamps = sourceTimestamps(extractor, pause)
+                val w = format.getInteger(MediaFormat.KEY_WIDTH)
+                val h = format.getInteger(MediaFormat.KEY_HEIGHT)
+                requireRecording(w in 1..4096 && h in 1..4096 && w.toLong() * h <= 9_000_000,
+                    "分析可能な映像サイズを超えています。")
+                clock = BattleRecordingClock(sourceTimestamps(extractor, pause), startUs, endUs, info.durationUs)
+                onProgress(5)
                 var pass = DecodePass(emptyList(), true)
                 while (pass.paused) {
                     pause?.awaitRunning()
-                    pass = decodeInSupportedCodec(extractor, format, timestamps, startUs, endUs,
+                    pass = decodeInSupportedCodec(extractor, format, clock,
                         info.rotation, pass.points, pause, onProgress)
                 }
                 pass.points
@@ -70,7 +84,8 @@ internal object BattleRecordingAnalyzer {
             }
             check(decoded.isNotEmpty())
             val bytes = ByteArray(128 * 1024)
-            val length = asset.declaredLength.takeIf { it >= 0 } ?: Long.MAX_VALUE
+            var percent = 85
+            onProgress(percent)
             var hashed = 0L
             while (hashed < length) {
                 currentCoroutineContext().ensureActive()
@@ -79,25 +94,36 @@ internal object BattleRecordingAnalyzer {
                 // Read this asset's byte range by explicit offsets for the Web asset key.
                 val count = Os.pread(asset.fileDescriptor, bytes, 0, minOf(length - hashed, bytes.size.toLong()).toInt(),
                     asset.startOffset + hashed)
-                if (count == 0) break
+                requireRecording(count > 0, LOCAL_ONLY)
                 digest.update(bytes, 0, count)
                 hashed += count
+                val next = 85 + (14 * hashed / length).toInt()
+                if (next > percent) {
+                    percent = next
+                    onProgress(next)
+                }
             }
-            check(hashed > 0 && (asset.declaredLength < 0 || hashed == asset.declaredLength))
-            decoded
+            pause?.awaitRunning()
+            // Revalidate the URI after a pause or a long read, without rebinding the hash.
+            (context.contentResolver.openAssetFileDescriptor(uri, "r") ?: throw java.io.FileNotFoundException()).use {
+                val now = Os.fstat(it.fileDescriptor)
+                requireRecording(stat.st_dev == now.st_dev && stat.st_ino == now.st_ino &&
+                    stat.st_mtim == now.st_mtim && stat.st_size == now.st_size &&
+                    asset.startOffset == it.startOffset && length == it.length,
+                    "録画が変わりました。「録画を選ぶ」から開き直してください。")
+            }
+            decoded to clock.originUs
         }
         val salt = ByteArray(16).also(SecureRandom()::nextBytes)
         pause?.awaitRunning()
         onProgress(100)
-        return BattleRecordingReview(BattleRecordingReview.asset(salt, digest.digest()), startUs, endUs, detected, points)
+        return BattleRecordingReview(BattleRecordingReview.asset(salt, digest.digest()), startUs, endUs, detected, points, originUs)
     }
 
     private suspend fun decodeInSupportedCodec(
         source: MediaExtractor,
         format: MediaFormat,
-        timestamps: List<Long>,
-        startUs: Long,
-        endUs: Long,
+        clock: BattleRecordingClock,
         rotation: Int,
         previous: List<BattleRecordingPoint>,
         pause: BattleRecordingPause?,
@@ -116,20 +142,24 @@ internal object BattleRecordingAnalyzer {
         for (candidate in candidates) {
             currentCoroutineContext().ensureActive()
             if (pause?.requested == true) return DecodePass(previous, true)
-            source.seekTo(previous.lastOrNull()?.ptsUs ?: startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            if (previous.size == clock.samples.size) return DecodePass(previous, false)
+            source.seekTo(clock.samples[previous.size].rawUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             check(source.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0)
             try {
                 val decoder = MediaCodec.createByCodecName(candidate.name)
                 try {
-                    decoder.configure(format, null, null, 0)
-                    decoder.start()
-                    return decode(source, decoder, timestamps, startUs, endUs, rotation, previous, pause, onProgress)
+                    try {
+                        decoder.configure(format, null, null, 0)
+                        decoder.start()
+                    } catch (e: IllegalArgumentException) {
+                        failure = e
+                        continue
+                    }
+                    return decode(source, decoder, clock, rotation, previous, pause, onProgress)
                 } finally {
                     runCatching { decoder.release() }
                 }
             } catch (e: MediaCodec.CodecException) {
-                failure = e
-            } catch (e: IllegalArgumentException) {
                 failure = e
             } catch (e: IOException) {
                 failure = e
@@ -138,27 +168,25 @@ internal object BattleRecordingAnalyzer {
         throw IllegalStateException("No compatible YUV video decoder", failure)
     }
 
-    private suspend fun sourceTimestamps(source: MediaExtractor, pause: BattleRecordingPause?): List<Long> {
-        val times = ArrayList<Long>()
+    private suspend fun sourceTimestamps(source: MediaExtractor, pause: BattleRecordingPause?): LongArray {
+        val times = LongArray(MAX_FRAME_COUNT)
+        var count = 0
         while (source.sampleTrackIndex >= 0) {
             currentCoroutineContext().ensureActive()
             if (pause?.requested == true) pause.awaitRunning()
-            check(times.size < MAX_FRAME_COUNT && source.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED == 0)
-            times.add(source.sampleTime)
+            requireRecording(count < times.size, "18万フレームを超える録画は分析できません。")
+            requireRecording(source.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED == 0,
+                "保護された映像は分析できません。")
+            times[count++] = source.sampleTime
             source.advance()
         }
-        times.sort()
-        // A leading edit requires an explicit playback mapping before analysis can be shared.
-        require(times.firstOrNull() == 0L && times.zipWithNext().all { (a,b) -> a < b })
-        return times
+        return times.copyOf(count)
     }
 
     private suspend fun decode(
         source: MediaExtractor,
         decoder: MediaCodec,
-        timestamps: List<Long>,
-        startUs: Long,
-        endUs: Long,
+        clock: BattleRecordingClock,
         rotation: Int,
         previous: List<BattleRecordingPoint>,
         pause: BattleRecordingPause?,
@@ -167,23 +195,20 @@ internal object BattleRecordingAnalyzer {
         val bufferInfo = MediaCodec.BufferInfo()
         val pixels = IntArray(BattleRecordingHud.WIDTH * BattleRecordingHud.HEIGHT)
         val points = ArrayList(previous)
-        val completedUs = previous.lastOrNull()?.ptsUs
+        val pending = mutableMapOf<Long, BattleRecordingPoint>()
+        val wanted = clock.samples.drop(previous.size).associateBy { it.rawUs }
         var inputDone = false
         var outputDone = false
-        var nextUs = completedUs?.let { nextSampleUs(startUs, it) } ?: startUs
-        var lastPts = -1L
-        var gap = false
         var lastOutput = SystemClock.elapsedRealtime()
         var progress = -1
-        while (!outputDone) {
+        while (!outputDone && points.size < clock.samples.size) {
             currentCoroutineContext().ensureActive()
             if (pause?.requested == true) return DecodePass(points, true)
             check(SystemClock.elapsedRealtime() - lastOutput < 10_000L) { "Decoder stalled" }
             if (!inputDone) {
                 val index = decoder.dequeueInputBuffer(WAIT_US)
                 if (index >= 0) {
-                    val done = source.sampleTrackIndex < 0 || (source.sampleTime >= endUs &&
-                        source.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0)
+                    val done = source.sampleTrackIndex < 0
                     val input = requireNotNull(decoder.getInputBuffer(index))
                     input.clear()
                     if (done) {
@@ -204,21 +229,17 @@ internal object BattleRecordingAnalyzer {
                 outputDone = bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                 if (bufferInfo.size == 0 || bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) continue
                 val us = bufferInfo.presentationTimeUs
-                val frame = timestamps.binarySearch(us)
-                check(frame >= 0 && us > lastPts) { "Unverified frame clock" }
-                lastPts = us
-                if (us !in startUs until endUs) continue
-                if (completedUs != null && us <= completedUs) continue
-                if (frame > 0 && us - timestamps[frame - 1] > 150_000L) gap = true
-                if (us < nextUs) continue
-                val reading = if (gap) null else requireNotNull(decoder.getOutputImage(index)).use { image ->
+                val sample = wanted[us] ?: continue
+                val reading = if (sample.gap) null else requireNotNull(decoder.getOutputImage(index)).use { image ->
                     readPixels(image, decoder.outputFormat, rotation, pixels)
                     BattleRecordingHud.measure(pixels)
                 }
-                points.add(BattleRecordingPoint(frame, us, reading))
-                nextUs = nextSampleUs(startUs, us)
-                gap = false
-                val complete = (95L * (us - startUs) / (endUs - startUs)).toInt()
+                requireRecording(pending.put(us, BattleRecordingPoint(sample.frame, us - clock.originUs, reading)) == null, CLOCK_ERROR)
+                // Retain only a contiguous prefix on pause. Discard and re-decode any reordered tail.
+                while (points.size < clock.samples.size) {
+                    points += pending.remove(clock.samples[points.size].rawUs) ?: break
+                }
+                val complete = 5 + 79 * points.size / clock.samples.size
                 if (complete != progress) {
                     progress = complete
                     onProgress(complete)
@@ -227,10 +248,9 @@ internal object BattleRecordingAnalyzer {
                 decoder.releaseOutputBuffer(index, false)
             }
         }
+        requireRecording(points.size == clock.samples.size, CLOCK_ERROR)
         return DecodePass(points, false)
     }
-
-    private fun nextSampleUs(startUs: Long, observedUs: Long) = startUs + ((observedUs - startUs) / STEP_US + 1) * STEP_US
 
     private fun readPixels(image: Image, format: MediaFormat, rotation: Int, pixels: IntArray) {
         require(image.format == ImageFormat.YUV_420_888)
@@ -243,7 +263,7 @@ internal object BattleRecordingAnalyzer {
         val swap = rotation % 180 != 0
         val displayWidth = if (swap) height else width
         val displayHeight = if (swap) width else height
-        require(abs(displayWidth.toDouble() / displayHeight - .45) <= .032)
+        requireRecording(displayWidth.toFloat() / displayHeight in 0.418f..0.482f, BattleClipSource.LAYOUT_ERROR)
         val full = format.containsKey(MediaFormat.KEY_COLOR_RANGE) &&
             format.getInteger(MediaFormat.KEY_COLOR_RANGE) == MediaFormat.COLOR_RANGE_FULL
         val hd = format.containsKey(MediaFormat.KEY_COLOR_STANDARD) &&
