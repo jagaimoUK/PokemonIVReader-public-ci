@@ -44,6 +44,24 @@ class BattleHudBoundaryTest {
         assertNull(read().ownHp)
     }
 
+    @Test fun translucentTrackNeedsBothRailsAndUprights() {
+        fun frame(fill: Int) {
+            for (x in 0..103) for (y in 0..10) {
+                pixels[(420 + y) * 360 + 36 + x] = when {
+                    x == 0 || x == 103 || y == 0 || y == 10 -> 0xf2f2f2
+                    x in 3 until (3 + fill) && y in 2..8 -> 0xed2323
+                    else -> 0x172444
+                }
+            }
+        }
+        frame(0)
+        assertEquals(0, read().ownHp)
+        frame(2)
+        assertEquals(21, read().ownHp)
+        for (x in 36..139) pixels[430 * 360 + x] = 0x172444
+        assertNull(read().ownHp)
+    }
+
     @Test fun independentGaugeEndpointsAndSingleButton() {
         bar(2)
         button(111, 716, 0x666666)

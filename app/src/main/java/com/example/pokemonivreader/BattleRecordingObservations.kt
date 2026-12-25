@@ -57,6 +57,34 @@ internal object BattleRecordingHud {
         fun edge(x: Int, y: Int, step: Int) =
             abs(luma(pixel(x, y)) - luma(pixel(x, y + step))) > 19
         var found: Int? = null
+        // The translucent HUD has a bright outer rectangle. Its dark unfilled
+        // area can carry the background hue. Locate both uprights, then require
+        // the two horizontal edges across most of their span.
+        var lastY = -1
+        var lastX = -1
+        for (y in rows) for (x in columns) {
+            fun upright(col: Int, inside: Int): Boolean {
+                val rim = luma(pixel(col, y))
+                if (rim < 145 || rim - luma(pixel(col + inside, y)) < 45) return false
+                return (y - 3..y + 3).count { row ->
+                    luma(pixel(col, row)) - luma(pixel(col + inside, row)) > 45
+                } >= 6
+            }
+            if (!upright(x, 1)) continue
+            val right = (x + 102..x + 104).firstOrNull { upright(it, -2) } ?: continue
+            fun rail(row: Int, step: Int) = (x + 4 until right - 3 step 3).count {
+                luma(pixel(it, row)) - luma(pixel(it, row + step)) > 35
+            } >= 25
+            if (!(4..6).any { rail(y - it, 1) } || !(4..6).any { rail(y + it, -1) }) continue
+            if (lastY >= 0) {
+                if (abs(x - lastX) > 1 || y - lastY > 2) return null
+                continue
+            }
+            lastX = x
+            lastY = y
+            found = readBar(image, x + 3, right - 3, y, translucent = true) ?: return null
+        }
+        // Flat tracks have contrasting top and bottom edges at the track itself.
         for (y in rows) for (x in columns) {
             if (!edge(x, y, -1)) continue
             if (abs(luma(pixel(x, y)) - luma(pixel(x - 1, y))) < 19 ||
@@ -71,29 +99,43 @@ internal object BattleRecordingHud {
                 } >= 43
             } ?: continue
             if (found != null) return null
-            var fill: Ink? = null
-            var width = 0
-            var trail = false
-            var empty = false
-            for (col in x until end) {
-                val middle = (y + bottom) / 2
-                val color = ink(pixel(col, middle))
-                val votes = (middle - 1..middle + 2).count { ink(pixel(col, it)) == color }
-                if (color == Ink.OTHER || votes < 3) return null
-                when {
-                    color == Ink.TRACK -> empty = true
-                    empty -> return null // Detached icon or occlusion.
-                    fill == null || (color == fill && !trail) -> {
-                        fill = color
-                        width++
-                    }
-                    color == Ink.RED -> trail = true
-                    else -> return null
-                }
-            }
-            found = (1000.0 * width / (end - x)).roundToInt()
+            found = readBar(image, x, end, (y + bottom) / 2, translucent = false) ?: return null
         }
         return found
+    }
+
+    private fun readBar(image: IntArray, x: Int, end: Int, middle: Int, translucent: Boolean): Int? {
+        var fill: Ink? = null
+        var width = 0
+        var trail = false
+        var empty = false
+        var uncertain = 0
+        for (col in x until end) {
+            fun sample(row: Int): Ink {
+                val rgb = image[row * WIDTH + col]
+                val ink = ink(rgb)
+                return if (translucent && ink == Ink.OTHER && luma(rgb) < 108) Ink.TRACK else ink
+            }
+            val color = sample(middle)
+            val votes = (middle - 1..middle + 2).count { sample(it) == color }
+            if (color == Ink.OTHER || votes < 3) {
+                // A compression fringe at the fill boundary is not evidence of an empty bar.
+                if (!translucent || ++uncertain > 2) return null
+                continue
+            }
+            when {
+                color == Ink.TRACK -> empty = true
+                empty -> return null
+                fill == null || (color == fill && !trail) -> {
+                    fill = color
+                    width++
+                }
+                color == Ink.RED -> trail = true
+                else -> return null
+            }
+        }
+        if (width == 0 && uncertain != 0) return null
+        return (1000.0 * width / (end - x)).roundToInt()
     }
 
     private data class Gauge(val depth: Int, val strength: Double)
