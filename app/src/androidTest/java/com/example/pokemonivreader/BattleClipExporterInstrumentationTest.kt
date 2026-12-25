@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -120,12 +121,41 @@ class BattleClipExporterInstrumentationTest {
                     }
                     withTimeout(120_000) { while (session.busy) delay(100) }
                     val retained = requireNotNull(session.review)
+                    suspend fun awaitPreview() = withTimeout(30_000) {
+                        var ready = false
+                        while (!ready) {
+                            scenario.onActivity { ready = it.preview.ready }
+                            if (!ready) delay(100)
+                        }
+                    }
+                    awaitPreview()
+                    lateinit var beforeStop: BattleClipActivity
                     scenario.onActivity {
+                        beforeStop = it
                         assertFalse(session.prepare(input, retained))
                         assertTrue(session.prepare(result, retained))
                         session.reset(newSource = true)
                         assertTrue(session.busy)
                         assertFalse(session.prepare(result, retained))
+                    }
+                    // Model the external picker stopping the same activity, then returning a cancellation.
+                    scenario.moveToState(Lifecycle.State.CREATED)
+                    scenario.onActivity {
+                        assertFalse(it.preview.ready)
+                        assertFalse(it.preview.playing)
+                        assertFalse(it.preview.seek(500_000))
+                    }
+                    scenario.moveToState(Lifecycle.State.RESUMED)
+                    scenario.onActivity {
+                        assertTrue(it === beforeStop)
+                        assertEquals(BattleRecordingSession.Phase.PICK_FOLDER, session.phase)
+                        session.folder(null)
+                        assertFalse(session.busy)
+                    }
+                    awaitPreview()
+                    scenario.onActivity {
+                        assertTrue(it.preview.seek(500_000))
+                        assertTrue(session.prepare(result, retained))
                     }
                     scenario.recreate()
                     scenario.onActivity { activity ->

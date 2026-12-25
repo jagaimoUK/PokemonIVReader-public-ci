@@ -1,7 +1,6 @@
 package com.example.pokemonivreader
 
 import android.content.Intent
-import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -54,7 +53,7 @@ class BattleClipActivity : ComponentActivity() {
     private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
         session.folder(it)
     }
-    private var activePreview: VideoView? = null
+    internal val preview = BattleClipPreview()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,9 +66,14 @@ class BattleClipActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
     }
 
+    override fun onStart() {
+        super.onStart()
+        preview.start()
+    }
+
     override fun onStop() {
         session.stop()
-        activePreview?.pause()
+        preview.stop()
         super.onStop()
     }
 
@@ -79,10 +83,8 @@ class BattleClipActivity : ComponentActivity() {
         var sourceRevision by rememberSaveable { mutableStateOf(0) }
         var fromSavedList by rememberSaveable { mutableStateOf(false) }
         var info by remember { mutableStateOf<BattleClipSource?>(null) }
-        var preview by remember { mutableStateOf<VideoView?>(null) }
-        var previewPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
-        var ready by remember { mutableStateOf(false) }
-        var playing by remember { mutableStateOf(false) }
+        val ready = preview.ready
+        val playing = preview.playing
         var loading by remember { mutableStateOf(false) }
         val busy = loading || session.busy
         var message by remember { mutableStateOf("") }
@@ -99,10 +101,7 @@ class BattleClipActivity : ComponentActivity() {
         fun openRecording(uri: Uri, saved: Boolean = false) {
             if (session.busy || loading) return
             session.reset(newSource = true)
-            preview?.pause()
-            previewPlayer = null
-            ready = false
-            playing = false
+            preview.clear()
             info = null
             start = null
             end = null
@@ -154,23 +153,17 @@ class BattleClipActivity : ComponentActivity() {
             }
         }
 
-        LaunchedEffect(playing, preview) {
-            if (playing) {
-                val view = preview ?: return@LaunchedEffect
-                while (view.isPlaying) {
-                    position = view.currentPosition.toLong() * 1000
-                    delay(100)
-                }
-                playing = false
+        LaunchedEffect(playing, preview.generation) {
+            while (preview.playing) {
+                preview.positionUs()?.let { position = it }
+                delay(100)
             }
         }
 
         fun seek(value: Long) {
             val duration = info?.durationUs ?: return
-            position = value.coerceIn(0L, duration)
-            preview?.pause()
-            playing = false
-            previewPlayer?.seekTo(position / 1000, MediaPlayer.SEEK_CLOSEST)
+            val target = value.coerceIn(0L, duration)
+            if (preview.seek(target)) position = target
         }
 
         Column(
@@ -204,38 +197,19 @@ class BattleClipActivity : ComponentActivity() {
             val current = sourceUri?.let(Uri::parse)
             val details = info
             if (current != null && details != null) {
-                key(current, sourceRevision) {
+                if (preview.started) key(current, sourceRevision, preview.generation) {
                     AndroidView(
                         modifier = Modifier.fillMaxWidth().aspectRatio(details.previewRatio),
                         factory = { uiContext ->
                             VideoView(uiContext).apply {
-                                preview = this
-                                activePreview = this
-                                setOnPreparedListener { player ->
-                                    previewPlayer = player
-                                    player.seekTo(position / 1000, MediaPlayer.SEEK_CLOSEST)
-                                    ready = true
-                                }
-                                setOnCompletionListener { playing = false }
-                                setOnErrorListener { _, _, _ ->
-                                    previewPlayer = null
-                                    ready = false
-                                    playing = false
+                                preview.bind(this, { position }) {
                                     message = "この録画はプレビューできません。別の動画を選んでください。"
-                                    true
                                 }
                                 setVideoURI(current)
                             }
                         },
                         onReset = null,
-                        onRelease = { view ->
-                            view.stopPlayback()
-                            if (activePreview === view) activePreview = null
-                            if (preview === view) {
-                                preview = null
-                                previewPlayer = null
-                            }
-                        },
+                        onRelease = preview::release,
                     )
                 }
                 Text(if (details.hasAudio) "元の音声・映像を再圧縮せず保存" else "元動画に音声トラックなし（無音で保存）")
@@ -251,10 +225,7 @@ class BattleClipActivity : ComponentActivity() {
                 Slider(
                     value = (position.toDouble() / details.durationUs).toFloat().coerceIn(0f, 1f),
                     onValueChange = { ratio ->
-                        if (playing) {
-                            preview?.pause()
-                            playing = false
-                        }
+                        if (preview.playing) preview.pause()
                         position = (ratio.toDouble() * details.durationUs).toLong()
                     },
                     onValueChangeFinished = { seek(position) },
@@ -264,15 +235,11 @@ class BattleClipActivity : ComponentActivity() {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = { seek(position - 1_000_000L) }, enabled = ready && !busy) { Text("−1秒") }
                     TextButton(onClick = {
-                        preview?.let { view ->
-                            if (playing) {
-                                position = view.currentPosition.toLong() * 1000
-                                view.pause()
-                                playing = false
-                            } else {
-                                view.start()
-                                playing = true
-                            }
+                        if (preview.playing) {
+                            preview.positionUs()?.let { position = it }
+                            preview.pause()
+                        } else {
+                            preview.play()
                         }
                     }, enabled = ready && !busy) { Text(if (playing) "停止" else "再生") }
                     TextButton(onClick = { seek(position + 1_000_000L) }, enabled = ready && !busy) { Text("+1秒") }
@@ -280,14 +247,14 @@ class BattleClipActivity : ComponentActivity() {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = {
                         if (session.busy || loading) return@TextButton
-                        if (playing) seek((preview?.currentPosition?.toLong() ?: 0L) * 1000)
+                        if (preview.playing) preview.positionUs()?.let(::seek)
                         start = position
                         plan = null
                         session.reset()
                     }, enabled = ready && !busy) { Text("ここを開始") }
                     TextButton(onClick = {
                         if (session.busy || loading) return@TextButton
-                        if (playing) seek((preview?.currentPosition?.toLong() ?: 0L) * 1000)
+                        if (preview.playing) preview.positionUs()?.let(::seek)
                         end = position
                         plan = null
                         session.reset()
@@ -350,8 +317,8 @@ class BattleClipActivity : ComponentActivity() {
                         Text("画質と音を保つため、再生できる映像の区切りまで範囲を広げます。")
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { seek(selected.startUs) }, enabled = !busy) { Text("開始を見る") }
-                        TextButton(onClick = { seek(selected.endUs - 100_000L) }, enabled = !busy) { Text("終了を見る") }
+                        TextButton(onClick = { seek(selected.startUs) }, enabled = ready && !busy) { Text("開始を見る") }
+                        TextButton(onClick = { seek(selected.endUs - 100_000L) }, enabled = ready && !busy) { Text("終了を見る") }
                     }
                     Button(enabled = !busy && session.output == null, onClick = {
                         seek(position)
