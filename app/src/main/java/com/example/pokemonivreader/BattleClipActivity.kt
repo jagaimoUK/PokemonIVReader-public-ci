@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.VideoView
+import androidx.lifecycle.ViewModelProvider
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -38,6 +39,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import java.text.DateFormat
+import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -46,15 +49,31 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class BattleClipActivity : ComponentActivity() {
-    private var activePreview: VideoView? = null
+    private val session by lazy { ViewModelProvider(this)[BattleRecordingSession::class.java] }
+    private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
+        session.folder(it)
+    }
+    internal val preview = BattleClipPreview()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState?.getBoolean("recording-work") == true) session.restoredAfterProcessDeath()
         setContent { MaterialTheme { ClipScreen() } }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("recording-work", session.busy || session.review != null)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        preview.start()
+    }
+
     override fun onStop() {
-        activePreview?.pause()
+        session.stop()
+        preview.stop()
         super.onStop()
     }
 
@@ -62,171 +81,151 @@ class BattleClipActivity : ComponentActivity() {
     private fun ClipScreen() {
         var sourceUri by rememberSaveable { mutableStateOf<String?>(null) }
         var sourceRevision by rememberSaveable { mutableStateOf(0) }
+        var fromSavedList by rememberSaveable { mutableStateOf(false) }
         var info by remember { mutableStateOf<BattleClipSource?>(null) }
-        var preview by remember { mutableStateOf<VideoView?>(null) }
-        var ready by remember { mutableStateOf(false) }
-        var playing by remember { mutableStateOf(false) }
-        var busy by remember { mutableStateOf(false) }
+        val ready = preview.ready
+        val playing = preview.playing
+        var loading by remember { mutableStateOf(false) }
+        val busy = loading || session.busy
         var message by remember { mutableStateOf("") }
         var position by rememberSaveable { mutableStateOf(0L) }
         var start by rememberSaveable { mutableStateOf<Long?>(null) }
         var end by rememberSaveable { mutableStateOf<Long?>(null) }
         var plan by remember { mutableStateOf<BattleClipPlan?>(null) }
-        var output by remember { mutableStateOf<Uri?>(null) }
-        var autoJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-        var autoSaved by rememberSaveable { mutableStateOf(0) }
+        var showSaved by remember { mutableStateOf(false) }
+        var savedClips by remember { mutableStateOf<List<SavedBattleClip>?>(null) }
+        var savedError by remember { mutableStateOf(false) }
+        val savedDate = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT) }
         val scope = rememberCoroutineScope()
 
+        fun openRecording(uri: Uri, saved: Boolean = false) {
+            if (session.busy || loading) return
+            session.reset(newSource = true)
+            preview.clear()
+            info = null
+            start = null
+            end = null
+            plan = null
+            position = 0
+            sourceUri = uri.toString()
+            sourceRevision++
+            fromSavedList = saved
+            showSaved = false
+            loading = true
+        }
+
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) {
-                preview?.pause()
-                ready = false
-                playing = false
-                info = null
-                start = null
-                end = null
-                plan = null
-                output = null
-                position = 0
-                sourceUri = uri.toString()
-                sourceRevision++
-                autoSaved = 0
-                busy = true
+            if (uri != null) openRecording(uri)
+        }
+
+        LaunchedEffect(showSaved) {
+            if (showSaved) {
+                savedClips = null
+                savedError = false
+                try {
+                    savedClips = withContext(Dispatchers.IO) { BattleClipExporter.savedClips(applicationContext) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    savedError = true
+                }
             }
         }
 
         LaunchedEffect(sourceUri, sourceRevision) {
             val uri = sourceUri?.let(Uri::parse) ?: return@LaunchedEffect
-            busy = true
+            loading = true
             message = "録画を読み込み中…"
             try {
-                info = withContext(Dispatchers.IO) { BattleClipExporter.inspect(applicationContext, uri) }
+                val inspected = withContext(Dispatchers.IO) { BattleClipExporter.inspect(applicationContext, uri) }
+                info = inspected
+                if (fromSavedList && start == null && end == null) {
+                    start = 0
+                    end = inspected.durationUs
+                }
                 message = ""
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                message = "動画を開けませんでした。端末で再生できる録画を選んでください。"
+                message = "録画を開けません。「録画を選ぶ」から端末に保存した動画を選び直してください。"
             } finally {
-                busy = false
+                loading = false
             }
         }
 
-        LaunchedEffect(playing, preview) {
-            if (playing) {
-                val view = preview ?: return@LaunchedEffect
-                while (view.isPlaying) {
-                    position = view.currentPosition.toLong() * 1000
-                    delay(100)
-                }
-                playing = false
+        LaunchedEffect(playing, preview.generation) {
+            while (preview.playing) {
+                preview.positionUs()?.let { position = it }
+                delay(100)
             }
         }
 
         fun seek(value: Long) {
             val duration = info?.durationUs ?: return
-            position = value.coerceIn(0L, duration)
-            preview?.pause()
-            playing = false
-            preview?.seekTo((position / 1000).toInt())
+            val target = value.coerceIn(0L, duration)
+            if (preview.seek(target)) position = target
         }
 
         Column(
             Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("対戦録画を切り出す", style = MaterialTheme.typography.headlineSmall)
-            Text("録画の開始直前から結果画面までを選び、1試合を別ファイルに保存します。元の録画は変更しません。")
+            Text("対戦録画を分析・切り出す", style = MaterialTheme.typography.headlineSmall)
+            Text("録画を選び、試合の場面を分析するか、開始直前から結果画面までを別の動画に保存します。")
             if (Build.VERSION.SDK_INT < 29) {
                 Text("動画の別保存はAndroid 10以降で利用できます。")
             } else {
                 Button(onClick = { picker.launch(arrayOf("video/*")) }, enabled = !busy) { Text("録画を選ぶ") }
+                TextButton(onClick = { showSaved = !showSaved }, enabled = !busy) {
+                    Text(if (showSaved) "保存済みの試合を閉じる" else "保存済みの試合を開く")
+                }
+                if (showSaved) {
+                    val clips = savedClips
+                    when {
+                        savedError -> Text("録画の一覧を開けませんでした。「録画を選ぶ」から動画を指定できます。")
+                        clips == null -> Text("保存済みの試合を確認中…")
+                        clips.isEmpty() -> Text("このアプリで別保存した試合はありません。")
+                        else -> clips.forEach { clip ->
+                            val time = savedDate.format(Date(clip.createdMs))
+                            TextButton(onClick = { openRecording(clip.uri, saved = true) }, enabled = !busy) {
+                                Text("$time　${clipTime(clip.durationMs * 1000)}")
+                            }
+                        }
+                    }
+                }
             }
             val current = sourceUri?.let(Uri::parse)
             val details = info
             if (current != null && details != null) {
-                key(current, sourceRevision) {
+                if (preview.started) key(current, sourceRevision, preview.generation) {
                     AndroidView(
                         modifier = Modifier.fillMaxWidth().aspectRatio(details.previewRatio),
                         factory = { uiContext ->
                             VideoView(uiContext).apply {
-                                preview = this
-                                activePreview = this
-                                setOnPreparedListener {
-                                    seekTo((position / 1000).toInt())
-                                    ready = true
-                                }
-                                setOnCompletionListener { playing = false }
-                                setOnErrorListener { _, _, _ ->
-                                    ready = false
-                                    playing = false
+                                preview.bind(this, { position }) {
                                     message = "この録画はプレビューできません。別の動画を選んでください。"
-                                    true
                                 }
                                 setVideoURI(current)
                             }
                         },
                         onReset = null,
-                        onRelease = { view ->
-                            view.stopPlayback()
-                            if (activePreview === view) activePreview = null
-                            if (preview === view) preview = null
-                        },
+                        onRelease = preview::release,
                     )
                 }
                 Text(if (details.hasAudio) "元の音声・映像を再圧縮せず保存" else "元動画に音声トラックなし（無音で保存）")
-                if (autoSaved == 0) {
+                if (session.autoSaved == 0) {
                     Button(
                         enabled = !busy,
                         onClick = {
                             seek(position)
-                            busy = true
-                            message = "録画の開始・終了を端末内で確認中…"
-                            autoJob = scope.launch {
-                                try {
-                                    val candidates = withContext(Dispatchers.IO) {
-                                        BattleClipScanner.scan(applicationContext, current, details.durationUs / 1000) { progress ->
-                                            withContext(Dispatchers.Main) { message = "録画を解析中… $progress%" }
-                                        }
-                                    }
-                                    if (candidates.isEmpty()) {
-                                        message = "開始と結果の両方を確認できませんでした。下の手動切り出しは引き続き使えます。"
-                                    } else {
-                                        for (candidate in candidates) {
-                                            message = "試合を別保存中… $autoSaved / ${candidates.size}"
-                                            output = withContext(Dispatchers.IO) {
-                                                val selected = BattleClipExporter.boundaries(
-                                                    applicationContext, current, details,
-                                                    candidate.startMs * 1000L, candidate.endMs * 1000L,
-                                                )
-                                                BattleClipExporter.export(applicationContext, current, details, selected)
-                                            }
-                                            autoSaved++
-                                        }
-                                        message = "${autoSaved}試合を Movies / GO Clips に別保存しました。"
-                                    }
-                                } catch (_: CancellationException) {
-                                    message = "自動切り出しを中止しました。保存済みと元動画は残ります。"
-                                } catch (_: Exception) {
-                                    message = "自動切り出しを続けられませんでした（保存済み：${autoSaved}試合）。20分以内の縦長動画を選ぶか、手動で切り出してください。"
-                                } finally {
-                                    busy = false
-                                    autoJob = null
-                                }
-                            }
+                            session.saveClip(current, details, null)
                         },
                     ) { Text("試合を自動で見つけて別保存（試験版）") }
-                }
-                if (autoJob != null) {
-                    Text(message)
-                    TextButton(onClick = { autoJob?.cancel() }) { Text("自動切り出しを中止") }
                 }
                 Slider(
                     value = (position.toDouble() / details.durationUs).toFloat().coerceIn(0f, 1f),
                     onValueChange = { ratio ->
-                        if (playing) {
-                            preview?.pause()
-                            playing = false
-                        }
+                        if (preview.playing) preview.pause()
                         position = (ratio.toDouble() * details.durationUs).toLong()
                     },
                     onValueChangeFinished = { seek(position) },
@@ -236,44 +235,65 @@ class BattleClipActivity : ComponentActivity() {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = { seek(position - 1_000_000L) }, enabled = ready && !busy) { Text("−1秒") }
                     TextButton(onClick = {
-                        preview?.let { view ->
-                            if (playing) {
-                                position = view.currentPosition.toLong() * 1000
-                                view.pause()
-                                playing = false
-                            } else {
-                                view.start()
-                                playing = true
-                            }
+                        if (preview.playing) {
+                            preview.positionUs()?.let { position = it }
+                            preview.pause()
+                        } else {
+                            preview.play()
                         }
                     }, enabled = ready && !busy) { Text(if (playing) "停止" else "再生") }
                     TextButton(onClick = { seek(position + 1_000_000L) }, enabled = ready && !busy) { Text("+1秒") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = {
-                        if (playing) seek((preview?.currentPosition?.toLong() ?: 0L) * 1000)
+                        if (session.busy || loading) return@TextButton
+                        if (preview.playing) preview.positionUs()?.let(::seek)
                         start = position
                         plan = null
-                        output = null
+                        session.reset()
                     }, enabled = ready && !busy) { Text("ここを開始") }
                     TextButton(onClick = {
-                        if (playing) seek((preview?.currentPosition?.toLong() ?: 0L) * 1000)
+                        if (session.busy || loading) return@TextButton
+                        if (preview.playing) preview.positionUs()?.let(::seek)
                         end = position
                         plan = null
-                        output = null
+                        session.reset()
                     }, enabled = ready && !busy) { Text("ここを終了") }
                 }
                 val lower = start
                 val upper = end
                 Text("開始 " + (lower?.let(::clipTime) ?: "未指定") + "　終了 " + (upper?.let(::clipTime) ?: "未指定"))
                 if (lower != null && upper != null && lower >= upper) Text("終了を開始より後に設定してください。")
+                key(current, sourceRevision) {
+                    BattleRecordingAnalysisPanel(
+                        session, current, details, lower, upper, ready, busy,
+                        onSave = { review ->
+                            if (session.prepare(current, review)) {
+                                try {
+                                    folderPicker.launch(null)
+                                } catch (_: Exception) {
+                                    session.folder(null, unavailable = true)
+                                }
+                            }
+                        },
+                        onSelect = select@{ from, to ->
+                            if (session.busy || loading) return@select
+                            start = from
+                            end = to
+                            plan = null
+                            session.reset()
+                            seek(from)
+                        },
+                        onJump = ::seek,
+                    )
+                }
                 Button(
                     enabled = ready && !busy && lower != null && upper != null && lower < upper,
                     onClick = {
                         val from = lower ?: return@Button
                         val to = upper ?: return@Button
                         seek(from)
-                        busy = true
+                        loading = true
                         message = ""
                         scope.launch {
                             try {
@@ -286,7 +306,7 @@ class BattleClipActivity : ComponentActivity() {
                                 plan = null
                                 message = "再生可能な区間を作れませんでした。開始・終了を調整してください。"
                             } finally {
-                                busy = false
+                                loading = false
                             }
                         }
                     },
@@ -297,33 +317,26 @@ class BattleClipActivity : ComponentActivity() {
                         Text("画質と音を保つため、再生できる映像の区切りまで範囲を広げます。")
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { seek(selected.startUs) }, enabled = !busy) { Text("開始を見る") }
-                        TextButton(onClick = { seek(selected.endUs - 100_000L) }, enabled = !busy) { Text("終了を見る") }
+                        TextButton(onClick = { seek(selected.startUs) }, enabled = ready && !busy) { Text("開始を見る") }
+                        TextButton(onClick = { seek(selected.endUs - 100_000L) }, enabled = ready && !busy) { Text("終了を見る") }
                     }
-                    Button(enabled = !busy && output == null, onClick = {
+                    Button(enabled = !busy && session.output == null, onClick = {
                         seek(position)
-                        busy = true
-                        message = "1試合分を書き出し中…"
-                        scope.launch {
-                            try {
-                                output = withContext(Dispatchers.IO) {
-                                    BattleClipExporter.export(applicationContext, current, details, selected)
-                                }
-                                message = "Movies / GO Clips に別保存しました。"
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                message = "保存できませんでした。空き容量や動画形式を確認してください。元の録画は変更していません。"
-                            } finally {
-                                busy = false
-                            }
-                        }
+                        session.saveClip(current, details, selected)
                     }) { Text("1試合を別保存") }
                 }
             }
-            if (message.isNotBlank() && autoJob == null) Text(message)
-            output?.let { saved ->
-                TextButton(onClick = {
+            if (message.isNotBlank()) Text(message)
+            if (session.message.isNotBlank()) Text(session.message)
+            val cancelLabel = when (session.phase) {
+                BattleRecordingSession.Phase.CLIP -> "切り出しを中止"
+                BattleRecordingSession.Phase.WRITE -> "保存を中止"
+                BattleRecordingSession.Phase.ANALYZE, BattleRecordingSession.Phase.SCAN -> "分析を中止"
+                else -> null
+            }
+            if (cancelLabel != null) TextButton(onClick = session::cancel) { Text(cancelLabel) }
+            session.output?.let { saved ->
+                TextButton(enabled = !busy, onClick = {
                     try {
                         startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(saved, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                     } catch (_: android.content.ActivityNotFoundException) {
@@ -336,7 +349,7 @@ class BattleClipActivity : ComponentActivity() {
     }
 }
 
-private fun clipTime(us: Long): String {
+internal fun clipTime(us: Long): String {
     val ms = us.coerceAtLeast(0L) / 1000
     return String.format(Locale.ROOT, "%d:%02d.%03d", ms / 60_000, (ms / 1000) % 60, ms % 1000)
 }

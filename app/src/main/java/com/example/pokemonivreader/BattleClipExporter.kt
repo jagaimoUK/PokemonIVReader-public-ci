@@ -1,6 +1,7 @@
 package com.example.pokemonivreader
 
 import android.content.ContentValues
+import android.content.ContentUris
 import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -11,14 +12,42 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.MediaStore.Video.Media as VideoMedia
 import java.nio.ByteBuffer
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-internal data class BattleClipSource(val durationUs: Long, val hasAudio: Boolean, val rotation: Int, val previewRatio: Float)
+internal data class BattleClipSource(val durationUs: Long, val hasAudio: Boolean, val rotation: Int, val displayRatio: Float) {
+    val previewRatio get() = displayRatio.coerceIn(0.48f, 2f)
+    fun checkAnalysisLayout() = requireRecording(displayRatio in 0.418f..0.482f, LAYOUT_ERROR)
+
+    companion object {
+        const val LAYOUT_ERROR = "分析は9:20に近い縦長の録画に対応しています。再生・切り出しは引き続き利用できます。"
+    }
+}
+internal data class SavedBattleClip(val uri: Uri, val createdMs: Long, val durationMs: Long)
 
 internal object BattleClipExporter {
     private const val MaxSampleBytes = 32 * 1024 * 1024
+    private val clipFolder = Environment.DIRECTORY_MOVIES + "/GO Clips"
+
+    fun savedClips(context: Context): List<SavedBattleClip> {
+        if (Build.VERSION.SDK_INT < 29) return emptyList()
+        val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        return context.contentResolver.query(collection,
+            arrayOf(VideoMedia._ID, VideoMedia.DATE_ADDED, VideoMedia.DURATION),
+            "${VideoMedia.RELATIVE_PATH} = ? AND ${VideoMedia.IS_PENDING} = 0 AND ${VideoMedia.OWNER_PACKAGE_NAME} = ?",
+            arrayOf("$clipFolder/", context.packageName),
+            "${VideoMedia.DATE_ADDED} DESC, ${VideoMedia._ID} DESC",
+        )?.use { items ->
+            buildList {
+                while (items.moveToNext()) add(SavedBattleClip(
+                    ContentUris.withAppendedId(collection, items.getLong(0)),
+                    items.getLong(1) * 1000, items.getLong(2),
+                ))
+            }
+        }.orEmpty()
+    }
 
     private inline fun <T> withExtractor(context: Context, source: Uri, block: (MediaExtractor) -> T): T {
         require(source.scheme == "content")
@@ -58,7 +87,7 @@ internal object BattleClipExporter {
             val width = fmt.getInteger(MediaFormat.KEY_WIDTH).coerceAtLeast(1)
             val height = fmt.getInteger(MediaFormat.KEY_HEIGHT).coerceAtLeast(1)
             val ratio = if (rotation == 90 || rotation == 270) height.toFloat() / width else width.toFloat() / height
-            BattleClipSource(videoUs, track(input, "audio/") != null, rotation, ratio.coerceIn(0.48f, 2f))
+            BattleClipSource(videoUs, track(input, "audio/") != null, rotation, ratio)
         }
     }
 
@@ -82,7 +111,7 @@ internal object BattleClipExporter {
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, "GO-match-" + java.util.UUID.randomUUID() + ".mp4")
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/GO Clips")
+            put(MediaStore.Video.Media.RELATIVE_PATH, clipFolder)
             put(MediaStore.Video.Media.IS_PENDING, 1)
         }
         // New MediaStore row, never opening the selected recording for writing.
