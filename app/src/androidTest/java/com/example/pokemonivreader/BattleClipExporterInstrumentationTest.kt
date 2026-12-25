@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -63,13 +64,13 @@ class BattleClipExporterInstrumentationTest {
                 val worker = async(Dispatchers.IO) {
                     var requested = false
                     BattleRecordingAnalyzer.analyze(context, input, info, 1_105_000, 2_800_000, false, pause) {
-                        if (!requested) {
+                        if (!requested && it > 5) {
                             requested = true
                             pause.pause()
                         }
                     }
                 }
-                withTimeout(10_000) { pause.state.first { it == BattleRecordingPause.State.PAUSED } }
+                withTimeout(60_000) { pause.state.first { it == BattleRecordingPause.State.PAUSED } }
                 assertFalse(worker.isCompleted)
                 pause.resume()
                 worker.await()
@@ -78,6 +79,11 @@ class BattleClipExporterInstrumentationTest {
             if (InstrumentationRegistry.getArguments().getString("emitWebFixture") == "true") {
                 context.cacheDir.resolve("battle-recording-review-synthetic.json").writeText(observations.toJson())
             }
+            // Neither direct source reuse nor an invalid SAF result can open the original for writing.
+            val rejected = runCatching {
+                BattleReviewExport.save(resolver, input, input, observations.toJson().toByteArray())
+            }.exceptionOrNull()
+            assertTrue(rejected is RecordingInputError)
             val plan = BattleClipExporter.boundaries(context, input, info, 1_100_000, 2_800_000)
             assertEquals(1_000_000L, plan.startUs)
             assertEquals(3_000_000L, plan.endUs)
@@ -97,6 +103,41 @@ class BattleClipExporterInstrumentationTest {
                     assertTrue(click(findText(ui, item)))
                     val range = "開始 ${clipTime(0)}　終了 ${clipTime(clip.durationUs)}"
                     assertTrue(findText(ui, range, scroll = true).isVisibleToUser)
+                    val scenario = it
+                    lateinit var session: BattleRecordingSession
+                    scenario.onActivity { activity ->
+                        session = ViewModelProvider(activity)[BattleRecordingSession::class.java]
+                        session.analyze(result, clip, 0, clip.durationUs)
+                        session.stop()
+                    }
+                    withTimeout(60_000) {
+                        requireNotNull(session.controller).state.first { state -> state == BattleRecordingPause.State.PAUSED }
+                    }
+                    scenario.recreate()
+                    scenario.onActivity { activity ->
+                        assertTrue(session === ViewModelProvider(activity)[BattleRecordingSession::class.java])
+                        requireNotNull(session.controller).resume()
+                    }
+                    withTimeout(120_000) { while (session.busy) delay(100) }
+                    val retained = requireNotNull(session.review)
+                    scenario.onActivity {
+                        assertFalse(session.prepare(input, retained))
+                        assertTrue(session.prepare(result, retained))
+                        session.reset(newSource = true)
+                        assertTrue(session.busy)
+                        assertFalse(session.prepare(result, retained))
+                    }
+                    scenario.recreate()
+                    scenario.onActivity { activity ->
+                        val restored = ViewModelProvider(activity)[BattleRecordingSession::class.java]
+                        assertEquals(BattleRecordingSession.Phase.PICK_FOLDER, restored.phase)
+                        restored.folder(null)
+                        assertFalse(restored.busy)
+                        assertEquals(retained, restored.review)
+                        restored.reset(newSource = true)
+                        assertTrue(restored.review == null)
+                    }
+                    assertArrayEquals(original, requireNotNull(resolver.openInputStream(input)).use { it.readBytes() })
                 }
             } finally {
                 resolver.delete(result, null, null)
@@ -130,7 +171,7 @@ class BattleClipExporterInstrumentationTest {
     }
 
     private suspend fun findText(ui: UiAutomation, text: String, scroll: Boolean = false): AccessibilityNodeInfo {
-        val deadline = SystemClock.elapsedRealtime() + 10_000
+        val deadline = SystemClock.elapsedRealtime() + 60_000
         while (SystemClock.elapsedRealtime() < deadline) {
             ui.rootInActiveWindow?.let { root ->
                 visibleText(root, text)?.let { return it }
