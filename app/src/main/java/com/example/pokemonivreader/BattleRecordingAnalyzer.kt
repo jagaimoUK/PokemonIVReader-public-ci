@@ -210,19 +210,24 @@ internal object BattleRecordingAnalyzer {
         val pixels = IntArray(BattleRecordingHud.WIDTH * BattleRecordingHud.HEIGHT)
         val points = ArrayList(previous)
         val pending = mutableMapOf<Long, BattleRecordingPoint>()
+        val window = clock.DecodeWindow(source.sampleTime)
         val wanted = clock.samples.drop(previous.size).associateBy { it.rawUs }
         var inputDone = false
         var outputDone = false
         var lastOutput = SystemClock.elapsedRealtime()
         var progress = -1
-        while (!outputDone && points.size < clock.samples.size) {
+        while (!outputDone) {
             currentCoroutineContext().ensureActive()
-            if (pause?.requested == true) return DecodePass(points, true)
+            if (pause?.requested == true) {
+                // Recheck the last sample if we stopped during the final EOS drain.
+                val prefix = if (points.size == clock.samples.size) points.dropLast(1) else points
+                return DecodePass(prefix, true)
+            }
             check(SystemClock.elapsedRealtime() - lastOutput < 10_000L) { "Decoder stalled" }
             if (!inputDone) {
                 val index = decoder.dequeueInputBuffer(WAIT_US)
                 if (index >= 0) {
-                    val done = source.sampleTrackIndex < 0
+                    val done = window.finished || source.sampleTrackIndex < 0
                     val input = requireNotNull(decoder.getInputBuffer(index))
                     input.clear()
                     if (done) {
@@ -233,8 +238,10 @@ internal object BattleRecordingAnalyzer {
                             "映像フレームが大きすぎるか、読み込めません。")
                         val size = source.readSampleData(input, 0)
                         check(size > 0)
-                        decoder.queueInputBuffer(index, 0, size, source.sampleTime, 0)
-                        source.advance()
+                        val time = source.sampleTime
+                        window.submit(time)
+                        decoder.queueInputBuffer(index, 0, size, time, 0)
+                        if (!window.finished) source.advance()
                     }
                 }
             }
@@ -245,12 +252,13 @@ internal object BattleRecordingAnalyzer {
                 outputDone = bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                 if (bufferInfo.size == 0 || bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) continue
                 val us = bufferInfo.presentationTimeUs
+                window.receive(us)
                 val sample = wanted[us] ?: continue
                 val reading = if (sample.gap) null else requireNotNull(decoder.getOutputImage(index)).use { image ->
                     readPixels(image, decoder.outputFormat, rotation, pixels)
                     BattleRecordingHud.measure(pixels)
                 }
-                requireRecording(pending.put(us, BattleRecordingPoint(sample.frame, us - clock.originUs, reading)) == null, CLOCK_ERROR)
+                pending[us] = BattleRecordingPoint(sample.frame, us - clock.originUs, reading)
                 // Retain only a contiguous prefix on pause. Discard and re-decode any reordered tail.
                 while (points.size < clock.samples.size) {
                     points += pending.remove(clock.samples[points.size].rawUs) ?: break

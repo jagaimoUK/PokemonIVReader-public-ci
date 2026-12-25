@@ -11,7 +11,7 @@ internal const val CLOCK_ERROR = "映像の表示時刻を照合できません�
 /** Extractor input is in decode order. Select samples once in presentation order,
  * then match output by exact PTS, including after a sync-frame seek. */
 internal class BattleRecordingClock(
-    times: LongArray,
+    private val decodeOrder: LongArray,
     startUs: Long,
     endUs: Long,
     durationUs: Long,
@@ -20,7 +20,10 @@ internal class BattleRecordingClock(
     val originUs: Long
     val samples: List<Sample>
 
+    private val lastInput: Int
+
     init {
+        val times = decodeOrder.copyOf()
         requireRecording(times.isNotEmpty() && startUs in 0 until endUs && endUs <= durationUs, CLOCK_ERROR)
         times.sort()
         originUs = times.first()
@@ -42,5 +45,28 @@ internal class BattleRecordingClock(
         }
         requireRecording(selected.isNotEmpty(), "指定範囲に映像がありません。開始と終了を調整してください。")
         samples = selected
+        // Include any reordered B frames and their preceding references, then signal EOS.
+        lastInput = decodeOrder.indexOfLast { it <= selected.last().rawUs }
+    }
+
+    inner class DecodeWindow(firstUs: Long) {
+        private var index = decodeOrder.indexOf(firstUs)
+        private val inFlight = mutableSetOf<Long>()
+        val finished get() = index > lastInput
+
+        init {
+            requireRecording(index in 0..lastInput, CLOCK_ERROR)
+        }
+
+        fun submit(us: Long) {
+            requireRecording(!finished && decodeOrder[index] == us, CLOCK_ERROR)
+            index++
+            inFlight.add(us)
+        }
+
+        fun receive(us: Long) {
+            // A PTS is consumed once even if its observation has already drained.
+            requireRecording(inFlight.remove(us), CLOCK_ERROR)
+        }
     }
 }

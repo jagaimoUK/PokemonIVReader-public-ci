@@ -30,6 +30,40 @@ class BattleRecordingClockTest {
         assertThrows(RecordingInputError::class.java) { BattleRecordingClock(longArrayOf(-1,0), 0, 2, 2) }
     }
 
+    @Test fun decoderRejectsConsumedOrUnsubmittedPtsAndStopsAtReorderedTail() {
+        val input = longArrayOf(0, 600000, 200000, 500000, 900000, 700000, 800000)
+        val clock = BattleRecordingClock(input, 0, 550000, 1000000)
+        val pass = clock.DecodeWindow(0)
+        pass.submit(0)
+        pass.receive(0)
+        assertThrows(RecordingInputError::class.java) { pass.receive(0) }
+        assertThrows(RecordingInputError::class.java) { pass.receive(500000) }
+        pass.submit(600000)
+        pass.submit(200000)
+        pass.submit(500000)
+        assertTrue(pass.finished)
+        pass.receive(200000)
+        pass.receive(500000)
+        pass.receive(600000)
+        assertThrows(RecordingInputError::class.java) { pass.receive(500000) }
+        assertThrows(RecordingInputError::class.java) { clock.DecodeWindow(900000) }
+        assertThrows(RecordingInputError::class.java) { clock.DecodeWindow(-1) }
+    }
+
+    @Test fun lostLastOutputCannotFeedTheRestOfATwentyMinuteRecording() {
+        val clock = BattleRecordingClock(LongArray(120000) { it * 10000L }, 0, 600000, 1200000000)
+        val pass = clock.DecodeWindow(0)
+        for (i in 0..50) {
+            pass.submit(i * 10000L)
+            if (i < 50) pass.receive(i * 10000L)
+        }
+        assertTrue(pass.finished)
+        assertThrows(RecordingInputError::class.java) { pass.submit(510000) }
+        val resumed = clock.DecodeWindow(400000)
+        resumed.submit(400000)
+        assertThrows(RecordingInputError::class.java) { resumed.submit(420000) }
+    }
+
     @Test fun gapAndTwentyMinuteSelection() {
         val clock = BattleRecordingClock(LongArray(144000) { it * 1_000_000L / 120 }, 0, 1_200_000_000, 1_200_000_000)
         assertEquals(2400, clock.samples.size)
