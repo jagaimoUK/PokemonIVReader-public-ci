@@ -83,7 +83,7 @@ This file applies to all AI coding assistants and automation operating in this r
 - 対象の開発が完了したと判断した時は、**必ずユーザーに確認したうえで `AGENTS.md` から該当リンクを外す**（指示書ファイル自体は履歴として残す）。
 
 ### 進行中の開発指示書（Web 側正本参照）
-- **録画分析**　[保存済み録画からの分析と検証](docs/battle-recording-analysis.md)。作業版 `feat/recording-analysis-1225`。実機および独立した実動画の検証は継続中。
+- **録画分析**　[保存済み録画からの分析と検証](MIGRATION_STATUS.md#saved-battle-recording-analysis)。作業版 `feat/recording-analysis-1225`。実機および独立した実動画の検証は継続中。
 
 - **ミミッキュ「ばけのかわ」統合改善（全6工程：Phase 1〜6）**
   - 指示書正本（Web）：https://github.com/jagaimoUK/pokemoniv/blob/main/docs/mimikyu-disguise-integration-spec.md
