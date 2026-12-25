@@ -11,10 +11,10 @@ import android.media.MediaFormat
 import android.net.Uri
 import android.os.SystemClock
 import android.system.Os
+import android.system.OsConstants
 import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
-import android.system.OsConstants
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -65,12 +65,24 @@ internal object BattleRecordingAnalyzer {
                 }
                 val video = videos.singleOrNull() ?: throw RecordingInputError("映像トラックが1本の録画を選んでください。")
                 val format = extractor.getTrackFormat(video)
+                val audio = (0 until extractor.trackCount).firstOrNull { index ->
+                    extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+                }
+                val audioStart = audio?.let {
+                    extractor.selectTrack(it)
+                    val first = extractor.sampleTime
+                    extractor.unselectTrack(it)
+                    first
+                }
                 extractor.selectTrack(video)
                 val w = format.getInteger(MediaFormat.KEY_WIDTH)
                 val h = format.getInteger(MediaFormat.KEY_HEIGHT)
                 requireRecording(w in 1..4096 && h in 1..4096 && w.toLong() * h <= 9_000_000,
                     "分析可能な映像サイズを超えています。")
                 clock = BattleRecordingClock(sourceTimestamps(extractor, pause), startUs, endUs, info.durationUs)
+                // Do not collapse a real audio lead into the first video frame.
+                requireRecording(clock.originUs == 0L || audioStart == null || audioStart >= clock.originUs,
+                    "映像より先に音声が始まる録画は時刻を照合できません。")
                 onProgress(5)
                 var pass = DecodePass(emptyList(), true)
                 while (pass.paused) {
@@ -144,7 +156,7 @@ internal object BattleRecordingAnalyzer {
             if (pause?.requested == true) return DecodePass(previous, true)
             if (previous.size == clock.samples.size) return DecodePass(previous, false)
             source.seekTo(clock.samples[previous.size].rawUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            check(source.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0)
+            requireRecording(source.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0, CLOCK_ERROR)
             try {
                 val decoder = MediaCodec.createByCodecName(candidate.name)
                 try {
@@ -165,7 +177,9 @@ internal object BattleRecordingAnalyzer {
                 failure = e
             }
         }
-        throw IllegalStateException("No compatible YUV video decoder", failure)
+        throw RecordingInputError("端末で分析用の映像を復号できません。別の形式の録画を選んでください。").apply {
+            initCause(failure)
+        }
     }
 
     private suspend fun sourceTimestamps(source: MediaExtractor, pause: BattleRecordingPause?): LongArray {
@@ -215,6 +229,8 @@ internal object BattleRecordingAnalyzer {
                         decoder.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                         inputDone = true
                     } else {
+                        requireRecording(source.sampleSize in 1L..input.capacity().toLong(),
+                            "映像フレームが大きすぎるか、読み込めません。")
                         val size = source.readSampleData(input, 0)
                         check(size > 0)
                         decoder.queueInputBuffer(index, 0, size, source.sampleTime, 0)
