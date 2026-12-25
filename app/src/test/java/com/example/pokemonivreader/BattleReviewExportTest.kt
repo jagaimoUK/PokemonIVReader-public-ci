@@ -18,7 +18,7 @@ class BattleReviewExportTest {
 
     @Test fun shortWritesPreserveEveryByte() = runBlocking {
         val target = ByteArrayOutputStream()
-        BattleReviewExport.writeFully(data) { offset, count ->
+        BattleReviewExport.transferFully(data.size) { offset, count ->
             val n = minOf(777, count)
             target.write(data, offset, n)
             n
@@ -26,11 +26,30 @@ class BattleReviewExportTest {
         assertArrayEquals(data, target.toByteArray())
     }
 
+    @Test fun verificationHandlesShortReadsAndRejectsPrematureEof() = runBlocking {
+        val target = ByteArray(data.size)
+        BattleReviewExport.transferFully(data.size) { offset, count ->
+            val n = minOf(359, count)
+            data.copyInto(target, offset, offset, offset + n)
+            n
+        }
+        assertArrayEquals(data, target)
+        for (invalid in listOf(-1, 0, 16385)) {
+            assertThrows(IOException::class.java) {
+                runBlocking {
+                    BattleReviewExport.transferFully(data.size) { offset, count ->
+                        if (offset == 0) count else invalid
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun noSpaceAndStalledWritesFail() {
         for (stall in listOf(false, true)) {
             assertThrows(IOException::class.java) {
                 runBlocking {
-                    BattleReviewExport.writeFully(data) { offset, count ->
+                    BattleReviewExport.transferFully(data.size) { offset, count ->
                         if (offset == 0) count else if (stall) 0 else throw IOException("ENOSPC")
                     }
                 }
@@ -42,7 +61,7 @@ class BattleReviewExportTest {
         var attempts = 0
         val job = launch {
             val self = currentCoroutineContext()[Job]!!
-            BattleReviewExport.writeFully(data) { _, count ->
+            BattleReviewExport.transferFully(data.size) { _, count ->
                 attempts++
                 self.cancel(CancellationException())
                 count

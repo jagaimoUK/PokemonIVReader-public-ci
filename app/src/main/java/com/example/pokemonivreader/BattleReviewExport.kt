@@ -49,11 +49,11 @@ internal object BattleReviewExport {
                 val fd = it.fileDescriptor
                 val opened = Os.fstat(fd)
                 requireRecording(opened.sameFile(created) && opened.st_size == 0L, UNSAFE)
-                writeFully(bytes) { offset, count -> Os.pwrite(fd, bytes, offset, count, offset.toLong()) }
+                transferFully(bytes.size) { offset, count -> Os.pwrite(fd, bytes, offset, count, offset.toLong()) }
                 Os.fsync(fd)
                 val check = ByteArray(bytes.size)
-                if (Os.fstat(fd).st_size != bytes.size.toLong() ||
-                    Os.pread(fd, check, 0, check.size, 0) != check.size || !bytes.contentEquals(check)) throw IOException()
+                transferFully(check.size) { offset, count -> Os.pread(fd, check, offset, count, offset.toLong()) }
+                if (Os.fstat(fd).st_size != bytes.size.toLong() || !bytes.contentEquals(check)) throw IOException()
             }
             requireRecording(stat().sameFile(created), UNSAFE)
             currentCoroutineContext().ensureActive()
@@ -72,12 +72,12 @@ internal object BattleReviewExport {
         }
     }
 
-    internal suspend fun writeFully(bytes: ByteArray, write: (Int, Int) -> Int) {
+    internal suspend fun transferFully(size: Int, transfer: (Int, Int) -> Int) {
         var offset = 0
-        while (offset < bytes.size) {
+        while (offset < size) {
             currentCoroutineContext().ensureActive()
-            val count = minOf(16384, bytes.size - offset)
-            val n = write(offset, count)
+            val count = minOf(16384, size - offset)
+            val n = transfer(offset, count)
             if (n !in 1..count) throw IOException()
             offset += n
         }
