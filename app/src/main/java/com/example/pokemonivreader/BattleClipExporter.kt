@@ -1,6 +1,7 @@
 package com.example.pokemonivreader
 
 import android.content.ContentValues
+import android.content.ContentUris
 import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -11,14 +12,35 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.MediaStore.Video.Media as VideoMedia
 import java.nio.ByteBuffer
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 internal data class BattleClipSource(val durationUs: Long, val hasAudio: Boolean, val rotation: Int, val previewRatio: Float)
+internal data class SavedBattleClip(val uri: Uri, val createdMs: Long, val durationMs: Long)
 
 internal object BattleClipExporter {
     private const val MaxSampleBytes = 32 * 1024 * 1024
+    private val clipFolder = Environment.DIRECTORY_MOVIES + "/GO Clips"
+
+    fun savedClips(context: Context): List<SavedBattleClip> {
+        if (Build.VERSION.SDK_INT < 29) return emptyList()
+        val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        return context.contentResolver.query(collection,
+            arrayOf(VideoMedia._ID, VideoMedia.DATE_ADDED, VideoMedia.DURATION),
+            "${VideoMedia.RELATIVE_PATH} = ? AND ${VideoMedia.IS_PENDING} = 0 AND ${VideoMedia.OWNER_PACKAGE_NAME} = ?",
+            arrayOf("$clipFolder/", context.packageName),
+            "${VideoMedia.DATE_ADDED} DESC, ${VideoMedia._ID} DESC",
+        )?.use { items ->
+            buildList {
+                while (items.moveToNext()) add(SavedBattleClip(
+                    ContentUris.withAppendedId(collection, items.getLong(0)),
+                    items.getLong(1) * 1000, items.getLong(2),
+                ))
+            }
+        }.orEmpty()
+    }
 
     private inline fun <T> withExtractor(context: Context, source: Uri, block: (MediaExtractor) -> T): T {
         require(source.scheme == "content")
@@ -82,7 +104,7 @@ internal object BattleClipExporter {
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, "GO-match-" + java.util.UUID.randomUUID() + ".mp4")
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/GO Clips")
+            put(MediaStore.Video.Media.RELATIVE_PATH, clipFolder)
             put(MediaStore.Video.Media.IS_PENDING, 1)
         }
         // New MediaStore row, never opening the selected recording for writing.
