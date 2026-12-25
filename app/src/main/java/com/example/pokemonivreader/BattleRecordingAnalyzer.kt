@@ -248,17 +248,16 @@ internal object BattleRecordingAnalyzer {
             format.getInteger(MediaFormat.KEY_COLOR_RANGE) == MediaFormat.COLOR_RANGE_FULL
         val hd = format.containsKey(MediaFormat.KEY_COLOR_STANDARD) &&
             format.getInteger(MediaFormat.KEY_COLOR_STANDARD) == MediaFormat.COLOR_STANDARD_BT709
-        val widthUsed = minOf(displayWidth, (displayHeight * 9 + 10) / 20)
-        val left = (displayWidth - widthUsed) / 2
+        // HUD positions are relative to the full displayed width, including the outer bar ends.
         fun sample(plane: Int, x: Int, y: Int): Int {
             val channel = planes[plane]
             return data[plane].get(start[plane] + y * channel.rowStride + x * channel.pixelStride).toInt() and 255
         }
-        for (row in 168 until 753) {
-            if (row in 554..679) continue
+        for (row in 168 until 762) {
+            if (row in 554..671) continue
             val dy = row * displayHeight / BattleRecordingHud.HEIGHT
             for (col in 0 until BattleRecordingHud.WIDTH) {
-                val dx = left + col * widthUsed / BattleRecordingHud.WIDTH
+                val dx = col * displayWidth / BattleRecordingHud.WIDTH
                 val x = crop.left + when (rotation) { 90 -> dy; 180 -> width - dx - 1; 270 -> width - dy - 1; else -> dx }
                 val y = crop.top + when (rotation) { 90 -> height - dx - 1; 180 -> height - dy - 1; 270 -> dx; else -> dy }
                 val lum = sample(0, x, y)

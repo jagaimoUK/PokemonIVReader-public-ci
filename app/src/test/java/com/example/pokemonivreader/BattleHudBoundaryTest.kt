@@ -1,0 +1,59 @@
+package com.example.pokemonivreader
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class BattleHudBoundaryTest {
+    private val pixels = IntArray(360 * 800) { 0x262626 }
+    private fun bar(n: Int, color: Int = 0xe83032, trail: Int = 0) {
+        for (y in 1..8) for (x in 0..97) {
+            pixels[(400 + y) * 360 + 31 + x] = when {
+                y !in 3..6 -> 0x626262
+                x < n -> color
+                x < n + trail -> 0xe83032
+                else -> 0x626262
+            }
+        }
+    }
+    private fun button(cx: Int, cy: Int, tone: Int) {
+        for (y in -28..28) for (x in -28..28) if (x*x + y*y <= 784) {
+            pixels[(cy + y) * 360 + cx + x] = tone
+        }
+    }
+    private fun read() = BattleRecordingHud.measure(pixels)
+
+    @Test fun emptyFrameIsDifferentFromMissingOrObscured() {
+        assertNull(read().ownHp)
+        for (n in 0..4) {
+            bar(n)
+            assertEquals(n * 10 + if (n >= 3) 1 else 0, read().ownHp)
+        }
+        bar(98, 0x30CB81)
+        assertEquals(1000, read().ownHp)
+        bar(0)
+        for (y in 403..406) for (x in 42..48) pixels[y*360+x] = 0xffffff
+        assertNull(read().ownHp)
+    }
+
+    @Test fun ignoresDamageTailAndRejectsDetachedIcon() {
+        bar(49, 0x30CB81, 19)
+        assertEquals(500, read().ownHp)
+        bar(49, 0x30CB81)
+        for (y in 403..406) for (x in 92..98) pixels[y*360+x] = 0xe83032
+        assertNull(read().ownHp)
+    }
+
+    @Test fun independentGaugeEndpointsAndSingleButton() {
+        bar(2)
+        button(111, 716, 0x666666)
+        button(248, 716, 0xb1b1b1)
+        assertEquals(BattleHudReading(20, null, 0, 1000), read())
+        pixels.fill(0x262626)
+        button(182, 712, 0xb1b1b1)
+        assertEquals(BattleHudReading(null, null, 1000, null), read())
+        pixels.fill(0x262626)
+        button(180, 716, 0x878787)
+        assertNull(read().leftGauge)
+    }
+}

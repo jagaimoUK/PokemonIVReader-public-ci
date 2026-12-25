@@ -25,61 +25,99 @@ internal object BattleRecordingHud {
         require(image.size == WIDTH * HEIGHT)
         val own = hp(image, 310 until 542, 14..149)
         val foe = hp(image, 175 until 398, 160..250)
-        // Outside a visible HUD, decorative circles do not count as charge buttons.
-        return BattleHudReading(own, foe, if (own != null && foe != null) gauge(image, 111) else null,
-            if (own != null && foe != null) gauge(image, 248) else null)
+        val left = gauge(image, 111)
+        val right = gauge(image, 248)
+        // A single centred button occupies the first slot. Never duplicate it.
+        val single = if (left == null && right == null) gauge(image, 180) else null
+        return BattleHudReading(own, foe, left ?: single, right)
     }
 
     private fun red(rgb: Int) = rgb ushr 16 and 255
     private fun green(rgb: Int) = rgb ushr 8 and 255
     private fun blue(rgb: Int) = rgb and 255
     private fun luma(rgb: Int) = (red(rgb) + 2 * green(rgb) + blue(rgb)) / 4.0
-    private fun filled(rgb: Int): Boolean {
+    private enum class Ink { GREEN, YELLOW, RED, TRACK, OTHER }
+
+    private fun ink(rgb: Int): Ink {
         val r = red(rgb)
         val g = green(rgb)
         val b = blue(rgb)
-        return (g > 142 && g - r > 66 && b > 95 && g - b > 18) ||
-            (g > 165 && r > 172 && g - b > 45 && r - b > 42) ||
-            (r > 175 && g < 94 && b < 110 && r - g > 95)
+        return when {
+            g > 142 && g - r > 66 && b > 70 && g - b > 18 -> Ink.GREEN
+            g > 165 && r > 172 && g - b > 45 && r - b > 42 -> Ink.YELLOW
+            r > 175 && g < 94 && b < 110 && r - g > 95 -> Ink.RED
+            maxOf(r, g, b) - minOf(r, g, b) <= 32 && luma(rgb) in 40.0..149.0 -> Ink.TRACK
+            else -> Ink.OTHER
+        }
     }
 
-    private data class Bar(val x: Int, val y: Int, val width: Int)
-
+    // Locate the two long rails and their ends independently of the coloured run.
     private fun hp(image: IntArray, rows: IntRange, columns: IntRange): Int? {
         fun pixel(x: Int, y: Int) = image[y * WIDTH + x]
-        var found: Bar? = null
+        fun edge(x: Int, y: Int, step: Int) =
+            abs(luma(pixel(x, y)) - luma(pixel(x, y + step))) > 19
+        var found: Int? = null
         for (y in rows) for (x in columns) {
-            if (filled(pixel(x - 1, y)) || !filled(pixel(x, y)) || !filled(pixel(x + 3, y)) ||
-                !filled(pixel(x, y + 2)) || !filled(pixel(x + 3, y + 2))) continue
-            for (top in y - 5..y - 2) for (height in listOf(9, 10, 8)) {
-                var upper = 0
-                var lower = 0
-                for (k in 2..95 step 2) {
-                    if (abs(luma(pixel(x + k, top)) - luma(pixel(x + k, top + 1))) > 19) upper++
-                    if (abs(luma(pixel(x + k, top + height)) - luma(pixel(x + k, top + height - 1))) > 19) lower++
+            if (!edge(x, y, -1)) continue
+            if (abs(luma(pixel(x, y)) - luma(pixel(x - 1, y))) < 19 ||
+                ink(pixel(x, y)) != Ink.TRACK) continue
+            val end = (x + 95..x + 101).firstOrNull {
+                abs(luma(pixel(it, y)) - luma(pixel(it - 1, y))) > 19
+            } ?: continue
+            val bottom = (y + 6..y + 8).firstOrNull { b ->
+                edge(x, b, 1) && (x until end step 2).count { col ->
+                    edge(col, y, -1) && edge(col, b, 1) &&
+                        ink(pixel(col, y)) == Ink.TRACK && ink(pixel(col, b)) == Ink.TRACK
+                } >= 43
+            } ?: continue
+            if (found != null) return null
+            var fill: Ink? = null
+            var width = 0
+            var trail = false
+            var empty = false
+            for (col in x until end) {
+                val middle = (y + bottom) / 2
+                val color = ink(pixel(col, middle))
+                val votes = (middle - 1..middle + 2).count { ink(pixel(col, it)) == color }
+                if (color == Ink.OTHER || votes < 3) return null
+                when {
+                    color == Ink.TRACK -> empty = true
+                    empty -> return null // Detached icon or occlusion.
+                    fill == null || (color == fill && !trail) -> {
+                        fill = color
+                        width++
+                    }
+                    color == Ink.RED -> trail = true
+                    else -> return null
                 }
-                if (minOf(upper, lower) < 27) continue
-                var width = 0
-                var gap = false
-                var obscured = 0
-                for (k in 0 until 98) {
-                    if ((3..6).count { filled(pixel(x + k, top + it)) } >= 3) {
-                        if (gap) obscured++ else width++
-                    } else gap = true
-                }
-                if (width < 4 || obscured > 1) continue
-                if ((width + 2 until 98).count { luma(pixel(x + it, top + 4)) > 155 } > maxOf(1.0, (96 - width) * .2)) continue
-                if (found != null && (abs(found.x - x) + abs(found.y - top) > 7 || abs(found.width - width) > 4)) return null
-                found = Bar(x, top, width)
             }
+            found = (1000.0 * width / (end - x)).roundToInt()
         }
-        return found?.let { (1000.0 * it.width / 98).roundToInt() }
+        return found
     }
 
     private data class Gauge(val depth: Int, val strength: Double)
 
-    private fun gauge(image: IntArray, cx: Int): Int? {
-        val cy = 716
+    private fun gauge(image: IntArray, anchor: Int): Int? {
+        // Score radial edges on both sides of the expected rim before measuring its interior.
+        var cx = anchor
+        var cy = 716
+        var bestScore = 0
+        for (y in 706..726 step 2) for (x in anchor - 8..anchor + 8 step 2) {
+            var score = 0
+            for (i in ring.indices step 4) {
+                val (dx, dy) = ring[i]
+                fun at(radius: Int) = image[(y + radius * dy).roundToInt() * WIDTH + (x + radius * dx).roundToInt()]
+                if (abs(luma(at(26)) - luma(at(30))) > 20) score++
+                if (abs(luma(at(27)) - luma(at(29))) > 20) score++
+            }
+            if (score > bestScore) {
+                bestScore = score
+                cx = x
+                cy = y
+            }
+        }
+        if (bestScore < 34) return null
         fun pixel(x: Int, y: Int) = image[y * WIDTH + x]
         fun rgb(x: Int, y: Int): List<Int> = pixel(x, y).let { listOf(red(it), green(it), blue(it)) }
         var bright = 0
@@ -95,16 +133,26 @@ internal object BattleRecordingHud {
                 }) contour++
         }
         if (bright > 96 * .45 || contour < 96 * .51) return null
+        // Endpoints have no internal edge. Only accept a consistent calibrated tone
+        // around the inside, including the top and bottom. Ignore the centre icon.
+        fun endpoint(tone: Int): Boolean = ring.all { (dx, dy) ->
+            val rgb = pixel((cx + 24 * dx).roundToInt(), (cy + 24 * dy).roundToInt())
+            maxOf(abs(red(rgb) - tone), abs(green(rgb) - tone), abs(blue(rgb) - tone)) <= 10
+        }
+        if (endpoint(102)) return 0
+        if (endpoint(177)) return 1000
         val candidates = mutableListOf<Gauge>()
         for (depth in -25..25) {
             val half = sqrt((27 * 27 - (abs(depth) + 1) * (abs(depth) + 1)).toDouble()).toInt() - 2
             if (half < 5) continue
-            val delta = IntArray(half * 2)
+            val skip = if (abs(depth) < 12) 10 else 0
+            val delta = IntArray((half - skip) * 2)
             val sums = IntArray(3)
             val squares = IntArray(3)
             var left = 0
             var right = 0
             for (x in -half until half) {
+                if (x in -skip until skip) continue
                 val below = rgb(cx + x, cy + depth + 1)
                 val above = rgb(cx + x, cy + depth - 1)
                 for (channel in 0..2) {
@@ -112,10 +160,10 @@ internal object BattleRecordingHud {
                     squares[channel] += below[channel] * below[channel]
                 }
                 val rise = (0..2).maxOf { below[it] - above[it] }
-                delta[x + half] = rise
+                delta[if (x < 0) x + half else x + half - 2 * skip] = rise
                 if (rise >= 29) if (x < 0) left++ else right++
             }
-            val agreement = minOf(left, right).toDouble() / half
+            val agreement = minOf(left, right).toDouble() / (half - skip)
             if (agreement < .57) continue
             val deviation = (0..2).sumOf { i ->
                 val mean = sums[i].toDouble() / delta.size
@@ -123,7 +171,7 @@ internal object BattleRecordingHud {
             } / 3
             if (deviation >= 46) continue
             delta.sort()
-            candidates.add(Gauge(depth, agreement * (delta[half - 1] + delta[half]) / 2))
+            candidates.add(Gauge(depth, agreement * (delta[half - skip - 1] + delta[half - skip]) / 2))
         }
         val best = candidates.maxWithOrNull(compareBy<Gauge> { it.strength }.thenBy { it.depth }) ?: return null
         if (abs(best.depth) > 24 || candidates.any { abs(it.depth - best.depth) > 3 && it.strength >= .65 * best.strength }) return null

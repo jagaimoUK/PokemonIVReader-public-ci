@@ -33,7 +33,7 @@ class BattleRecordingObservationsTest {
         bar(31, 460, 33)
         val ambiguous = BattleRecordingHud.measure(image)
         assertNull(ambiguous.ownHp)
-        assertNull(ambiguous.leftGauge)
+        assertEquals(read.leftGauge, ambiguous.leftGauge)
     }
 
     @Test fun webPayloadKeepsMeasuredPtsAndNulls() {
