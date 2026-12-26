@@ -71,6 +71,10 @@ class GoIndividualWorkflowTest {
   var loseFocusOnTap=false
   val entered=mutableListOf<Pair<GoTextInputAccessibilityService.Target,String>>()
   val taps=mutableListOf<GoWorkflowPolicy.Box>();val hints=mutableListOf<String>()
+  var renameTransition = false
+  var pendingName: ((Boolean, String) -> Unit)? = null
+  var holdNameEditor = false
+  override fun nameEditorOpeningOnSameGameWindow() = renameTransition
   override fun foreground()=foreground
   override fun requestForeground(){resumes++}
   override fun observe(result:(GoWorkflowPolicy.Scene?)->Unit){observations++;if(delayObservation)deferred=result else result(scene)}
@@ -78,7 +82,8 @@ class GoIndividualWorkflowTest {
   val nicknameHints = mutableListOf<GoNicknameTrigger.Hint?>()
   override fun enterName(text: String, hint: GoNicknameTrigger.Hint?, result: (Boolean, String) -> Unit) {
    nicknameHints += hint
-   enter(GoTextInputAccessibilityService.Target.NICKNAME, text, result)
+   if (holdNameEditor) pendingName = result
+   else enter(GoTextInputAccessibilityService.Target.NICKNAME, text, result)
   }
   override fun submitSearch(){submits++}
   var pendingSearchConfirmation: String? = null
@@ -826,6 +831,38 @@ class GoIndividualWorkflowTest {
    assertTrue(p.entered.isEmpty());assertTrue(p.taps.isEmpty())
    p.foreground=true;w.wake();tick(3)
    assertEquals(1,p.entered.size);assertTrue(p.taps.isNotEmpty());w.cancel()
+  }
+ }
+ @Test fun chainWaitsForSameGameRenameTransitionWithoutForeignActions(){
+  val p=strictPort(scopedList()).apply { holdNameEditor=true }
+  val r=mutableListOf<Boolean>(); val w=run(p,search,r); tick(3)
+  p.scene=detail(nick="Stunky"); tick(2)
+  assertEquals(GoIndividualWorkflow.Stage.NAME_INPUT,w.stage)
+  val taps=p.taps.toList(); val entered=p.entered.toList()
+  p.foreground=false; p.renameTransition=true; w.wake(); tick()
+  assertTrue(r.isEmpty()); assertEquals(taps,p.taps); assertEquals(entered,p.entered)
+  assertEquals(0,p.resumes)
+  p.foreground=true; p.renameTransition=false; w.wake(); tick()
+  assertEquals(GoIndividualWorkflow.Stage.NAME_INPUT,w.stage)
+  p.pendingName!!(true,"verified")
+  assertEquals(GoIndividualWorkflow.Stage.NAME_CONFIRM,w.stage)
+  w.cancel()
+ }
+ @Test fun chainStopsAtNameInputIfWindowCannotBeReconfirmed(){
+  for (briefTransition in listOf(false,true)) {
+   val p=strictPort(scopedList()).apply { holdNameEditor=true }
+   val r=mutableListOf<Boolean>(); val w=run(p,search,r); tick(3)
+   p.scene=detail(nick="Stunky"); tick(2)
+   assertEquals(GoIndividualWorkflow.Stage.NAME_INPUT,w.stage)
+   val taps=p.taps.toList()
+   p.foreground=false; p.renameTransition=briefTransition; w.wake(); tick()
+   if(briefTransition){
+    assertTrue(r.isEmpty())
+    p.renameTransition=false; w.wake(); tick()
+   }
+   assertEquals(listOf(false),r); assertEquals(taps,p.taps); assertEquals(0,p.resumes)
+   p.pendingName!!(true,"stale")
+   assertEquals(listOf(false),r)
   }
  }
  @Test fun nameButtonsAndReturnActOnFirstFreshVerifiedFrame(){

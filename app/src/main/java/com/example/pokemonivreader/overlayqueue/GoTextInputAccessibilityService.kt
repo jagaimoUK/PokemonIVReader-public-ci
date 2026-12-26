@@ -345,6 +345,8 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         var visualHideAttempts: Int = 0, var visualHideAt: Long = 0L,
     )
     private var searchSubmission: SearchSubmission? = null
+    private data class RenameOpening(val windowId: Int, val issuedAt: Long)
+    private var renameOpening: RenameOpening? = null
     private var pendingFinish: ((Boolean, String) -> Unit)? = null
     private var lastObservedGoLocale: java.util.Locale? = null
     private var pendingLocaleCancel: ((String) -> Unit)? = null
@@ -2552,6 +2554,18 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     traceEvent("PHASE", "$event elapsedMs=$elapsed ok=$success")
             }
             override fun foreground() = gameInForeground()
+            override fun nameEditorOpeningOnSameGameWindow(): Boolean {
+                val opening = renameOpening ?: return false
+                if (SystemClock.elapsedRealtime() - opening.issuedAt >= 750L || foregroundOwner() != null) return false
+                return runCatching {
+                    val hasUnprovenFocusedApp = windows.any { window ->
+                        window.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                            (window.isFocused || window.isActive) && window.id != opening.windowId &&
+                            window.root?.packageName?.toString() != GO_PACKAGE
+                    }
+                    !hasUnprovenFocusedApp && pilotWindows()?.game?.id == opening.windowId
+                }.getOrDefault(false)
+            }
             override fun requestForeground() = resumeGame()
             override fun individualChecks() = checks
             override fun taggingEnabled() = !finishAfterName
@@ -2810,6 +2824,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
     }
 
     private fun cancelTextRequest(message: String) {
+        renameOpening = null
         pendingFinish?.invoke(false, message)
         inputPump?.close(); inputPump = null
         verification?.close(); verification = null
@@ -2934,6 +2949,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         }
         inputEvent("BEGIN", "ime=$keyboardAtStart")
         var waitingForGame = false
+        var renameForegroundInterrupted = false
         var inputScreenEpoch = 0
         var editorOpenedLogged = false
         fun awaitGame(): Boolean {
@@ -2948,7 +2964,11 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                 inputScreenEpoch++
             }
             waitingForGame = true
-            inputClock.pause(); clearVerifiedEditor(); resumeGame()
+            val opening = renameOpening
+            if (opening != null) renameForegroundInterrupted = true
+            inputClock.pause(); clearVerifiedEditor()
+            // A rename handoff can hide the foreground momentarily. Do not launch GO over another app.
+            if (opening == null) resumeGame()
             return true
         }
 
@@ -2975,6 +2995,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     onNameVerified(NameEditorProof(generation, nameEditorEpoch, nameWriteEpoch, nameSource, nativeEditor))
                 }
                 pendingFinish = null
+                renameOpening = null
                 searchSubmission = if (ok && checkedSearchEditor)
                     SearchSubmission(value, generation, SystemClock.elapsedRealtime(), individual = !verifyText,
                         editorNode = dispatchedSearchNode) else null
@@ -3029,6 +3050,15 @@ class GoTextInputAccessibilityService : AccessibilityService() {
         fun poll() {
             if (requestId != generation || writing) return
             if (awaitGame()) { inputPump?.schedule(250); return }
+            if (renameForegroundInterrupted) {
+                val opening = renameOpening
+                if (opening == null || pilotWindows()?.game?.id != opening.windowId) {
+                    inputEvent("INPUT_BLOCKED", "reason=rename_game_window_changed")
+                    finish(false, "個体確認後にGOから離れたため、一覧から再試行してください")
+                    return
+                }
+                renameForegroundInterrupted = false
+            }
             if (inputClock.now() - startedAt >= INPUT_WAIT_MS) {
                 finish(false, if (clearRequired) "検索欄が空になったことを確認できません。右端の丸い × で消して再試行してください"
                     else "入力欄を確認できませんでした。ゲーム側の検索／鉛筆を開いて再試行してください")
@@ -3102,6 +3132,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                         }.getOrNull()
                     }) return
                     writing = true
+                    renameOpening = null
                     inputEvent("WRITE_INPUT_CONNECTION")
                     var editorInterrupted = false
                     val replacementPort = object : GoTextReplacement.Port {
@@ -3208,6 +3239,7 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                             if (target == Target.NICKNAME) NameEditorSource.Node(editor) else null)
                     } else if (performed) {
                         writing = true
+                        renameOpening = null
                         verification = GoInputVerification(main, {
                             val currentRoot = gameRoot()
                             val current = if (currentRoot?.packageName?.toString() == GO_PACKAGE)
@@ -3266,9 +3298,13 @@ class GoTextInputAccessibilityService : AccessibilityService() {
                     inputEvent("VISUAL_TRIGGER", "found=${bounds != null}")
                     if (bounds != null && gameInForeground() && !keyboardVisible() &&
                         inputClock.now() - startedAt < INPUT_WAIT_MS) {
+                        val openingWindow = if (target == Target.NICKNAME && individualWindowPilot != null)
+                            pilotWindows()?.game?.id else null
                         clicked = tapDetectedLabel(bounds, finished = { completed ->
                             if (requestId == generation) {
                                 if (!completed) clicked = false
+                                if (completed && !writing && openingWindow != null)
+                                    renameOpening = RenameOpening(openingWindow, SystemClock.elapsedRealtime())
                                 triggerRetry.complete(SystemClock.elapsedRealtime())
                                 inputEvent("VISUAL_TRIGGER_TAP", "android_completed=$completed")
                                 inputPump?.wake()
