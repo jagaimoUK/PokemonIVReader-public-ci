@@ -2,6 +2,17 @@
 
 This file applies to all AI coding assistants and automation operating in this repository.
 
+## 開始時の参照と利用量記録（すべてのAI・直接起動を含む）
+
+- この規則は Dot 経由だけでなく、本人が直接開いた Codex・Claude Code・Antigravity その他のAIにも適用する。チャット間で文脈が自動継承されるとは考えない。
+- 着手前に対象リポジトリ・ブランチ・タスクID・対象SHA・既存担当・最新承認・完了条件を照合する。現在の規則は標準ブランチ、コードの基準は対象SHA。既存監査の証跡を再利用し、作業単位で必要な資料だけ読む。問題は原因特定→修正→回帰検証→必要な独立レビューまで進める。計画・部分実装・CI開始を完了としない。
+- 認可済みNotionで既存「ポケモンアプリプロジェクト管理所」を名前で検索し、機能・PR・親子関係で担当タスクを一意に特定する。接続済みの非公開環境に正本のリンクがある場合は同じ対象であることを確認し利用してよい。親の最新状態→対象の子ページ/論点→必要な証跡の順で参照し、関係のない子ページや履歴を読み込まない。非公開NotionのURLは公開GitHubに置かない。Notion未接続・検索不成功なら未確認を明記し、安全に独立して進められる作業を続ける。未承認のアクセス権追加、公開、別アカウントへの送信はしない。
+- 実行の開始・終了/中断時に、既存タスクの「使用量等メモ」へ JST時刻、タスクID、実行AI・実モデル・思考量・Fast/Standard・環境、実行時間、取得できた公式枠の前後値（枠名/残量/単位）、トークン（取得可能な場合）と費用・追加課金有無、結果を簡潔に記録する。長時間の作業は区切りでも記録する。同一実行は一度だけ記録し、他タスクへの二重計上を避ける。記録できない値は「不明」、指定だけのモデルは「指定・実効未確認」。公式値が取得できない場合も実行を止めず、後で確認できる証跡のみ残す。
+- 並行実行の公式残量差はアカウントの区間合計と明記し、単独実行と確認できる区間の差だけをタスクの参考値にする。丸め・反映遅延・リセット・他作業を区別し、正確な個別消費と断定しない。Codex/Work、Dot、Claude、Gemini、API費用・クレジットは別勘定。使用量のために追加課金・認証変更・高頻度ポーリングしない。ログは非公開の既存管理所へ、公開PRには個別残高や非公開情報を書かない。
+- 公式の利用量を取得できない環境は、Notionの記録と再開地点にその旨を残す。本人/他AIからの引き継ぎを待つ必要はない。タスク・モデル・環境を勝手に変更せず、未確認事項のために安全な独立作業を停止させない。
+
+- Web/Android連携に必要な場合は、[Web側共通AGENTS.md](https://github.com/jagaimoUK/pokemoniv/blob/main/AGENTS.md) の対象索引から該当資料を参照する。Androidの開発正本・署名・配布規則はこのファイルを優先する。Android本ファイルも原則24,000 UTF-8バイト以下を維持し、追加は必要な資料へのリンクを優先する。
+
 ## Canonical source
 - The **only current Android development source of truth** is `jagaimoUK/PokemonIVReader-public-ci`, development branch `main`.
 - Before planning, editing, testing or pushing code, verify the full repository owner/name and the current branch. For a local checkout, run `bash tools/assert_canonical_repo.sh`. For GitHub tools, pass `repository_full_name: "jagaimoUK/PokemonIVReader-public-ci"` explicitly.
