@@ -88,6 +88,7 @@ class BattleClipActivity : ComponentActivity() {
         var loading by remember { mutableStateOf(false) }
         val busy = loading || session.busy
         var message by remember { mutableStateOf("") }
+        var importMessage by remember { mutableStateOf("") }
         var position by rememberSaveable { mutableStateOf(0L) }
         var start by rememberSaveable { mutableStateOf<Long?>(null) }
         var end by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -100,18 +101,40 @@ class BattleClipActivity : ComponentActivity() {
 
         fun openRecording(uri: Uri, saved: Boolean = false) {
             if (session.busy || loading) return
-            session.reset(newSource = true)
-            preview.clear()
-            info = null
-            start = null
-            end = null
-            plan = null
-            position = 0
-            sourceUri = uri.toString()
-            sourceRevision++
-            fromSavedList = saved
-            showSaved = false
+            // File picker cancellation or an unreadable local/Drive document must
+            // not discard the current recording, manual range or review.
+            if (preview.playing) preview.positionUs()?.let { position = it }
+            preview.pause()
             loading = true
+            importMessage = "録画を読み込み中…"
+            scope.launch {
+                try {
+                    replaceRecordingAfterInspection(
+                        inspect = { withContext(Dispatchers.IO) { BattleClipExporter.inspect(applicationContext, uri) } },
+                        commit = { inspected ->
+                            session.reset(newSource = true)
+                            preview.clear()
+                            start = if (saved) 0L else null
+                            end = if (saved) inspected.durationUs else null
+                            plan = null
+                            position = 0
+                            sourceUri = uri.toString()
+                            sourceRevision++
+                            fromSavedList = saved
+                            showSaved = false
+                            info = inspected
+                            message = ""
+                            importMessage = ""
+                        },
+                        reject = {
+                            importMessage = if (info == null) "録画を開けません。「録画を選ぶ」から端末に保存した動画を選び直してください。"
+                                else "新しい録画を開けません。前の録画と分析を保持しています。端末に保存した動画を選び直してください。"
+                        },
+                    )
+                } finally {
+                    loading = false
+                }
+            }
         }
 
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -133,9 +156,12 @@ class BattleClipActivity : ComponentActivity() {
         }
 
         LaunchedEffect(sourceUri, sourceRevision) {
+            // A freshly selected source was already inspected transactionally.
+            // Re-inspect only when state was restored without its media metadata.
+            if (info != null) return@LaunchedEffect
             val uri = sourceUri?.let(Uri::parse) ?: return@LaunchedEffect
             loading = true
-            message = "録画を読み込み中…"
+            importMessage = "録画を読み込み中…"
             try {
                 val inspected = withContext(Dispatchers.IO) { BattleClipExporter.inspect(applicationContext, uri) }
                 info = inspected
@@ -143,11 +169,11 @@ class BattleClipActivity : ComponentActivity() {
                     start = 0
                     end = inspected.durationUs
                 }
-                message = ""
+                importMessage = ""
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                message = "録画を開けません。「録画を選ぶ」から端末に保存した動画を選び直してください。"
+                importMessage = "録画を開けません。「録画を選ぶ」から端末に保存した動画を選び直してください。"
             } finally {
                 loading = false
             }
@@ -175,7 +201,13 @@ class BattleClipActivity : ComponentActivity() {
             if (Build.VERSION.SDK_INT < 29) {
                 Text("動画の別保存はAndroid 10以降で利用できます。")
             } else {
-                Button(onClick = { picker.launch(arrayOf("video/*")) }, enabled = !busy) { Text("録画を選ぶ") }
+                Button(onClick = {
+                    try {
+                        picker.launch(arrayOf("video/*"))
+                    } catch (_: Exception) {
+                        importMessage = "端末の録画選択を開けません。前の録画は変更していません。"
+                    }
+                }, enabled = !busy) { Text("録画を選ぶ") }
                 TextButton(onClick = { showSaved = !showSaved }, enabled = !busy) {
                     Text(if (showSaved) "保存済みの試合を閉じる" else "保存済みの試合を開く")
                 }
@@ -194,6 +226,9 @@ class BattleClipActivity : ComponentActivity() {
                     }
                 }
             }
+            // The source status belongs next to the file picker, not below a
+            // potentially tall preview. The rest of the approved layout stays.
+            if (importMessage.isNotBlank()) Text(importMessage)
             val current = sourceUri?.let(Uri::parse)
             val details = info
             if (current != null && details != null) {
@@ -213,14 +248,14 @@ class BattleClipActivity : ComponentActivity() {
                     )
                 }
                 Text(if (details.hasAudio) "元の音声・映像を再圧縮せず保存" else "元動画に音声トラックなし（無音で保存）")
-                if (session.autoSaved == 0) {
+                if (!session.autoComplete) {
                     Button(
                         enabled = !busy,
                         onClick = {
                             seek(position)
                             session.saveClip(current, details, null)
                         },
-                    ) { Text("試合を自動で見つけて別保存（試験版）") }
+                    ) { Text(if (session.autoSaved == 0) "試合を自動で見つけて別保存（試験版）" else "残りの試合を別保存（試験版）") }
                 }
                 Slider(
                     value = (position.toDouble() / details.durationUs).toFloat().coerceIn(0f, 1f),

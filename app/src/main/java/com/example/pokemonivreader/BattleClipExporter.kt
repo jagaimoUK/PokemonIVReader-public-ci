@@ -49,6 +49,19 @@ internal object BattleClipExporter {
         }.orEmpty()
     }
 
+    /** Verify only the already allocated, app-owned output. Never write or query
+     * another recording when resolving a previously returned save receipt. */
+    fun isPublishedClip(context: Context, uri: Uri): Boolean = runCatching {
+        if (uri.scheme != "content" || uri.authority != MediaStore.AUTHORITY) return@runCatching false
+        context.contentResolver.query(uri,
+            arrayOf(VideoMedia.IS_PENDING, VideoMedia.OWNER_PACKAGE_NAME, VideoMedia.RELATIVE_PATH),
+            null, null, null,
+        )?.use { row ->
+            row.moveToFirst() && row.getInt(0) == 0 && row.getString(1) == context.packageName &&
+                row.getString(2) == "$clipFolder/" && !row.moveToNext()
+        } ?: false
+    }.getOrDefault(false)
+
     private inline fun <T> withExtractor(context: Context, source: Uri, block: (MediaExtractor) -> T): T {
         require(source.scheme == "content")
         val input = MediaExtractor()
@@ -117,6 +130,7 @@ internal object BattleClipExporter {
         // New MediaStore row, never opening the selected recording for writing.
         val result = requireNotNull(resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values))
         var published = false
+        var publicationAttempted = false
         try {
             require(result != source) { "Output must be separate from source" }
             requireNotNull(resolver.openFileDescriptor(result, "rw")).use { descriptor ->
@@ -139,11 +153,18 @@ internal object BattleClipExporter {
                 }
             }
             currentCoroutineContext().ensureActive()
-            check(resolver.update(result, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null) == 1)
+            // An update can succeed remotely before throwing. Verify the same
+            // row once if the acknowledgement is ambiguous. Do not delete any
+            // row after publication was attempted unless its state is known.
+            publicationAttempted = true
+            val acknowledged = runCatching {
+                resolver.update(result, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null) == 1
+            }.getOrDefault(false)
+            if (!acknowledged && !isPublishedClip(context, result)) throw BattleClipPublishUncertain()
             published = true
             return result
         } finally {
-            if (!published && result != source) runCatching { resolver.delete(result, null, null) }
+            if (!published && !publicationAttempted && result != source) runCatching { resolver.delete(result, null, null) }
         }
     }
 

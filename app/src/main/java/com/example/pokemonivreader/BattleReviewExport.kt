@@ -8,6 +8,7 @@ import android.system.OsConstants
 import android.system.StructStat
 import java.io.IOException
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -42,6 +43,7 @@ internal object BattleReviewExport {
         requireRecording(!created.sameFile(original) && OsConstants.S_ISREG(created.st_mode) &&
             created.st_size == 0L && created.st_nlink == 1L, UNSAFE)
         var published = false
+        var publicationAttempted = false
         try {
             currentCoroutineContext().ensureActive()
             // "rw" never requests truncation. Verify the opened descriptor too.
@@ -58,17 +60,48 @@ internal object BattleReviewExport {
             requireRecording(stat().sameFile(created), UNSAFE)
             currentCoroutineContext().ensureActive()
             val finalName = "$name.json"
-            DocumentsContract.renameDocument(resolver, output, finalName) ?: throw IOException()
+            publicationAttempted = true
+            val renamed = runCatching { DocumentsContract.renameDocument(resolver, output, finalName) }.getOrNull()
+            if (renamed == null) {
+                // A lost provider response is not proof that a rename failed.
+                // Check only the generated name and bytes; never rewrite it.
+                val confirmed = try { matchesSaved(resolver, tree, finalName, bytes) }
+                    catch (_: CancellationException) { false }
+                if (!confirmed) throw BattleReviewPublishUncertain()
+            }
             published = true
             return finalName
         } finally {
-            if (!published) {
+            if (!published && !publicationAttempted) {
                 val removed = runCatching {
                     val now = stat()
                     now.sameFile(created) && now.st_nlink == 1L && DocumentsContract.deleteDocument(resolver, output)
                 }.getOrDefault(false)
                 if (!removed) throw RecordingInputError("保存を完了できませんでした。保存先の $temporary を確認してください。")
             }
+        }
+    }
+
+    /** Read back an exact prior receipt, not arbitrary files in a folder. */
+    suspend fun matchesSaved(resolver: ContentResolver, tree: Uri, name: String, bytes: ByteArray): Boolean {
+        if (bytes.size !in 1..240_000 || tree.scheme != "content" || tree.authority != LOCAL ||
+            !DocumentsContract.isTreeUri(tree) || !name.matches(Regex("GO-battle-review-[0-9a-f-]{36}\\.json"))) return false
+        return try {
+            val parent = DocumentsContract.getTreeDocumentId(tree)
+            val child = if (parent.endsWith(':')) parent + name else "$parent/$name"
+            val uri = DocumentsContract.buildDocumentUriUsingTree(tree, child)
+            resolver.openFileDescriptor(uri, "r")?.use {
+                val fd = it.fileDescriptor
+                val stat = Os.fstat(fd)
+                if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_size != bytes.size.toLong()) return@use false
+                val check = ByteArray(bytes.size)
+                transferFully(check.size) { offset, count -> Os.pread(fd, check, offset, count, offset.toLong()) }
+                Os.fstat(fd).st_size == bytes.size.toLong() && bytes.contentEquals(check)
+            } ?: false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
         }
     }
 

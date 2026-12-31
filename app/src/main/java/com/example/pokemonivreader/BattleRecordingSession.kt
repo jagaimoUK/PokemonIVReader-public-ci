@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.FileNotFoundException
+import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +34,10 @@ internal class BattleRecordingSession(application: Application) : AndroidViewMod
     var output by mutableStateOf<Uri?>(null)
     var autoSaved by mutableStateOf(0)
         private set
+    val autoComplete get() = matches?.let { it.isNotEmpty() && it.size == autoSaved } == true
+    private val clipSaves = BattleClipSaveLedger<Uri>()
+    private data class ReviewKey(val source: Uri, val folder: Uri, val sha256: String)
+    private val reviewSaves = BattleReviewSaveLedger<ReviewKey>()
     private var task: Job? = null
     private data class Pending(val source: Uri, val bytes: ByteArray)
     private var pending: Pending? = null
@@ -53,6 +58,8 @@ internal class BattleRecordingSession(application: Application) : AndroidViewMod
         if (newSource) {
             matches = null
             autoSaved = 0
+            clipSaves.clear()
+            reviewSaves.clear()
         }
     }
 
@@ -78,6 +85,12 @@ internal class BattleRecordingSession(application: Application) : AndroidViewMod
                     Phase.CLIP -> "切り出しを中止しました。別保存済みの動画と元動画は残ります。"
                     else -> "分析を中止しました。"
                 }
+            } catch (e: BattleClipPublishUncertain) {
+                message = e.message.orEmpty()
+            } catch (e: BattleClipBoundaryConflict) {
+                message = e.message.orEmpty()
+            } catch (e: BattleReviewPublishUncertain) {
+                message = e.message.orEmpty()
             } catch (e: RecordingInputError) {
                 message = e.guidance
             } catch (_: SecurityException) {
@@ -108,6 +121,7 @@ internal class BattleRecordingSession(application: Application) : AndroidViewMod
         run(Phase.SCAN, "対戦区間を探しています…", "開始と終了を指定して分析してください。") {
             val found = scan(source, info)
             matches = found
+            reconcileAutoSaved()
             if (found.isEmpty()) "対戦区間が見つかりません。開始と終了を指定してください。" else "分析する試合を選んでください。"
         }
 
@@ -146,36 +160,112 @@ internal class BattleRecordingSession(application: Application) : AndroidViewMod
             return
         }
         run(Phase.WRITE, "分析ファイルを保存中…", "保存できません。端末の空き容量と保存先を確認してください。") {
-            // If cancellation races a successful rename, report the actual committed result.
+            val hash = MessageDigest.getInstance("SHA-256").digest(data.bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+            val key = ReviewKey(data.source, tree, hash)
+            if (reviewSaves.uncertain(key)) throw BattleReviewPublishUncertain()
+            reviewSaves.find(key)?.let { existing ->
+                if (!withContext(Dispatchers.IO) {
+                    BattleReviewExport.matchesSaved(app.contentResolver, tree, existing, data.bytes)
+                }) throw BattleReviewPublishUncertain()
+                return@run "$existing は保存済みです。厳選アプリで試合の「録画を振り返る」から開いてください。"
+            }
+            // The IO block can commit even if its return to Main is cancelled.
             var published: String? = null
+            var unknown = false
             try {
                 withContext(Dispatchers.IO) {
-                    published = BattleReviewExport.save(app.contentResolver, data.source, tree, data.bytes)
+                    try {
+                        published = BattleReviewExport.save(app.contentResolver, data.source, tree, data.bytes)
+                    } catch (e: BattleReviewPublishUncertain) {
+                        unknown = true
+                        throw e
+                    }
                 }
-            } catch (e: CancellationException) {
-                if (published == null) throw e
+            } catch (e: Exception) {
+                if (unknown) {
+                    reviewSaves.markUncertain(key)
+                    throw BattleReviewPublishUncertain()
+                }
+                if (e !is CancellationException || published == null) throw e
             }
-            "$published を保存しました。厳選アプリで試合の「録画を振り返る」から開いてください。"
+            val saved = checkNotNull(published)
+            reviewSaves.record(key, saved)
+            "$saved を保存しました。厳選アプリで試合の「録画を振り返る」から開いてください。"
         }
+    }
+
+    private fun reconcileAutoSaved() {
+        autoSaved = matches.orEmpty().count {
+            clipSaves.findRequested(it.startMs * 1000, it.endMs * 1000) != null
+        }
+    }
+
+    private fun recordClip(plan: BattleClipPlan, uri: Uri) {
+        clipSaves.record(plan, uri)
+        output = uri
+        reconcileAutoSaved()
+    }
+
+    private suspend fun verifySavedClip(uri: Uri): Uri {
+        if (!withContext(Dispatchers.IO) { BattleClipExporter.isPublishedClip(app, uri) })
+            throw BattleClipPublishUncertain()
+        return uri
+    }
+
+    private suspend fun savePlan(source: Uri, info: BattleClipSource, plan: BattleClipPlan): Boolean {
+        if (clipSaves.uncertain(plan)) throw BattleClipPublishUncertain()
+        clipSaves.find(plan)?.let { existing ->
+            recordClip(plan, verifySavedClip(existing))
+            return true
+        }
+        var published: Uri? = null
+        var unknown = false
+        try {
+            withContext(Dispatchers.IO) {
+                try {
+                    published = BattleClipExporter.export(app, source, info, plan)
+                } catch (e: BattleClipPublishUncertain) {
+                    unknown = true
+                    throw e
+                }
+            }
+        } catch (e: Exception) {
+            // Retain a successful result even if the IO->Main acknowledgement
+            // was cancelled. Unknown publication must never be blindly retried.
+            if (unknown) {
+                clipSaves.markUncertain(plan)
+                throw BattleClipPublishUncertain()
+            }
+            published?.let { recordClip(plan, it) }
+            throw e
+        }
+        recordClip(plan, checkNotNull(published))
+        return false
     }
 
     fun saveClip(source: Uri, info: BattleClipSource, selected: BattleClipPlan?) =
         run(Phase.CLIP, "試合を別保存中…", "別保存を続けられません。空き容量と形式を確認してください。保存済みの動画は残ります。") {
             if (selected != null) {
-                output = withContext(Dispatchers.IO) { BattleClipExporter.export(app, source, info, selected) }
-                return@run "Movies / GO Clips に別保存しました。"
+                val reused = savePlan(source, info, selected)
+                return@run if (reused) "この範囲は保存済みです。保存した動画を再生できます。"
+                    else "Movies / GO Clips に別保存しました。"
             }
             val ranges = matches ?: scan(source, info)
             matches = ranges
+            reconcileAutoSaved()
             if (ranges.isEmpty()) return@run "開始と結果を確認できませんでした。手動で切り出してください。"
             for (candidate in ranges) {
                 message = "試合を別保存中… $autoSaved / ${ranges.size}"
-                output = withContext(Dispatchers.IO) {
-                    val plan = BattleClipExporter.boundaries(app, source, info,
-                        candidate.startMs * 1000L, candidate.endMs * 1000L)
-                    BattleClipExporter.export(app, source, info, plan)
+                val start = candidate.startMs * 1000L
+                val end = candidate.endMs * 1000L
+                if (clipSaves.uncertainRequested(start, end)) throw BattleClipPublishUncertain()
+                val previous = clipSaves.findRequested(start, end)
+                if (previous != null) {
+                    output = verifySavedClip(previous)
+                    continue
                 }
-                autoSaved++
+                val plan = withContext(Dispatchers.IO) { BattleClipExporter.boundaries(app, source, info, start, end) }
+                savePlan(source, info, plan)
             }
             "${autoSaved}試合を Movies / GO Clips に別保存しました。"
         }
