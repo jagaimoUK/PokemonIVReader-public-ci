@@ -21,7 +21,7 @@ internal object BattleReviewExport {
 
     private fun StructStat.sameFile(other: StructStat) = st_dev == other.st_dev && st_ino == other.st_ino
 
-    suspend fun save(resolver: ContentResolver, source: Uri, tree: Uri, bytes: ByteArray): String {
+    suspend fun save(resolver: ContentResolver, source: Uri, tree: Uri, bytes: ByteArray, partial: Boolean = false): String {
         require(bytes.size in 1..240_000)
         requireRecording(tree != source && tree.scheme == "content" && tree.authority == LOCAL &&
             DocumentsContract.isTreeUri(tree), FOLDER)
@@ -29,7 +29,7 @@ internal object BattleReviewExport {
         val folder = DocumentsContract.buildDocumentUriUsingTree(tree, parent)
         val original = resolver.openFileDescriptor(source, "r")?.use { Os.fstat(it.fileDescriptor) }
             ?: throw java.io.FileNotFoundException()
-        val name = "GO-battle-review-${UUID.randomUUID()}"
+        val name = if (partial) "GO-battle-partial-review-${UUID.randomUUID()}" else "GO-battle-review-${UUID.randomUUID()}"
         val temporary = "$name.pending.json"
         currentCoroutineContext().ensureActive()
         val output = DocumentsContract.createDocument(resolver, folder, "application/json", temporary)
@@ -85,7 +85,7 @@ internal object BattleReviewExport {
     /** Read back an exact prior receipt, not arbitrary files in a folder. */
     suspend fun matchesSaved(resolver: ContentResolver, tree: Uri, name: String, bytes: ByteArray): Boolean {
         if (bytes.size !in 1..240_000 || tree.scheme != "content" || tree.authority != LOCAL ||
-            !DocumentsContract.isTreeUri(tree) || !name.matches(Regex("GO-battle-review-[0-9a-f-]{36}\\.json"))) return false
+            !DocumentsContract.isTreeUri(tree) || !name.matches(Regex("GO-battle-(?:partial-)?review-[0-9a-f-]{36}\\.json"))) return false
         return try {
             val parent = DocumentsContract.getTreeDocumentId(tree)
             val child = if (parent.endsWith(':')) parent + name else "$parent/$name"

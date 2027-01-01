@@ -100,7 +100,7 @@ class BattleClipExporterInstrumentationTest {
                 val item = "$date　${clipTime(saved.durationMs * 1000)}"
                 ActivityScenario.launch(BattleClipActivity::class.java).use {
                     val ui = instrumentation.uiAutomation
-                    assertTrue(click(findText(ui, "保存済みの試合を開く")))
+                    assertTrue(click(findText(ui, "保存済み")))
                     assertTrue(click(findText(ui, item)))
                     val range = "開始 ${clipTime(0)}　終了 ${clipTime(clip.durationUs)}"
                     assertTrue(findText(ui, range, scroll = true).isVisibleToUser)

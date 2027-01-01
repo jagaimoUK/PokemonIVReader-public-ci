@@ -20,7 +20,6 @@ import kotlinx.coroutines.ensureActive
 
 /** Decode selected local video into observations. Carry the decoder's frame clock through export. */
 internal object BattleRecordingAnalyzer {
-    private const val MAX_DURATION_US = 20L * 60 * 1_000_000
     private const val MAX_BYTES = 4L * 1024 * 1024 * 1024
     private const val LOCAL_ONLY = "長さを確認できる端末内の録画を選んでください。クラウドの録画は端末に保存してから開いてください。"
     private const val MAX_FRAME_COUNT = 180_000
@@ -37,8 +36,8 @@ internal object BattleRecordingAnalyzer {
         pause: BattleRecordingPause? = null,
         onProgress: suspend (Int) -> Unit,
     ): BattleRecordingReview {
-        require(uri.scheme == "content" && startUs >= 0 && startUs < endUs && endUs <= info.durationUs)
-        requireRecording(info.durationUs <= MAX_DURATION_US, "20分以内の録画を選んでください。")
+        require(uri.scheme == "content")
+        requireAnalysisRange(startUs, endUs, info.durationUs)
         requireRecording(info.rotation in listOf(0, 90, 180, 270), BattleClipSource.LAYOUT_ERROR)
         info.checkAnalysisLayout()
         pause?.awaitRunning()
@@ -79,7 +78,7 @@ internal object BattleRecordingAnalyzer {
                 val h = format.getInteger(MediaFormat.KEY_HEIGHT)
                 requireRecording(w in 1..4096 && h in 1..4096 && w.toLong() * h <= 9_000_000,
                     "分析可能な映像サイズを超えています。")
-                clock = BattleRecordingClock(sourceTimestamps(extractor, pause), startUs, endUs, info.durationUs)
+                clock = sourceClock(extractor, startUs, endUs, info.durationUs, pause)
                 // Do not collapse a real audio lead into the first video frame.
                 requireRecording(clock.originUs == 0L || audioStart == null || audioStart >= clock.originUs,
                     "映像より先に音声が始まる録画は時刻を照合できません。")
@@ -182,19 +181,36 @@ internal object BattleRecordingAnalyzer {
         }
     }
 
-    private suspend fun sourceTimestamps(source: MediaExtractor, pause: BattleRecordingPause?): LongArray {
-        val times = LongArray(MAX_FRAME_COUNT)
-        var count = 0
+    private suspend fun sourceClock(source: MediaExtractor, startUs: Long, endUs: Long,
+                                    durationUs: Long, pause: BattleRecordingPause?): BattleRecordingClock {
+        val old = LongArray(MAX_FRAME_COUNT)
+        val summary = BattleRecordingPtsSummary()
         while (source.sampleTrackIndex >= 0) {
             currentCoroutineContext().ensureActive()
             if (pause?.requested == true) pause.awaitRunning()
-            requireRecording(count < times.size, "18万フレームを超える録画は分析できません。")
             requireRecording(source.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED == 0,
                 "保護された映像は分析できません。")
-            times[count++] = source.sampleTime
+            if (summary.count < old.size) old[summary.count] = source.sampleTime
+            summary.add(source.sampleTime)
             source.advance()
         }
-        return times.copyOf(count)
+        summary.finish()
+        // Preserve old short-source behavior exactly, including full PTS sort.
+        if (summary.count <= old.size && summary.maxUs <= MAX_REVIEW_POSITION_US) return BattleRecordingClock(old.copyOf(summary.count), startUs, endUs, durationUs)
+        requireRecording(summary.valid, CLOCK_ERROR)
+        val index = BattleRecordingWindowIndex(summary, startUs, endUs, durationUs, MAX_FRAME_COUNT)
+        // Reuse the same MediaExtractor / same read-only asset. Verify counts
+        // and origin across both metadata passes before decoding any observation.
+        source.seekTo(0L, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        while (source.sampleTrackIndex >= 0) {
+            currentCoroutineContext().ensureActive()
+            if (pause?.requested == true) pause.awaitRunning()
+            requireRecording(source.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED == 0,
+                "保護された映像は分析できません。")
+            index.add(source.sampleTime, source.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0)
+            source.advance()
+        }
+        return index.finish()
     }
 
     private suspend fun decode(
