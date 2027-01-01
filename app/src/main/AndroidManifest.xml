@@ -6,6 +6,10 @@
     <!-- Screen capture and floating-button permissions -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Optional bounded processing-only CPU lease; no screen or battery exemption. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
@@ -47,6 +51,7 @@
             </intent-filter>
         </activity>
 
+        <service android:name=".BattleRecordingBackgroundService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="mediaProcessing|dataSync" />
         <service android:name=".ScreenCaptureService" android:exported="false" android:foregroundServiceType="mediaProjection" />
 
         <!-- Keep the Web/share receiver out of the reader main task. It finishes

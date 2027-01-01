@@ -7,7 +7,6 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -107,17 +106,13 @@ class BattleClipExporterInstrumentationTest {
                     val scenario = it
                     lateinit var session: BattleRecordingSession
                     scenario.onActivity { activity ->
-                        session = ViewModelProvider(activity)[BattleRecordingSession::class.java]
+                        session = BattleRecordingSessionOwner.get(activity.application)
                         session.analyze(result, clip, 0, clip.durationUs)
-                        session.stop()
-                    }
-                    withTimeout(60_000) {
-                        requireNotNull(session.controller).state.first { state -> state == BattleRecordingPause.State.PAUSED }
+                        assertTrue(session.backgroundActive)
                     }
                     scenario.recreate()
                     scenario.onActivity { activity ->
-                        assertTrue(session === ViewModelProvider(activity)[BattleRecordingSession::class.java])
-                        requireNotNull(session.controller).resume()
+                        assertTrue(session === BattleRecordingSessionOwner.get(activity.application))
                     }
                     withTimeout(120_000) { while (session.busy) delay(100) }
                     val retained = requireNotNull(session.review)
@@ -159,7 +154,7 @@ class BattleClipExporterInstrumentationTest {
                     }
                     scenario.recreate()
                     scenario.onActivity { activity ->
-                        val restored = ViewModelProvider(activity)[BattleRecordingSession::class.java]
+                        val restored = BattleRecordingSessionOwner.get(activity.application)
                         assertEquals(BattleRecordingSession.Phase.PICK_FOLDER, restored.phase)
                         restored.folder(null)
                         assertFalse(restored.busy)

@@ -21,7 +21,8 @@ internal object BattleReviewExport {
 
     private fun StructStat.sameFile(other: StructStat) = st_dev == other.st_dev && st_ino == other.st_ino
 
-    suspend fun save(resolver: ContentResolver, source: Uri, tree: Uri, bytes: ByteArray, partial: Boolean = false): String {
+    suspend fun save(resolver: ContentResolver, source: Uri, tree: Uri, bytes: ByteArray, partial: Boolean = false,
+                     naming:BattleOutputNameCandidate.Allocated?=null): String {
         require(bytes.size in 1..240_000)
         requireRecording(tree != source && tree.scheme == "content" && tree.authority == LOCAL &&
             DocumentsContract.isTreeUri(tree), FOLDER)
@@ -29,8 +30,11 @@ internal object BattleReviewExport {
         val folder = DocumentsContract.buildDocumentUriUsingTree(tree, parent)
         val original = resolver.openFileDescriptor(source, "r")?.use { Os.fstat(it.fileDescriptor) }
             ?: throw java.io.FileNotFoundException()
-        val name = if (partial) "GO-battle-partial-review-${UUID.randomUUID()}" else "GO-battle-review-${UUID.randomUUID()}"
-        val temporary = "$name.pending.json"
+        val base = if (partial) "GO-battle-partial-review-${UUID.randomUUID()}" else "GO-battle-review-${UUID.randomUUID()}"
+        val finalName=naming?.finalName ?: "$base.json"
+        val temporary=naming?.pendingName ?: "$base.pending.json"
+        if(naming!=null)require(BattleOutputNameCandidate.isGeneratedName(finalName,"json")&&
+            temporary==finalName.removeSuffix(".json")+".pending.json")
         currentCoroutineContext().ensureActive()
         val output = DocumentsContract.createDocument(resolver, folder, "application/json", temporary)
             ?: throw IOException()
@@ -59,7 +63,6 @@ internal object BattleReviewExport {
             }
             requireRecording(stat().sameFile(created), UNSAFE)
             currentCoroutineContext().ensureActive()
-            val finalName = "$name.json"
             publicationAttempted = true
             val renamed = runCatching { DocumentsContract.renameDocument(resolver, output, finalName) }.getOrNull()
             if (renamed == null) {
@@ -68,6 +71,20 @@ internal object BattleReviewExport {
                 val confirmed = try { matchesSaved(resolver, tree, finalName, bytes) }
                     catch (_: CancellationException) { false }
                 if (!confirmed) throw BattleReviewPublishUncertain()
+            }
+            if(naming!=null){
+                val finalId=if(parent.endsWith(':'))parent+finalName else "$parent/$finalName"
+                val finalUri=DocumentsContract.buildDocumentUriUsingTree(tree,finalId)
+                val returnedMatches=renamed==null||(renamed.authority==LOCAL&&
+                    runCatching{DocumentsContract.getDocumentId(renamed)==finalId}.getOrDefault(false))
+                val inodeMatches=runCatching{
+                    resolver.openFileDescriptor(finalUri,"r")?.use{fd->
+                        val now=Os.fstat(fd.fileDescriptor)
+                        now.sameFile(created)&&now.st_nlink==1L&&OsConstants.S_ISREG(now.st_mode)
+                    }==true
+                }.getOrDefault(false)
+                if(!returnedMatches||!inodeMatches||!matchesSaved(resolver,tree,finalName,bytes))
+                    throw BattleReviewPublishUncertain()
             }
             published = true
             return finalName
@@ -85,7 +102,7 @@ internal object BattleReviewExport {
     /** Read back an exact prior receipt, not arbitrary files in a folder. */
     suspend fun matchesSaved(resolver: ContentResolver, tree: Uri, name: String, bytes: ByteArray): Boolean {
         if (bytes.size !in 1..240_000 || tree.scheme != "content" || tree.authority != LOCAL ||
-            !DocumentsContract.isTreeUri(tree) || !name.matches(Regex("GO-battle-(?:partial-)?review-[0-9a-f-]{36}\\.json"))) return false
+            !DocumentsContract.isTreeUri(tree) || !BattleOutputNameCandidate.isReviewReceiptName(name)) return false
         return try {
             val parent = DocumentsContract.getTreeDocumentId(tree)
             val child = if (parent.endsWith(':')) parent + name else "$parent/$name"

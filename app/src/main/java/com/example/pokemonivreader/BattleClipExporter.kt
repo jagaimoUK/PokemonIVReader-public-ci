@@ -25,7 +25,7 @@ internal data class BattleClipSource(val durationUs: Long, val hasAudio: Boolean
         const val LAYOUT_ERROR = "分析は9:20に近い縦長の録画に対応しています。再生・切り出しは引き続き利用できます。"
     }
 }
-internal data class SavedBattleClip(val uri: Uri, val createdMs: Long, val durationMs: Long)
+internal data class SavedBattleClip(val uri: Uri, val createdMs: Long, val durationMs: Long, val displayName: String? = null)
 
 internal object BattleClipExporter {
     private const val MaxSampleBytes = 32 * 1024 * 1024
@@ -35,7 +35,7 @@ internal object BattleClipExporter {
         if (Build.VERSION.SDK_INT < 29) return emptyList()
         val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         return context.contentResolver.query(collection,
-            arrayOf(VideoMedia._ID, VideoMedia.DATE_ADDED, VideoMedia.DURATION),
+            arrayOf(VideoMedia._ID, VideoMedia.DATE_ADDED, VideoMedia.DURATION, VideoMedia.DISPLAY_NAME),
             "${VideoMedia.RELATIVE_PATH} = ? AND ${VideoMedia.IS_PENDING} = 0 AND ${VideoMedia.OWNER_PACKAGE_NAME} = ?",
             arrayOf("$clipFolder/", context.packageName),
             "${VideoMedia.DATE_ADDED} DESC, ${VideoMedia._ID} DESC",
@@ -43,7 +43,7 @@ internal object BattleClipExporter {
             buildList {
                 while (items.moveToNext()) add(SavedBattleClip(
                     ContentUris.withAppendedId(collection, items.getLong(0)),
-                    items.getLong(1) * 1000, items.getLong(2),
+                    items.getLong(1) * 1000, items.getLong(2), items.getString(3),
                 ))
             }
         }.orEmpty()
@@ -51,16 +51,24 @@ internal object BattleClipExporter {
 
     /** Verify only the already allocated, app-owned output. Never write or query
      * another recording when resolving a previously returned save receipt. */
-    fun isPublishedClip(context: Context, uri: Uri): Boolean = runCatching {
+    private fun ownedRow(context:Context,uri:Uri,pending:Boolean,expectedName:String?=null):Boolean = runCatching {
         if (uri.scheme != "content" || uri.authority != MediaStore.AUTHORITY) return@runCatching false
         context.contentResolver.query(uri,
-            arrayOf(VideoMedia.IS_PENDING, VideoMedia.OWNER_PACKAGE_NAME, VideoMedia.RELATIVE_PATH),
-            null, null, null,
-        )?.use { row ->
-            row.moveToFirst() && row.getInt(0) == 0 && row.getString(1) == context.packageName &&
-                row.getString(2) == "$clipFolder/" && !row.moveToNext()
-        } ?: false
+            arrayOf(VideoMedia.IS_PENDING, VideoMedia.OWNER_PACKAGE_NAME, VideoMedia.RELATIVE_PATH, VideoMedia.DISPLAY_NAME),
+            null,null,null)?.use { row ->
+            row.moveToFirst() && row.getInt(0)==(if(pending)1 else 0) &&
+                row.getString(1)==context.packageName && row.getString(2)=="$clipFolder/" &&
+                (expectedName==null||row.getString(3)==expectedName) && !row.moveToNext()
+        }?:false
     }.getOrDefault(false)
+    fun isPublishedClip(context:Context,uri:Uri,expectedName:String?=null):Boolean =
+        ownedRow(context,uri,false,expectedName)
+    fun outputDisplayName(context:Context,uri:Uri):String? {
+        if(!isPublishedClip(context,uri))return null
+        return runCatching{context.contentResolver.query(uri,arrayOf(VideoMedia.DISPLAY_NAME),null,null,null)?.use{
+            if(it.moveToFirst())it.getString(0) else null
+        }}.getOrNull()
+    }
 
     private inline fun <T> withExtractor(context: Context, source: Uri, block: (MediaExtractor) -> T): T {
         require(source.scheme == "content")
@@ -118,11 +126,14 @@ internal object BattleClipExporter {
             BattleClipPlan.resolve(startUs, endUs, info.durationUs, first, next)
         }
 
-    suspend fun export(context: Context, source: Uri, info: BattleClipSource, plan: BattleClipPlan): Uri {
+    suspend fun export(context: Context, source: Uri, info: BattleClipSource, plan: BattleClipPlan,
+                       naming:BattleOutputNameCandidate.Allocated?=null): Uri {
         check(Build.VERSION.SDK_INT >= 29) { "MediaStore export requires Android 10" }
         val resolver = context.contentResolver
+        val expectedName=naming?.finalName
+        if(naming!=null)require(naming.pendingName==null&&BattleOutputNameCandidate.isGeneratedName(naming.finalName,"mp4"))
         val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "GO-match-" + java.util.UUID.randomUUID() + ".mp4")
+            put(MediaStore.Video.Media.DISPLAY_NAME, expectedName ?: "GO-match-" + java.util.UUID.randomUUID() + ".mp4")
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
             put(MediaStore.Video.Media.RELATIVE_PATH, clipFolder)
             put(MediaStore.Video.Media.IS_PENDING, 1)
@@ -133,6 +144,8 @@ internal object BattleClipExporter {
         var publicationAttempted = false
         try {
             require(result != source) { "Output must be separate from source" }
+            if(expectedName!=null&&!ownedRow(context,result,true,expectedName))
+                throw RecordingInputError("予定した動画名を新規作成できません。既存ファイルは変更していません。")
             requireNotNull(resolver.openFileDescriptor(result, "rw")).use { descriptor ->
                 val mux = MediaMuxer(descriptor.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
                 try {
@@ -160,11 +173,14 @@ internal object BattleClipExporter {
             val acknowledged = runCatching {
                 resolver.update(result, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null) == 1
             }.getOrDefault(false)
-            if (!acknowledged && !isPublishedClip(context, result)) throw BattleClipPublishUncertain()
+            if (!acknowledged && !isPublishedClip(context, result, expectedName)) throw BattleClipPublishUncertain()
+            if(expectedName!=null&&!isPublishedClip(context,result,expectedName))throw BattleClipPublishUncertain()
             published = true
             return result
         } finally {
-            if (!published && !publicationAttempted && result != source) runCatching { resolver.delete(result, null, null) }
+            if (!published && !publicationAttempted && result != source &&
+                (expectedName==null||ownedRow(context,result,true)))
+                runCatching { resolver.delete(result, null, null) }
         }
     }
 

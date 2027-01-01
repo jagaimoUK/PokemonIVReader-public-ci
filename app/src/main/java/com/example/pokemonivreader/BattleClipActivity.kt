@@ -5,8 +5,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.MediaStore
 import android.widget.VideoView
-import androidx.lifecycle.ViewModelProvider
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -65,8 +65,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private data class PendingOutputNaming(
+    val source:String,val targets:List<BattleOutputNamingDraft.Target>,
+    val execute:(Map<String,BattleOutputNameCandidate.Result.Ready>)->Unit,
+)
 class BattleClipActivity : ComponentActivity() {
-    private val session by lazy { ViewModelProvider(this)[BattleRecordingSession::class.java] }
+    private val session by lazy { BattleRecordingSessionOwner.get(application) }
     private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
         session.folder(it)
     }
@@ -96,18 +100,24 @@ class BattleClipActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        session.stop()
         preview.stop()
         super.onStop()
     }
 
+    override fun onDestroy() {
+        if(isFinishing)session.activityFinished()
+        super.onDestroy()
+    }
+
     @Composable
     private fun ClipScreen() {
-        var sourceUri by rememberSaveable { mutableStateOf<String?>(null) }
+        var sourceUri by rememberSaveable { mutableStateOf(session.selectedSource?.uri?.toString()) }
         var sourceRevision by rememberSaveable { mutableStateOf(0) }
         var sourceDisplayName by remember { mutableStateOf<String?>(null) }
-        var fromSavedList by rememberSaveable { mutableStateOf(false) }
-        var info by remember { mutableStateOf<BattleClipSource?>(null) }
+        var sourceTimeEvidence by remember { mutableStateOf<List<BattleOutputNameCandidate.TimeEvidence>>(emptyList()) }
+        var pendingNaming by remember { mutableStateOf<PendingOutputNaming?>(null) }
+        var fromSavedList by rememberSaveable { mutableStateOf(session.selectedSource?.saved ?: false) }
+        var info by remember { mutableStateOf(session.selectedSource?.info) }
         val ready = preview.ready
         val playing = preview.playing
         var loading by remember { mutableStateOf(false) }
@@ -115,9 +125,9 @@ class BattleClipActivity : ComponentActivity() {
         var message by remember { mutableStateOf("") }
         var importMessage by remember { mutableStateOf("") }
         var position by rememberSaveable { mutableStateOf(0L) }
-        var start by rememberSaveable { mutableStateOf<Long?>(null) }
-        var end by rememberSaveable { mutableStateOf<Long?>(null) }
-        var partialKind by rememberSaveable { mutableStateOf<String?>(null) }
+        var start by rememberSaveable { mutableStateOf(session.backgroundRange?.first) }
+        var end by rememberSaveable { mutableStateOf(session.backgroundRange?.second) }
+        var partialKind by rememberSaveable { mutableStateOf(session.backgroundPartial) }
         var plan by remember { mutableStateOf<BattleClipPlan?>(null) }
         var showSaved by remember { mutableStateOf(false) }
         var showSaveSelection by remember { mutableStateOf(false) }
@@ -160,10 +170,12 @@ class BattleClipActivity : ComponentActivity() {
                             position = 0
                             sourceUri = uri.toString()
                             sourceDisplayName = null
+                            sourceTimeEvidence=emptyList();pendingNaming=null
                             sourceRevision++
                             fromSavedList = saved
                             showSaved = false
                             info = inspected
+                            session.selectSource(uri,inspected,saved)
                             importedDuration = inspected.durationUs / 1000L
                             terminal = BattleLocalDiagnosticLog.Result.SUCCESS
                             reason = BattleLocalDiagnosticLog.Reason.NONE
@@ -172,7 +184,7 @@ class BattleClipActivity : ComponentActivity() {
                             showSaveSelection = false
                             message = ""
                             importMessage = ""
-                            if (!saved) session.detect(uri, inspected)
+                            if (!saved && session.recovery==null && !session.recoveryUnreadable) session.detect(uri, inspected)
                         },
                         reject = {
                             importMessage = if (info == null) "録画を開けません。「録画を選ぶ」から端末に保存した動画を選び直してください。"
@@ -220,6 +232,7 @@ class BattleClipActivity : ComponentActivity() {
             try {
                 val inspected = withContext(Dispatchers.IO) { BattleClipExporter.inspect(applicationContext, uri) }
                 info = inspected
+                if(!session.backgroundActive)session.selectSource(uri,inspected,fromSavedList)
                 if (fromSavedList && start == null && end == null) {
                     start = 0
                     end = inspected.durationUs
@@ -236,13 +249,26 @@ class BattleClipActivity : ComponentActivity() {
 
         LaunchedEffect(sourceUri,sourceRevision) {
             val uri=sourceUri?.let(Uri::parse) ?: return@LaunchedEffect
-            sourceDisplayName=withContext(Dispatchers.IO) {
-                try {
+            val result=withContext(Dispatchers.IO) {
+                val name=try {
                     contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { cursor ->
                         if(cursor.moveToFirst())cursor.getString(0)?.substringAfterLast('/')?.substringAfterLast('\\')?.filterNot(Char::isISOControl)?.take(160) else null
                     }
                 } catch(_:Exception){null}
+                val evidence=buildList {
+                    name?.let(BattleOutputNameCandidate::suggestScreenFilename)?.let(::add)
+                    if(uri.authority==MediaStore.AUTHORITY)runCatching{
+                        contentResolver.query(uri,arrayOf(MediaStore.Video.Media.DATE_TAKEN,MediaStore.Video.Media.DATE_ADDED),null,null,null)?.use{c->
+                            if(c.moveToFirst()){
+                                if(!c.isNull(0))BattleOutputNameCandidate.mediaStoreDateTaken(c.getLong(0))?.let(::add)
+                                if(!c.isNull(1))BattleOutputNameCandidate.mediaStoreDateAdded(c.getLong(1))?.let(::add)
+                            }
+                        }
+                    }
+                }
+                name to evidence
             }
+            sourceDisplayName=result.first;sourceTimeEvidence=result.second
         }
 
         // Initialize a previously unspecified range; never overwrite a manual correction.
@@ -276,12 +302,36 @@ class BattleClipActivity : ComponentActivity() {
             if (preview.seek(target)) position = target
         }
 
+        fun askNaming(targets:List<BattleOutputNamingDraft.Target>,execute:(Map<String,BattleOutputNameCandidate.Result.Ready>)->Unit) {
+            val source=sourceUri?:return
+            if(!busy&&targets.isNotEmpty())pendingNaming=PendingOutputNaming(source,targets,execute)
+        }
+        fun acceptNaming(names:Map<String,BattleOutputNameCandidate.Result.Ready>) {
+            val p=pendingNaming?:return
+            pendingNaming=null
+            // The preview belongs to this exact current selection/source only.
+            if (sourceUri != p.source || session.selectedSource?.uri?.toString() != p.source || session.busy) {
+                message = "録画または選択が変わりました。保存名を確認し直してください。"
+                return
+            }
+            p.execute(names)
+        }
+        @Composable fun ShowNamingIfRequested() {
+            pendingNaming?.let { p ->
+                BattleOutputNamingDialog(session.namingDraft,p.targets,sourceTimeEvidence,
+                    onDraft=session::updateNamingDraft,onCancel={pendingNaming=null},onConfirm=::acceptNaming)
+            }
+        }
+
         if (showSaveSelection && sourceUri != null && info != null) {
             val selectedSource=Uri.parse(sourceUri!!)
             val selectedInfo=info!!
             BackHandler { if (session.busy) session.cancel() else showSaveSelection=false }
             BattleSaveSelectionScreen(session, onBack={showSaveSelection=false},
-                onSave={ seek(position);session.saveSelected(selectedSource,selectedInfo) })
+                onSave={
+                    askNaming(session.selectedNamingTargets()){names->seek(position);session.saveSelected(selectedSource,selectedInfo,names)}
+                })
+            ShowNamingIfRequested()
             return
         }
 
@@ -297,7 +347,7 @@ class BattleClipActivity : ComponentActivity() {
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("対戦録画", color = Color(0xFFEBE7D6), fontSize = 24.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold)
-                RecordingAction("戻る", !busy, onClick = { finish() })
+                RecordingAction("戻る", !busy || session.backgroundActive, onClick = { finish() })
             }
             RecordingCard {
                 Text("録画を分析・切り出す", fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -325,11 +375,25 @@ class BattleClipActivity : ComponentActivity() {
                             clips.isEmpty() -> Text("別保存した試合はありません。")
                             else -> clips.forEach { clip ->
                                 TextButton(onClick = { openRecording(clip.uri, saved = true) }, enabled = !busy) {
-                                    Text("${ savedDate.format(Date(clip.createdMs)) }　${ clipTime(clip.durationMs * 1000) }")
+                                    Column {
+                                        Text("${ savedDate.format(Date(clip.createdMs)) }　${ clipTime(clip.durationMs * 1000) }")
+                                        clip.displayName?.let { name->Text(name,fontSize=12.sp) }
+                                    }
                                 }
                             }
                         }
                     }
+                }
+                if (session.backgroundActive) Text("アプリを閉じても処理を続けます。通知が許可されていれば進捗を確認できます。", fontSize=12.sp)
+                if(session.recoveryUnreadable){
+                    Text("前回の再開情報を検証できません。元録画・保存済みファイルは変更していません。",fontSize=12.sp)
+                    TextButton(onClick=session::discardRecovery,enabled=!busy){Text("再開情報を破棄")}
+                }
+                session.recovery?.let { previous ->
+                    Text(if(previous.mode=="SCAN") "前回の対戦区間探しを再開できます。同じ元録画を選んでください。" else if(previous.state=="complete") "前回の分析結果を復元できます。同じ元録画を選んでください。" else "前回の分析は中断されました。同じ元録画と分析区間からやり直せます。",fontSize=12.sp)
+                    val chosen=sourceUri?.let(Uri::parse);val meta=info
+                    RecordingAction("前回の処理を再開", !busy&&chosen!=null&&meta!=null, onClick={if(chosen!=null&&meta!=null){start=previous.fromUs;end=previous.toUs;partialKind=previous.partial;session.resumeRecovery(chosen,meta)}})
+                    TextButton(onClick=session::discardRecovery,enabled=!busy){Text("再開情報を破棄")}
                 }
                 if (importMessage.isNotBlank()) Text(importMessage)
             }
@@ -448,9 +512,15 @@ class BattleClipActivity : ComponentActivity() {
                     BattleRecordingAnalysisPanel(session, current, details, lower, upper, ready, busy,
                         partialKind = partialKind?.let { BattlePartialReviewEnvelope.EndKind.valueOf(it) },
                         onSave = { review ->
-                            if (session.prepare(current, review)) {
-                                try { folderPicker.launch(null) }
-                                catch (_: Exception) { session.folder(null, unavailable = true) }
+                            val partial=session.reviewIsPartial(review)
+                            val kind=if(partial)BattleOutputNameCandidate.OutputKind.PARTIAL_REVIEW else BattleOutputNameCandidate.OutputKind.REVIEW
+                            val target=session.manualNamingTarget(review.startUs,review.endUs,kind,partial)
+                            askNaming(listOf(target)){names->
+                                val name=names[target.id]
+                                if(name!=null&&session.prepare(current,review,name)){
+                                    try { folderPicker.launch(null) }
+                                    catch (_: Exception) { session.folder(null, unavailable = true) }
+                                }
                             }
                         }, onSelect = { _, _ -> }, onJump = ::seek,
                     )
@@ -492,8 +562,12 @@ class BattleClipActivity : ComponentActivity() {
                         TextButton(onClick = { seek(selected.endUs - 100_000L) }, enabled = ready && !busy) { Text("終了を見る") }
                     }
                     RecordingAction("この試合を動画で別保存", !busy && session.output == null && (!session.restoredExportUnknown || session.permitReviewedIndividual), primary = true, onClick = {
-                        seek(position)
-                        session.saveClip(current, details, selected)
+                        val target=session.manualNamingTarget(selected.requestedStartUs,selected.requestedEndUs,
+                            BattleOutputNameCandidate.OutputKind.VIDEO,partialKind!=null,session.isPlanAlreadySaved(selected))
+                        askNaming(listOf(target)){names->
+                            seek(position)
+                            session.saveClip(current,details,selected,names[target.id])
+                        }
                     })
                 }
                 }
@@ -517,6 +591,7 @@ class BattleClipActivity : ComponentActivity() {
                 }) { Text("保存した動画を再生") }
             }
         }
+        ShowNamingIfRequested()
     }
 }
 
