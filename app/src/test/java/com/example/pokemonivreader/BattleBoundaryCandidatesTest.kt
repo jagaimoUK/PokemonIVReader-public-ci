@@ -52,4 +52,40 @@ class BattleBoundaryCandidatesTest {
         assertTrue(infer(positive().filterNot { it.timeMs in 20_000L..22_000L }).isEmpty())
         org.junit.Assert.assertThrows(IllegalArgumentException::class.java) { infer(positive().reversed()) }
     }
+    @Test fun twoCompleteMatchesStaySeparate() {
+        val first = positive()
+        val second = positive().map { it.copy(timeMs = it.timeMs + 45_000L) }
+        val middle = (81..89).map { Observation(it * 500L) }
+        assertEquals(listOf(BattleBoundaryCandidates.Candidate(5_000L, 36_500L),
+            BattleBoundaryCandidates.Candidate(50_000L, 81_500L)), infer(first + middle + second))
+    }
+    @Test fun longNonBattleGapCannotJoinUnrelatedResult() {
+        val frames = positive().filter { it.timeMs <= 15_000L } +
+            (31..112).map { Observation(it * 500L, resultText = it >= 110, nextBattleButton = it >= 110) }
+        assertTrue(infer(frames).isEmpty())
+    }
+    @Test fun partialNextCountdownInvalidatesUnfinishedFirstMatch() {
+        val frames = positive().map {
+            when (it.timeMs) {
+                22_000L -> it.copy(centralCountdown = 3)
+                23_000L -> it.copy(centralCountdown = 2)
+                else -> it
+            }
+        }
+        assertTrue(infer(frames).isEmpty())
+    }
+    @Test fun incompleteTailIsNotExportedWithCompleteFirstMatch() {
+        val first = positive()
+        val middle = (81..89).map { Observation(it * 500L) }
+        val incomplete = positive().filter { it.timeMs <= 30_000L }.map { it.copy(timeMs = it.timeMs + 45_000L) }
+        assertEquals(listOf(BattleBoundaryCandidates.Candidate(5_000L, 36_500L)), infer(first + middle + incomplete))
+    }
+    @Test fun automaticFirstRangeNeverOverwritesManualOrSavedClip() {
+        val candidates = infer(positive())
+        assertEquals(candidates.first(), BattleBoundaryCandidates.initialSelection(candidates, null, null, false))
+        assertEquals(null, BattleBoundaryCandidates.initialSelection(candidates, 5L, null, false))
+        assertEquals(null, BattleBoundaryCandidates.initialSelection(candidates, null, 100L, false))
+        assertEquals(null, BattleBoundaryCandidates.initialSelection(candidates, null, null, true))
+        assertEquals(null, BattleBoundaryCandidates.initialSelection(emptyList(), null, null, false))
+    }
 }

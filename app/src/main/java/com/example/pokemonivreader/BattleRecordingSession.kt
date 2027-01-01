@@ -122,7 +122,7 @@ internal class BattleRecordingSession(application: Application) : AndroidViewMod
             val found = scan(source, info)
             matches = found
             reconcileAutoSaved()
-            if (found.isEmpty()) "対戦区間が見つかりません。開始と終了を指定してください。" else "分析する試合を選んでください。"
+            if (found.isEmpty()) "対戦区間が見つかりません。開始と終了を指定してください。" else "${found.size}試合の開始と終了を自動検出しました。候補の切替・手動調整、別保存ができます。"
         }
 
     fun analyze(source: Uri, info: BattleClipSource, start: Long, end: Long) =

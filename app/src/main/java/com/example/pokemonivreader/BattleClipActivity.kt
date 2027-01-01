@@ -125,6 +125,7 @@ class BattleClipActivity : ComponentActivity() {
                             info = inspected
                             message = ""
                             importMessage = ""
+                            if (!saved) session.detect(uri, inspected)
                         },
                         reject = {
                             importMessage = if (info == null) "録画を開けません。「録画を選ぶ」から端末に保存した動画を選び直してください。"
@@ -179,6 +180,17 @@ class BattleClipActivity : ComponentActivity() {
             }
         }
 
+        // Initialize a previously unspecified range; never overwrite a manual correction.
+        LaunchedEffect(sourceRevision, session.matches) {
+            BattleBoundaryCandidates.initialSelection(session.matches, start, end, fromSavedList)?.let { candidate ->
+                    start = candidate.startMs * 1000L
+                    end = candidate.endMs * 1000L
+                    plan = null
+                    position = candidate.startMs * 1000L
+                    if (preview.ready) preview.seek(position)
+            }
+        }
+
         LaunchedEffect(playing, preview.generation) {
             while (preview.playing) {
                 preview.positionUs()?.let { position = it }
@@ -229,6 +241,13 @@ class BattleClipActivity : ComponentActivity() {
             // The source status belongs next to the file picker, not below a
             // potentially tall preview. The rest of the approved layout stays.
             if (importMessage.isNotBlank()) Text(importMessage)
+            if (session.phase == BattleRecordingSession.Phase.SCAN) {
+                Text(session.message)
+                TextButton(onClick = session::cancel) { Text("自動検出を中止") }
+            } else if (session.matches != null) {
+                Text(if (session.matches.orEmpty().isEmpty()) "開始と結果を確定できませんでした。手動指定も利用できます。"
+                    else "自動検出 ${session.matches.orEmpty().size}試合。候補は下で切り替え・調整できます。")
+            }
             val current = sourceUri?.let(Uri::parse)
             val details = info
             if (current != null && details != null) {
@@ -362,11 +381,11 @@ class BattleClipActivity : ComponentActivity() {
                 }
             }
             if (message.isNotBlank()) Text(message)
-            if (session.message.isNotBlank()) Text(session.message)
+            if (session.message.isNotBlank() && session.phase != BattleRecordingSession.Phase.SCAN) Text(session.message)
             val cancelLabel = when (session.phase) {
                 BattleRecordingSession.Phase.CLIP -> "切り出しを中止"
                 BattleRecordingSession.Phase.WRITE -> "保存を中止"
-                BattleRecordingSession.Phase.ANALYZE, BattleRecordingSession.Phase.SCAN -> "分析を中止"
+                BattleRecordingSession.Phase.ANALYZE -> "分析を中止"
                 else -> null
             }
             if (cancelLabel != null) TextButton(onClick = session::cancel) { Text(cancelLabel) }
