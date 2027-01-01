@@ -618,7 +618,7 @@ internal fun IvReaderScreen(ivRevision: Int, refreshOnOpen: Boolean = true) {
         item {
             TextButton(onClick = {
                 context.startActivity(Intent(context, BattleClipActivity::class.java))
-            }) { Text("対戦録画を切り出す") }
+            }) { Text("対戦録画を分析・切り出す") }
         }
         if(actionMessage.isNotBlank()) { item { Text(actionMessage,style=MaterialTheme.typography.bodySmall) } }
         item {

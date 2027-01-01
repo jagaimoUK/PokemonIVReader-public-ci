@@ -6,6 +6,10 @@
     <!-- Screen capture and floating-button permissions -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Optional bounded processing-only CPU lease; no screen or battery exemption. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
@@ -31,7 +35,7 @@
         <activity android:name=".ReaderIndividualSyncActivity" android:exported="false" android:label="確認済み個体の同期" />
         <activity android:name=".ReaderBackupActivity" android:exported="false" android:label="Android履歴バックアップ" />
         <activity android:name=".catchassist.CatchTrialActivity" android:exported="false" android:label="捕獲の試験版" android:screenOrientation="portrait" />
-        <activity android:name=".BattleClipActivity" android:exported="false" android:label="対戦録画を切り出す" />
+        <activity android:name=".BattleClipActivity" android:exported="false" android:label="対戦録画を分析・切り出す" />
         <activity android:name=".FlashcardActivity" android:exported="false" android:label="技カウント" android:windowSoftInputMode="adjustResize" />
 
         <provider android:name="rikka.shizuku.ShizukuProvider"
@@ -47,6 +51,7 @@
             </intent-filter>
         </activity>
 
+        <service android:name=".BattleRecordingBackgroundService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="mediaProcessing|dataSync" />
         <service android:name=".ScreenCaptureService" android:exported="false" android:foregroundServiceType="mediaProjection" />
 
         <!-- Keep the Web/share receiver out of the reader main task. It finishes

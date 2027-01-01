@@ -12,14 +12,17 @@ class BattleScanWindowPlannerTest {
         assertTrue(3_000L in times && 4_000L in times && 5_000L in times)
         assertTrue(143_500L in times && 145_000L in times)
         assertTrue(times.none { it in 8_000L..139_000L })
-        assertTrue(times.size <= 26)
+        assertTrue(times.size <= 29) // bounded initial probe adds at most early slots
     }
 
-    @Test fun noStartOrResultHintDoesNotStartOcr() {
-        assertEquals(emptyList<Long>(), BattleScanWindowPlanner.denseTimes(20_000L,
-            listOf(BattleScanWindowPlanner.Hint(15_000L, false, true, true))))
-        assertEquals(emptyList<Long>(), BattleScanWindowPlanner.denseTimes(20_000L,
-            listOf(BattleScanWindowPlanner.Hint(3_000L, true, false, false))))
+    @Test fun absentStartOrTailHintStillGetsBoundedIndependentProbe() {
+        val tailOnly = BattleScanWindowPlanner.denseTimes(20_000L,
+            listOf(BattleScanWindowPlanner.Hint(15_000L, false, true, true)))
+        assertTrue(0L in tailOnly && 15_000L in tailOnly)
+        val startOnly = BattleScanWindowPlanner.denseTimes(20_000L,
+            listOf(BattleScanWindowPlanner.Hint(3_000L, true, false, false)))
+        assertTrue(3_000L in startOnly)
+        assertTrue(tailOnly.size <= BattleScanWindowPlanner.MAX_OCR_FRAMES && startOnly.size <= BattleScanWindowPlanner.MAX_OCR_FRAMES)
     }
 
     @Test fun noisyHintsCannotMakeUnboundedWorkOrDuplicateFrames() {
